@@ -25,6 +25,8 @@ which client he is working for.
 - OpenSpec changes stay **uncommitted** in FluentStream repos: the
   change folder lives only in the repo's main checkout. Never stage
   `openspec/`.
-- Connectors: Atlassian (Jira, Confluence), Datadog, the Ooma MCP, Slack.
+- Connectors: Atlassian (Jira, Confluence), Datadog, the Ooma MCP, and
+  Slack: `fluentstream_slack` is the FluentStream workspace (use it for
+  Ooma work); `claude.ai Slack` is the Mech workspace.
 
 @/Users/cwise/da_lab/tooling/kingpin/KINGPIN.md
