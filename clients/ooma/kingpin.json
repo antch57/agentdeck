@@ -1,0 +1,22 @@
+{
+  "client": "ooma",
+  "recall_org": "FluentStream",
+  "repo_roots": [
+    "~/repos/fluentstream",
+    "~/repos/mech"
+  ],
+  "worktree_root": "~/repos/.worktrees",
+  "connectors": [
+    "atlassian",
+    "datadog",
+    "claude.ai Ooma MCP",
+    "claude.ai Slack"
+  ],
+  "allowed_mcp_prefixes": [
+    "mcp__atlassian__",
+    "mcp__datadog__",
+    "mcp__claude_ai_Ooma_MCP__",
+    "mcp__claude_ai_Slack__",
+    "mcp__plugin_recall_recall__"
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"
+  },
+  "enabledPlugins": {
+    "recall@recall": true,
+    "superpowers@claude-plugins-official": true,
+    "typescript-lsp@claude-plugins-official": false,
+    "atlassian@claude-plugins-official": false,
+    "datadog@claude-plugins-official": false,
+    "mech-memory@mech": false,
+    "cowork-plugin-management@synced": false,
+    "article-session@synced": false,
+    "memoir-session@synced": false,
+    "product-management@synced": false,
+    "linear-exec@synced": false,
+    "lead-dev@synced": false,
+    "linear-persistence@synced": false,
+    "conduit-pipeline-viz@synced": false,
+    "fs-dev-flow@synced": false,
+    "conduit-values@synced": false,
+    "caveman@synced": false
+  },
+  "permissions": {
+    "allow": [
+      "Edit(~/repos/.worktrees/**)",
+      "Write(~/repos/.worktrees/**)",
+      "Edit(~/repos/fluentstream/*/openspec/**)",
+      "Write(~/repos/fluentstream/*/openspec/**)",
+      "Edit(~/repos/mech/*/openspec/**)",
+      "Write(~/repos/mech/*/openspec/**)",
+      "Bash(git -C * status*)",
+      "Bash(git -C * diff*)",
+      "Bash(git -C * log*)",
+      "Bash(git -C * add *)",
+      "Bash(git -C * commit *)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py wait ooma *)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py clear ooma *)",
+      "Bash(openspec *)"
+    ],
+    "additionalDirectories": [
+      "~/repos/fluentstream",
+      "~/repos/mech",
+      "~/repos/.worktrees"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

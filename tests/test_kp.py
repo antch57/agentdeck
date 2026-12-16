@@ -1,0 +1,219 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KP = HERE.parent / "kp.py"
+sys.path.insert(0, str(HERE.parent))
+import kp  # noqa: E402
+
+
+def make_client(root, repo_roots):
+    c = Path(root) / "clients" / "acme"
+    (c / "state").mkdir(parents=True)
+    (c / ".claude").mkdir()
+    (c / "kingpin.json").write_text(json.dumps({
+        "repo_roots": [str(r) for r in repo_roots],
+        "worktree_root": str(Path(root) / "wt"),
+        "connectors": ["atlassian", "claude.ai Slack"],
+        "allowed_mcp_prefixes": ["mcp__atlassian__", "mcp__plugin_recall_recall__"],
+    }))
+    (c / ".claude" / "settings.json").write_text(json.dumps({
+        "enabledPlugins": {"recall@recall": True, "superpowers@x": True, "datadog@x": False}
+    }))
+    return c
+
+
+def run_hook(root, payload):
+    env = dict(os.environ, KP_ROOT=str(root))
+    p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env)
+    return p.stdout
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.repos = self.root / "repos"
+        self.repos.mkdir()
+        self.client = make_client(self.root, [self.repos])
+        os.environ["KP_ROOT"] = str(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.environ.pop("KP_ROOT", None)
+
+
+class SpecsTest(Base):
+    def write_tasks(self, repo, change, body, archived=False):
+        d = self.repos / repo / "openspec" / "changes"
+        d = d / "archive" / change if archived else d / change
+        d.mkdir(parents=True)
+        (d / "tasks.md").write_text(body)
+
+    def test_counts_done_and_next_and_skips_archive(self):
+        self.write_tasks("sms", "add-retry", "## 1\n- [x] 1.1 one\n- [X] 1.2 two\n- [ ] 1.3 three\n- [ ] 1.4 four\n")
+        self.write_tasks("sms", "old", "- [ ] x\n", archived=True)
+        specs = kp.find_specs("acme")
+        self.assertEqual(len(specs), 1)
+        s = specs[0]
+        self.assertEqual((s["repo"], s["change"], s["done"], s["total"]), ("sms", "add-retry", 2, 4))
+        self.assertEqual(s["next"], "1.3 three")
+
+    def test_finished_change_has_no_next(self):
+        self.write_tasks("api", "c", "- [x] a\n")
+        self.assertIsNone(kp.find_specs("acme")[0]["next"])
+
+
+class LabelTest(unittest.TestCase):
+    def test_parses_prompt_header(self):
+        lab = kp.parse_label("desc", "repo: sms-delivery / change: add-retry / task 3: add queue\nmore")
+        self.assertEqual(lab["repo"], "sms-delivery")
+        self.assertEqual(lab["change"], "add-retry")
+        self.assertEqual(lab["task"], "task 3: add queue")
+
+    def test_non_repo_work(self):
+        lab = kp.parse_label("d", "repo: - / change: - / task: look up FSMECH-88")
+        self.assertEqual((lab["repo"], lab["task"]), ("", "look up FSMECH-88"))
+
+    def test_falls_back_to_description(self):
+        lab = kp.parse_label("look up jira card", "Find the card")
+        self.assertEqual(lab["repo"], "")
+        self.assertEqual(lab["task"], "look up jira card")
+
+
+class GuardTest(unittest.TestCase):
+    allowed = ["mcp__atlassian__", "mcp__plugin_recall_recall__"]
+
+    def check(self, tool, inp, crew=True):
+        return kp.guard(tool, inp, crew, self.allowed, "/wt")
+
+    def test_reads_are_fine(self):
+        self.assertIsNone(self.check("Read", {"file_path": "/etc/hosts"}))
+        self.assertIsNone(self.check("Bash", {"command": "git log --oneline"}))
+        self.assertIsNone(self.check("mcp__atlassian__getJiraIssue", {}))
+        self.assertIsNone(self.check("mcp__atlassian__executeRead", {}))
+        self.assertIsNone(self.check("Bash", {"command": "ls db/migrations"}))
+
+    def test_outside_actions_blocked_for_crew(self):
+        for cmd in ["git push origin x", "cd a && git push", "gh pr create -t x", "npm install left-pad",
+                    "pip install x", "brew install x", "aws s3 rm s3://b/k", "npx prisma migrate deploy",
+                    "curl -X POST https://x"]:
+            self.assertIsNotNone(self.check("Bash", {"command": cmd}), cmd)
+        self.assertIsNotNone(self.check("mcp__atlassian__editJiraIssue", {}))
+        self.assertIsNotNone(self.check("mcp__atlassian__executeWrite", {}))
+        self.assertIsNotNone(self.check("mcp__plugin_recall_recall__save", {}))
+
+    def test_read_only_aws_allowed(self):
+        self.assertIsNone(self.check("Bash", {"command": "AWS_PROFILE=fsprod-read aws s3 ls"}))
+        self.assertIsNone(self.check("Bash", {"command": "aws logs describe-log-groups"}))
+
+    def test_edits_only_in_worktree_or_tasks_md(self):
+        self.assertIsNone(self.check("Edit", {"file_path": "/wt/sms/feat-x/src/a.py"}))
+        self.assertIsNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
+        self.assertIsNotNone(self.check("Write", {"file_path": "/r/sms/src/a.py"}))
+
+    def test_kingpin_itself_not_guarded_except_profile(self):
+        self.assertIsNone(self.check("Bash", {"command": "git push"}, crew=False))
+        self.assertIsNotNone(self.check("mcp__claude_ai_Apollo_io__apollo_contacts_search", {}, crew=False))
+
+
+class HookFlowTest(Base):
+    def test_full_crew_lifecycle(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "sms task 3",
+                                    "prompt": "repo: sms / change: add-retry / task 3: add queue\n..."}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "general-purpose"})
+        run_hook(r, {"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
+                     "tool_input": {"command": "npm test"}})
+        crew = kp.crew_state("acme")
+        self.assertEqual(crew[0]["status"], "running")
+        self.assertEqual(crew[0]["repo"], "sms")
+        self.assertIn("npm test", crew[0]["now"])
+        run_hook(r, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                     "last_assistant_message": "All good.\nRESULT: done - retry queue + 4 tests"})
+        crew = kp.crew_state("acme")
+        self.assertEqual(crew[0]["status"], "done")
+        self.assertEqual(crew[0]["now"], "retry queue + 4 tests")
+        items = kp.waiting_items("acme")
+        self.assertEqual(len(items), 1)
+        self.assertIn("sms", items[0]["text"])
+        # next task in the same change clears the item
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "t4", "prompt": "repo: sms / change: add-retry / task 4: x"}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a2"})
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+    def test_failed_result(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a9"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a9",
+                             "last_assistant_message": "RESULT: failed - tests red"})
+        self.assertEqual(kp.crew_state("acme")[0]["status"], "failed")
+
+    def test_blocked_call_denies_and_waits(self):
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
+                                   "tool_name": "Bash", "tool_input": {"command": "git push"}})
+        d = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertEqual(len(kp.waiting_items("acme")), 1)
+
+    def test_bind_overrides_fifo_label(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "A", "prompt": "repo: one / change: c / task 1: a"}})
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "B", "prompt": "repo: two / change: c / task 1: b"}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "x2"})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "x1"})
+        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "B", "prompt": "repo: two / change: c / task 1: b"},
+                     "tool_response": "Async agent launched. agentId: x2 (internal)"})
+        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "A", "prompt": "repo: one / change: c / task 1: a"},
+                     "tool_response": {"agentId": "x1"}})
+        by = {c["id"]: c["repo"] for c in kp.crew_state("acme")}
+        self.assertEqual(by, {"x1": "one", "x2": "two"})
+
+    def test_manual_wait_and_clear(self):
+        kp.add_wait("acme", "proposal add-retry ready")
+        self.assertEqual(len(kp.waiting_items("acme")), 1)
+        kp.clear_items("acme", ["1"])
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+
+class RenderTest(Base):
+    def test_renders_without_emoji_and_fits_width(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        for text in (kp.render_crew("acme", 30), kp.render_board("acme", 30)):
+            for line in text.splitlines():
+                self.assertLessEqual(len(kp.strip_ansi(line)), 30, line)
+            self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
+
+    def test_status_bar(self):
+        (self.client / "state" / "mcp.json").write_text(json.dumps(
+            {"ts": 9e12, "servers": {"atlassian": "ok", "claude.ai Slack": "down"}}))
+        kp.add_wait("acme", "x")
+        s = kp.strip_tmux(kp.render_status("acme"))
+        self.assertIn("atlassian ok", s)
+        self.assertIn("slack down", s)
+        self.assertIn("recall superpowers", s)
+        self.assertNotIn("datadog", s)
+        self.assertIn("1 waiting", s)
+
+    def test_parse_mcp_list(self):
+        out = ("Checking MCP server health...\n\n"
+               "atlassian: https://mcp.atlassian.com/v2/mcp (HTTP) - \u2714 Connected\n"
+               "claude.ai Slack: https://x (HTTP) - ! Needs authentication\n"
+               "datadog: https://y (HTTP) - \u2718 Failed to connect\n")
+        self.assertEqual(kp.parse_mcp_list(out),
+                         {"atlassian": "ok", "claude.ai Slack": "auth", "datadog": "down"})
+
+
+if __name__ == "__main__":
+    unittest.main()

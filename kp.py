@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Kingpin: hook handler, pane renderers and status bar for one client.
+
+Usage:
+  kp.py hook <client>            Claude Code hook (reads JSON on stdin)
+  kp.py crew <client> [--once]   Crew pane
+  kp.py board <client> [--once]  Waiting on you / Specs pane
+  kp.py status <client>          tmux status bar text
+  kp.py refresh-mcp <client>     Refresh connector status cache
+  kp.py wait <client> <text>     Add a "Waiting on you" item
+  kp.py clear <client> <n|all>.. Clear items by their shown number
+  kp.py clients                  List clients
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# ---------- paths and config ----------
+
+
+def root():
+    return Path(os.environ.get("KP_ROOT") or Path(__file__).resolve().parent)
+
+
+def client_dir(client):
+    return root() / "clients" / client
+
+
+def state_dir(client):
+    d = client_dir(client) / "state"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def config(client):
+    return json.loads((client_dir(client) / "kingpin.json").read_text())
+
+
+def expand(p):
+    return str(Path(os.path.expanduser(p)))
+
+
+def clients():
+    d = root() / "clients"
+    return sorted(p.name for p in d.iterdir() if (p / "kingpin.json").exists()) if d.exists() else []
+
+
+# ---------- events ----------
+
+
+def events_file(client):
+    return state_dir(client) / "events.jsonl"
+
+
+def append(client, ev):
+    ev.setdefault("ts", time.time())
+    with open(events_file(client), "a") as f:
+        f.write(json.dumps(ev) + "\n")
+
+
+def read_events(client):
+    f = events_file(client)
+    if not f.exists():
+        return []
+    out = []
+    for line in f.read_text().splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def norm_id(a):
+    a = str(a or "")
+    return a[len("agent-"):] if a.startswith("agent-") else a
+
+
+# ---------- labels ----------
+
+HEADER = re.compile(r"repo:\s*(?P<repo>[^/\n]+?)\s*/\s*change:\s*(?P<change>[^/\n]+?)\s*/\s*(?P<task>task[^\n]*)", re.I)
+
+
+def parse_label(description, prompt):
+    first = (prompt or "").strip().splitlines()[0] if (prompt or "").strip() else ""
+    m = HEADER.search(first)
+    if m:
+        clean = lambda v: "" if v.strip() in ("-", "none", "n/a") else v.strip()
+        task = re.sub(r"^task\s*:\s*", "", m["task"].strip(), flags=re.I)
+        return {"repo": clean(m["repo"]), "change": clean(m["change"]), "task": task}
+    return {"repo": "", "change": "", "task": (description or first or "").strip()}
+
+
+# ---------- guard ----------
+
+WRITE_VERBS = {"create", "update", "edit", "save", "send", "post", "transition", "comment", "reply",
+               "delete", "merge", "add", "remove", "upload", "publish", "write", "destructive",
+               "approve", "complete", "skip", "share", "trash", "label", "unlabel", "mark", "unmark",
+               "schedule", "move", "copy", "submit", "restore", "upsert", "set", "forward", "respond",
+               "bulk", "apply", "rename", "stop", "run", "enrich", "score", "feedback", "switch",
+               "authenticate", "begin", "disconnect", "connect", "purchase", "import", "export",
+               "generate", "request", "retire", "unshare", "resolve", "recover", "declare", "pin",
+               "unpin", "watch", "unwatch", "release"}
+READ_VERBS = {"get", "list", "search", "read", "query", "fetch", "describe", "lookup", "discover",
+              "whoami", "analyze", "aggregate", "find", "show", "view", "info", "validate", "guide",
+              "check", "status"}
+
+BASH_BLOCKS = [
+    (r"\bgit\s+push\b", "git push"),
+    (r"\b(npm|pnpm|yarn|bun)\s+(i|install|add|ci|publish)\b", "package install or publish"),
+    (r"\bpip3?\s+install\b|\buv\s+(add|pip\s+install)\b|\bpoetry\s+add\b", "package install"),
+    (r"\bbrew\s+(install|upgrade|reinstall|uninstall)\b|\bgem\s+install\b|\bcargo\s+(install|add)\b"
+     r"|\bgo\s+(get|install)\b", "tool install"),
+    (r"\b(migrate|flyway|liquibase)\b|\balembic\s+upgrade\b", "database migration"),
+    (r"\bcurl\b.*(-X\s*(POST|PUT|PATCH|DELETE)|--request\s+(POST|PUT|PATCH|DELETE)|--data\b|\s-d\s|\s-F\s|--form\b)",
+     "HTTP write"),
+    (r"\b(kubectl\s+(apply|delete|create|edit|patch|scale|rollout)|terraform\s+(apply|destroy|import)"
+     r"|docker\s+push)\b", "infrastructure change"),
+    (r"(--profile[ =]|AWS_PROFILE=)(?!fsprod-read\b)\S*(fsprod|dev-fs-prod)", "AWS write-capable profile"),
+    (r"\bfcli\s+sudo\b(?!.*-r\s+ReadOnlySafe)", "AWS role other than ReadOnlySafe"),
+]
+GH_READ = re.compile(r"\bgh\s+(\w+\s+(view|list|status|diff|checks)\b|auth\s+status\b)")
+AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
+AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
+TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+TASKS_MD = re.compile(r"/openspec/changes/[^/]+/tasks\.md$")
+
+
+def tokens(name):
+    return [t.lower() for t in re.split(r"[_\-\s]+|(?<=[a-z])(?=[A-Z])", name) if t]
+
+
+def guard(tool, inp, is_crew, allowed_prefixes, worktree_root):
+    """Return a reason string to block, or None to allow."""
+    if tool.startswith("mcp__"):
+        if not any(tool.startswith(p) for p in allowed_prefixes):
+            return "this connector is not in this client's profile"
+        if not is_crew:
+            return None
+        toks = tokens(tool.split("__")[-1])
+        if any(t in WRITE_VERBS for t in toks):
+            return "it changes something outside the machine"
+        if any(t in READ_VERBS for t in toks):
+            return None
+        return "it may change something outside the machine"
+    if not is_crew:
+        return None
+    if tool == "Bash":
+        cmd = inp.get("command", "")
+        for pat, why in BASH_BLOCKS:
+            if re.search(pat, cmd):
+                return why
+        if re.search(r"\bgh\s", cmd) and not GH_READ.search(cmd):
+            return "GitHub write"
+        for svc, op in AWS_OP.findall(cmd):
+            if not (AWS_READ.match(op) or (svc == "sts" and op == "get-caller-identity")):
+                return "AWS change"
+        return None
+    if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
+        path = inp.get("file_path") or inp.get("notebook_path") or ""
+        wt = worktree_root.rstrip("/") + "/"
+        if path.startswith(wt) or TASKS_MD.search(path) or path.startswith(TEMP_DIRS):
+            return None
+        return "writing outside the crew member's worktree"
+    return None
+
+
+# ---------- hook ----------
+
+
+def describe_now(tool, inp):
+    if tool == "Bash":
+        return "running " + " ".join(inp.get("command", "").split())
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return "editing " + Path(inp.get("file_path") or inp.get("notebook_path") or "?").name
+    if tool == "Read":
+        return "reading " + Path(inp.get("file_path", "?")).name
+    if tool in ("Grep", "Glob"):
+        return "searching " + str(inp.get("pattern", ""))
+    if tool.startswith("mcp__"):
+        parts = tool.split("__")
+        return "using " + parts[-1] + (" (" + parts[1].replace("claude_ai_", "") + ")" if len(parts) > 2 else "")
+    if tool == "Skill":
+        return "using skill " + str(inp.get("skill", ""))
+    return "using " + tool
+
+
+AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
+
+
+def handle_hook(client, d):
+    ev = d.get("hook_event_name")
+    tool = d.get("tool_name", "")
+    inp = d.get("tool_input") or {}
+    aid = norm_id(d.get("agent_id"))
+    if ev == "PreToolUse":
+        cfg = config(client)
+        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []),
+                       expand(cfg.get("worktree_root", "~/repos/.worktrees")))
+        if reason:
+            if aid:
+                append(client, {"type": "blocked", "agent": aid, "tool": tool,
+                                "what": describe_now(tool, inp), "why": reason})
+            msg = ("Blocked by kingpin: " + reason + ". Do not retry or work around this. "
+                   "Put the exact action you wanted in your final report so the kingpin can ask the user.")
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                           "permissionDecision": "deny",
+                                           "permissionDecisionReason": msg}}
+        if aid:
+            append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
+        elif tool in ("Agent", "Task"):
+            append(client, {"type": "launch", "description": inp.get("description", ""),
+                            **parse_label(inp.get("description"), inp.get("prompt"))})
+    elif ev == "PostToolUse" and not aid and tool in ("Agent", "Task"):
+        m = AGENT_ID.search(json.dumps(d.get("tool_response")).replace('\\"', '"'))
+        if m:
+            append(client, {"type": "bind", "agent": norm_id(m.group(1)),
+                            "description": inp.get("description", ""),
+                            **parse_label(inp.get("description"), inp.get("prompt"))})
+    elif ev == "SubagentStart":
+        append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
+    elif ev == "SubagentStop":
+        msg = d.get("last_assistant_message") or ""
+        m = re.search(r"RESULT:\s*(done|failed)\s*[-:]?\s*(.*)", msg, re.I)
+        if m:
+            ok, result = m.group(1).lower() == "done", m.group(2).strip()
+        else:
+            lines = [ln.strip() for ln in msg.splitlines() if ln.strip()]
+            ok, result = True, (lines[-1] if lines else "finished")
+        append(client, {"type": "stop", "agent": aid, "ok": ok, "result": result})
+    return None
+
+
+# ---------- state folding ----------
+
+
+def fold(client):
+    crew, order, launches, items, cleared = {}, [], [], [], set()
+    for e in read_events(client):
+        t = e.get("type")
+        if t == "launch":
+            launches.append(e)
+        elif t == "start":
+            lab = launches.pop(0) if launches else {}
+            c = {"id": e["agent"], "agent_type": e.get("agent_type", ""), "start": e["ts"], "end": None,
+                 "status": "running", "now": "starting", "repo": lab.get("repo", ""),
+                 "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", "")}
+            crew[e["agent"]] = c
+            order.append(e["agent"])
+            if c["repo"]:
+                for it in items:
+                    if it.get("repo") == c["repo"] and it.get("change") == c["change"] and it["kind"] == "stop":
+                        cleared.add(it["key"])
+        elif t == "bind":
+            c = crew.get(e["agent"])
+            launches = [x for x in launches if x.get("description") != e.get("description")]
+            if c:
+                c.update(repo=e.get("repo", ""), change=e.get("change", ""), task=e.get("task", "") or c["task"])
+                for it in items:
+                    if it.get("agent") == c["id"]:
+                        it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
+        elif t == "tool" and e.get("agent") in crew:
+            crew[e["agent"]]["now"] = e["now"]
+        elif t == "stop":
+            c = crew.get(e["agent"])
+            if not c:
+                c = {"id": e["agent"], "agent_type": "", "start": e["ts"], "repo": "", "change": "", "task": "crew member"}
+                crew[e["agent"]] = c
+                order.append(e["agent"])
+            c.update(end=e["ts"], status="done" if e.get("ok") else "failed", now=e.get("result", ""))
+            it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "repo": c["repo"],
+                  "change": c["change"], "ok": e.get("ok")}
+            it["text"] = item_text(c, it)
+            items.append(it)
+        elif t == "blocked":
+            c = crew.get(e["agent"], {})
+            items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
+                          "repo": c.get("repo", ""), "change": c.get("change", ""),
+                          "text": "%s was blocked from %s (%s)" % (c.get("repo") or "crew", e.get("what", e.get("tool")), e.get("why"))})
+        elif t == "wait":
+            items.append({"key": "w:%s" % e["ts"], "kind": "wait", "text": e["text"]})
+        elif t == "clear":
+            cleared.update(e.get("keys", []))
+    pending = [it for it in items if it["key"] not in cleared]
+    return [crew[i] for i in order], pending
+
+
+def item_text(c, it):
+    who = c.get("repo") or c.get("agent_type") or "crew"
+    task = c.get("task", "")
+    if it.get("ok") is False:
+        return "%s %s failed, see report" % (who, task)
+    return "%s %s done, ok to continue?" % (who, task)
+
+
+def crew_state(client):
+    crew, items = fold(client)
+    pending_agents = {it.get("agent") for it in items}
+    running = [c for c in crew if c["status"] == "running"]
+    waiting = [c for c in crew if c["status"] != "running" and c["id"] in pending_agents]
+    rest = [c for c in crew if c["status"] != "running" and c["id"] not in pending_agents]
+    for c in rest:
+        c["dim"] = True
+    return running + list(reversed(waiting)) + list(reversed(rest))[:3]
+
+
+def waiting_items(client):
+    return fold(client)[1]
+
+
+def add_wait(client, text):
+    append(client, {"type": "wait", "text": text})
+
+
+def clear_items(client, which):
+    items = waiting_items(client)
+    if "all" in which:
+        keys = [it["key"] for it in items]
+    else:
+        keys = [items[int(n) - 1]["key"] for n in which if n.isdigit() and 0 < int(n) <= len(items)]
+    append(client, {"type": "clear", "keys": keys})
+    return len(keys)
+
+
+# ---------- specs ----------
+
+BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.*)$")
+
+
+def find_specs(client):
+    out = []
+    for r in config(client).get("repo_roots", []):
+        base = Path(expand(r))
+        if not base.exists():
+            continue
+        for tasks in sorted(base.glob("*/openspec/changes/*/tasks.md")):
+            change = tasks.parent
+            if change.parent.name != "changes":
+                continue
+            done = total = 0
+            nxt = None
+            for line in tasks.read_text(errors="replace").splitlines():
+                m = BOX.match(line)
+                if m:
+                    total += 1
+                    if m.group(1) != " ":
+                        done += 1
+                    elif nxt is None:
+                        nxt = m.group(2).strip()
+            out.append({"repo": change.parents[2].name, "change": change.name, "done": done,
+                        "total": total, "next": nxt})
+    return out
+
+
+# ---------- rendering ----------
+
+RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
+GREEN, YELLOW, RED, CYAN, GREY = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[90m"
+ANSI = re.compile(r"\033\[[0-9;]*[A-Za-z]")
+
+
+def strip_ansi(s):
+    return ANSI.sub("", s)
+
+
+def strip_tmux(s):
+    return re.sub(r"#\[[^\]]*\]", "", s)
+
+
+def fit(s, width):
+    """Cut a line with ANSI codes to a visible width."""
+    out, vis, i = [], 0, 0
+    while i < len(s):
+        m = ANSI.match(s, i)
+        if m:
+            out.append(m.group())
+            i = m.end()
+            continue
+        if vis >= width:
+            break
+        out.append(s[i])
+        vis += 1
+        i += 1
+    return "".join(out) + RESET
+
+
+def ago(seconds):
+    s = int(max(seconds, 0))
+    return "%dm%02ds" % (s // 60, s % 60) if s < 3600 else "%dh%02dm" % (s // 3600, s % 3600 // 60)
+
+
+def header(title, width):
+    return BOLD + CYAN + title + RESET + " " + GREY + "-" * max(width - len(title) - 1, 0) + RESET
+
+
+def render_crew(client, width):
+    now = time.time()
+    crew = crew_state(client)
+    running = sum(1 for c in crew if c["status"] == "running")
+    lines = [header("CREW  %d running" % running, width)]
+    if not crew:
+        lines.append(GREY + "  no crew out" + RESET)
+    for c in crew:
+        sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x"}[c["status"]]
+        dim = DIM if c.get("dim") else ""
+        name = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
+        t = ago((c["end"] or now) - c["start"])
+        left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
+        pad = max(width - len(strip_ansi(left)) - len(t), 1)
+        lines.append(left + " " * pad + GREY + t + RESET)
+        label = {"running": "now: ", "done": "done: ", "failed": "failed: "}[c["status"]]
+        lines.append(fit(dim + GREY + "  " + label + RESET + dim + (c["now"] or ""), width))
+    return "\n".join(fit(ln, width) for ln in lines)
+
+
+def bar(done, total, n=10):
+    k = round(n * done / total) if total else 0
+    return GREEN + "#" * k + GREY + "." * (n - k) + RESET
+
+
+def render_board(client, width):
+    lines = []
+    items = waiting_items(client)
+    lines.append(header("WAITING ON YOU  %d" % len(items), width))
+    if not items:
+        lines.append(GREY + "  nothing, all clear" + RESET)
+    for i, it in enumerate(items, 1):
+        color = RED if it["kind"] in ("blocked",) or it.get("ok") is False else YELLOW
+        lines.append(fit(color + BOLD + "%d " % i + RESET + color + it["text"], width))
+    lines.append("")
+    specs = find_specs(client)
+    lines.append(header("SPECS  %d open" % len(specs), width))
+    if not specs:
+        lines.append(GREY + "  no changes in progress" + RESET)
+    for s in specs:
+        count = "%d/%d" % (s["done"], s["total"])
+        name = "%s / %s" % (s["repo"], s["change"])
+        room = max(width - len(count) - 13, 4)
+        lines.append(fit(BOLD + name[:room].ljust(room) + RESET + " " + bar(s["done"], s["total"]) + " " + count, width))
+        lines.append(fit(GREY + "  next: " + RESET + (s["next"] or GREEN + "all ticked, ready to finish"), width))
+    return "\n".join(fit(ln, width) for ln in lines)
+
+
+def short_name(server):
+    return server.replace("claude.ai ", "").lower().replace(" ", "-")
+
+
+def render_status(client):
+    cfg = config(client)
+    cache = state_dir(client) / "mcp.json"
+    data = json.loads(cache.read_text()) if cache.exists() else {}
+    if time.time() - data.get("ts", 0) > 60:
+        spawn_refresh(client)
+    servers = data.get("servers", {})
+    parts = []
+    for name in cfg.get("connectors", []):
+        st = servers.get(name, "?")
+        color = {"ok": "green", "auth": "yellow", "pending": "yellow"}.get(st, "red" if st != "?" else "colour244")
+        word = {"ok": "ok", "auth": "login", "pending": "approve", "off": "off"}.get(st, "down" if st != "?" else "...")
+        parts.append("%s #[fg=%s]%s#[fg=default]" % (short_name(name), color, word))
+    try:
+        settings = json.loads((client_dir(client) / ".claude" / "settings.json").read_text())
+    except (OSError, ValueError):
+        settings = {}
+    plugins = [k.split("@")[0] for k, v in settings.get("enabledPlugins", {}).items() if v]
+    n = len(waiting_items(client))
+    wait = "#[fg=colour214,bold]%d waiting#[default]" % n if n else "#[fg=colour244]0 waiting#[default]"
+    sep = " #[fg=colour240]|#[default] "
+    return sep.join(["  ".join(parts) or "no connectors", "#[fg=colour110]" + " ".join(plugins) + "#[default]", wait])
+
+
+def parse_mcp_list(out):
+    res = {}
+    for line in out.splitlines():
+        if ": " not in line or " - " not in line:
+            continue
+        name = line.split(": ", 1)[0].strip()
+        status = line.rsplit(" - ", 1)[1]
+        if "Connected" in status:
+            res[name] = "ok"
+        elif "authentication" in status:
+            res[name] = "auth"
+        elif "Pending" in status:
+            res[name] = "pending"
+        elif "Disabled" in status:
+            res[name] = "off"
+        else:
+            res[name] = "down"
+    return res
+
+
+def spawn_refresh(client):
+    lock = state_dir(client) / "mcp.lock"
+    if lock.exists() and time.time() - lock.stat().st_mtime < 120:
+        return
+    lock.touch()
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "refresh-mcp", client],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def refresh_mcp(client):
+    lock = state_dir(client) / "mcp.lock"
+    try:
+        p = subprocess.run(["claude", "mcp", "list"], cwd=client_dir(client), capture_output=True,
+                           text=True, timeout=90)
+        data = {"ts": time.time(), "servers": parse_mcp_list(p.stdout)}
+        (state_dir(client) / "mcp.json").write_text(json.dumps(data))
+    finally:
+        if lock.exists():
+            lock.unlink()
+
+
+# ---------- loops ----------
+
+
+def loop(render, client, once):
+    if once:
+        print(render(client, shutil.get_terminal_size((60, 20)).columns))
+        return
+    sys.stdout.write("\033[?25l")
+    try:
+        while True:
+            size = shutil.get_terminal_size((60, 20))
+            lines = render(client, size.columns).splitlines()[: size.lines]
+            sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
+            sys.stdout.flush()
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        sys.stdout.write("\033[?25h")
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 1
+    cmd = argv[1]
+    if cmd == "clients":
+        print("\n".join(clients()))
+        return 0
+    client = argv[2]
+    if cmd == "hook":
+        try:
+            out = handle_hook(client, json.load(sys.stdin))
+            if out:
+                print(json.dumps(out))
+        except Exception as exc:  # never break Claude Code because of the panes
+            with open(state_dir(client) / "hook-errors.log", "a") as f:
+                f.write("%s %r\n" % (time.ctime(), exc))
+        return 0
+    if cmd == "crew":
+        loop(render_crew, client, "--once" in argv)
+    elif cmd == "board":
+        loop(render_board, client, "--once" in argv)
+    elif cmd == "status":
+        print(render_status(client))
+    elif cmd == "refresh-mcp":
+        refresh_mcp(client)
+    elif cmd == "wait":
+        add_wait(client, " ".join(argv[3:]))
+    elif cmd == "clear":
+        print("cleared %d" % clear_items(client, argv[3:] or ["all"]))
+    else:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
