@@ -1,0 +1,290 @@
+# Kingpin: a Chief of Staff workspace, design
+
+Date: 2026-12-16. Status: approved 2026-12-16.
+
+Names: the tool and the coordinating session are the **kingpin**; the
+helper agents it starts are the **crew**.
+
+## Intent
+
+One terminal window where Anthony works with a "Chief of Staff" Claude
+session for one client at a time. The kingpin talks with him, plans work
+across that client's repos, and hands each piece to a crew member agent
+(a Claude Code subagent). He watches the crew members and approves each step
+without leaving the terminal.
+
+The existing global rules in `~/.claude/CLAUDE.md` have worked well and
+stay exactly as they are: spec first with OpenSpec, one task then stop,
+ask before every push, AWS read-only only, no `openspec/` in commits.
+This workspace adds parallel crew members and a live view on top of those
+rules. It does not loosen them.
+
+## Goals
+
+- `kingpin ooma` opens a tmux window with a fixed three-pane layout and
+  starts the Ooma kingpin.
+- Left half: the kingpin's Claude session. The only pane he types in.
+- Top right: live list of crew members, two lines each: repo, task and
+  status (running, done, failed) with elapsed time, then what it is doing
+  now (from the hooks: the command it is running or the file it is
+  editing). When it finishes, the second line becomes its one-line
+  result.
+- Bottom right: "Waiting on you" at the top (highlighted), then every
+  OpenSpec change in progress across the client's repos, read from each
+  change's `tasks.md` checkboxes, with the next open task.
+- One profile per client: which MCP servers (tool connectors) are on,
+  client rules, and which repo folders belong to the client. Switching
+  client means running `kingpin <other-client>`, in its own tmux session.
+- Looks good: colored pane borders, pane titles, a status bar showing
+  the client and how many items are waiting.
+
+## Non-goals
+
+- Running several clients inside one kingpin.
+- Packaging as a plugin (later).
+- Letting crew members run a whole change unattended (rejected: option 2).
+- Cloud or remote agents. Everything runs on this Mac.
+- Changing the global `~/.claude/CLAUDE.md` or global settings.
+
+## Anti-goals (would make this a failure even if it works)
+
+- A crew member changes something outside the machine (Jira, Slack, git
+  push, AWS) without Anthony saying yes first.
+- The panes show something that is not true (a crew member listed as running
+  after it stopped, a task shown done that is not ticked).
+- A crew member for one client can touch another client's repos or tools.
+- Recall is missing from any client profile.
+
+## Constraints
+
+- macOS, zsh, Homebrew, Python 3.9 (system), jq available. No extra
+  Python packages.
+- tmux is not installed yet; install with `brew install tmux`.
+- Claude Code 2.1.350. Project settings (`.claude/settings.json`,
+  `.mcp.json`, `CLAUDE.md`) are read from the folder a session starts in.
+- Claude Code ignores a folder's allow rules until its trust dialog has
+  been accepted once interactively. Setup includes one manual trust step
+  per client folder.
+- The Recall plugin must be enabled in every client profile.
+- Ooma repos: `~/repos/fluentstream/` and `~/repos/mech/`.
+  `~/repos/toner-industries/` is not Ooma.
+
+## Approaches considered
+
+How the top-right pane learns what crew members are doing:
+
+- A. Claude Code hooks write status files (picked). Hooks are scripts
+  Claude Code runs itself at set moments (a tool is about to run, a
+  crew member starts, a crew member stops). Driven by the harness, so it cannot
+  drift because the model forgot to report.
+- B. The kingpin writes status itself. Simplest, but depends on the model
+  remembering every time, so the pane would drift.
+- C. Claude Code "agent teams" split panes. Breaks the fixed layout, is
+  experimental, shows raw output not status, crew members cannot start
+  crew members.
+
+Picked A.
+
+## How it works
+
+### Folder layout (`~/da_lab/tooling/kingpin/`)
+
+- `DESIGN.md`: this file.
+- `bin/kingpin`: launcher. `kingpin <client>` attaches to that client's tmux
+  session or creates it. `kingpin` with no argument lists the clients
+  (folders under `clients/`) with none marked as default.
+- `tmux/kingpin.tmux.conf`: look and feel. Used only by kingpin sessions
+  (dedicated tmux server socket, `tmux -L kingpin`), so it never changes
+  any other tmux use.
+- `hooks/`: hook script(s) that append events to the client's state.
+- `panes/`: the two right-hand renderers (Python, stdlib only, ANSI
+  colors, redraw about every 2 seconds, cope with narrow panes).
+- `clients/ooma/`: the Ooma profile and the folder the kingpin starts in.
+  - `CLAUDE.md`: the kingpin role and Ooma rules (below).
+  - `.claude/settings.json`: enabled plugins, permission rules, hooks.
+  - `.mcp.json`: any extra MCP servers for Ooma (may be empty).
+  - `repos.txt` (or a field in settings): the repo roots for Ooma.
+  - `state/`: event log and waiting items. Never committed.
+
+The folder is a local git repo for history. No remote, nothing pushed.
+
+### Roles
+
+- The kingpin: runs in the left pane, started in `clients/<client>/`. It
+  talks with Anthony, runs the OpenSpec clarify and propose steps with
+  him (these need the conversation), keeps track of which change and
+  task each repo is on, starts crew members, reads their reports, and checks
+  them against the spec's acceptance scenarios. It does not write
+  product code itself.
+- A crew member: one crew member per unit of work, started by the kingpin in the
+  background. A unit is one `tasks.md` task, or one research or
+  review job, or one read-only lookup (Jira, Datadog, Confluence).
+  Build crew members work in a separate git worktree per change, never in the
+  main checkout, at `~/repos/.worktrees/<repo>/<branch>`. A build crew member
+  does its one task with test-driven development, verifies, ticks the
+  box in `tasks.md`, and stops with a short report.
+
+### Specs, branches and commits (builder's calls, marked for review)
+
+- Call: the OpenSpec change folder lives only in the repo's main
+  checkout (`<repo>/openspec/changes/<change>/`), uncommitted where the
+  repo does not commit `openspec/`. The kingpin writes the proposal,
+  design, specs and `tasks.md` there itself during clarify and propose.
+  Worktrees never get a copy. Build crew members read and tick `tasks.md` in
+  the main checkout by absolute path. The spec pane reads main checkouts
+  only, so a change is never counted twice.
+- Call: the Jira key is captured during clarify. When the proposal is
+  approved, the kingpin creates the branch (`type/ticket-short-name`) and
+  its worktree. Each build crew member commits its own task's code in the
+  worktree as one Conventional Commit, staging code files only, never
+  `openspec/`. Pushing stays with the kingpin, after Anthony says yes.
+- Call: the kingpin may edit files under `openspec/` in the client's repo
+  checkouts and its own client folder, and nothing else in the repos.
+
+### The stop rule across repos (option 1, picked)
+
+Each repo's change stops after every task, as the global rules say.
+Several repos may have a crew member running at the same time. A finished
+task becomes a "Waiting on you" item. Anthony approves in the kingpin pane
+("go on with sms-delivery"), and only then does the kingpin start the
+crew member for the next task in that change.
+
+### Actions outside the machine
+
+Crew members may read anything their client's tools allow. They may not
+change anything outside the machine: no `git push`, no Jira or
+Confluence writes, no Slack or email sends, no AWS changes. A
+PreToolUse hook enforces this for crew members: it blocks the call, tells the
+crew member to put the proposed action in its report instead, and logs a
+"Waiting on you" item. The kingpin then asks Anthony and, after a yes,
+does it itself, so the normal permission prompt appears in the left
+pane. Which MCP tools count as writes is decided by tool name (create,
+update, edit, save, send, post, transition, comment, reply, delete,
+merge, and similar), with an explicit list in the profile that can
+override.
+
+### Status data (hooks)
+
+Hook events append one JSON line each to `clients/<client>/state/`.
+Events needed: crew member started (with its task label), crew member used a tool
+(for the "now:" line), crew member stopped (done or failed), a write was
+blocked. The kingpin labels each crew member when it starts one: the Agent
+call's description and the first line of its prompt carry
+`<repo> / <change> / task <n>: <task name>`, which the hook reads.
+
+Also check whether the stop event carries the crew member's final
+report; if not, the "done:" line shows the task name until the kingpin
+has read the report.
+
+First build step is a short check of what this Claude Code version's
+hooks actually provide (which events fire for background subagents,
+and whether a crew member's start and stop can be tied to its label). If a
+needed event is missing, stop and bring it back to Anthony before
+choosing a fallback.
+
+### "Waiting on you" items
+
+- A crew member finished a task: waiting for "go on" (cleared when the next
+  crew member for that change starts, or the change is archived).
+- A proposal is ready for approval (cleared when its first build crew member
+  starts).
+- A blocked outside action from a crew member (cleared when the kingpin runs
+  that action, or Anthony clears it).
+- A crew member failed.
+- `kingpin clear <n>` (or similar) clears an item by hand.
+
+### Spec progress pane
+
+Reads every `openspec/changes/*/tasks.md` (skipping `archive/`) under
+the client's repo roots, and in their worktrees, and shows per change:
+repo, change name, done/total as a bar, next unchecked task. Nothing is
+cached; the files are the source of truth.
+
+### Client profile: Ooma
+
+Everything client-specific lives in `clients/<client>/`, so the tool can
+later be packaged as a plugin where you pick a client and it knows
+where to look.
+
+- Plugins: every plugin is off except `recall` and `superpowers`, which
+  are on in every profile. Recall is pinned to the FluentStream org for
+  Ooma, and the kingpin checks the org at startup and says so if it is
+  wrong. Mech Memory is off.
+- Connectors (MCP servers) for Ooma: Atlassian (Jira and Confluence,
+  current endpoint), Datadog, the Ooma MCP and Slack. They are declared
+  in the profile's `.mcp.json`. Anything that does not fit there is
+  left for later.
+- claude.ai connectors are attached to the account. Check during build
+  whether they can be hidden per folder. If not, the profile denies
+  every claude.ai connector not listed above by permission rule, which
+  Claude Code enforces.
+- The OpenSpec skills in `~/.claude/skills` stay available (they are
+  not plugins).
+- Client `CLAUDE.md` holds the kingpin role and how this client's crew
+  works: the repo roots, the Jira project keys and ticket format, that
+  OpenSpec changes stay uncommitted (a FluentStream rule, not built
+  into the tool), and that the global rules apply in full. The kingpin
+  briefs each crew member from it, and crew members may read it
+  themselves. Running `kingpin ooma` counts as Anthony naming the
+  client.
+
+### What crew members may do without asking
+
+- Read anything, anywhere, including read-only tools and read-only AWS
+  (`fsprod-read`).
+- Inside their own worktree: edit files, run tests, linters and builds,
+  `git add` and `git commit`, start local Docker containers.
+- Everything else is blocked and becomes a "Waiting on you" item:
+  anything that goes outside the machine (push, Jira, Confluence,
+  Slack, any AWS change), installing packages or tools, database
+  migrations (even local), and writing outside their worktree.
+
+### Hooked up (status bar)
+
+The tmux status bar along the bottom shows, left to right: the client,
+each connector with whether it is connected, the plugins that are on,
+the number of items waiting, and the time. Connector checks refresh
+about once a minute; the rest every few seconds.
+
+### Look
+
+- No emojis anywhere. Plain symbols and color only (for example a dot
+  for running, a check for done, an x for failed, a block bar for spec
+  progress).
+- Two panes on the right, as sketched below. Pane borders carry titles
+  ("Kingpin: ooma", "Crew", "Waiting on you / Specs"); the active pane
+  border is colored.
+- Mouse on, so panes can be scrolled and clicked.
+- Finished crew members stay listed, dimmed, until their item is
+  cleared.
+
+```
++--------------------------+------------------------------+
+|                          | CREW                         |
+|                          | * fluentcloud-api . task 2   |
+|                          |   now: running npm test      |
+|   Kingpin: ooma          | v sms-delivery . task 3      |
+|   (you talk here)        |   done: retry queue + 4 tests|
+|                          +------------------------------+
+|                          | WAITING ON YOU               |
+|                          | ! sms-delivery task 3 ok?    |
+|                          | SPECS                        |
+|                          | sms-delivery  ###.. 3/5      |
+|                          |   next: 4. dead-letter alarm |
++--------------------------+------------------------------+
+ ooma | atlassian ok  datadog ok  ooma ok  slack down | recall superpowers | 2 waiting | 14:32
+```
+
+## Left to the builder
+
+- Exact file formats for state, the renderer's colors and spacing,
+  refresh rate, how many finished crew members to keep.
+- Whether one hook script handles all events or several.
+- Exact write-tool name patterns, as long as the anti-goals hold.
+- Where `kingpin` is put on PATH (for example a link in `~/bin`).
+
+## Later (not now)
+
+- Package as a plugin: pick a client and org, and it knows where to
+  look.
+- More clients: add a folder under `clients/`.
