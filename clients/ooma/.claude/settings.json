@@ -23,12 +23,6 @@
   },
   "permissions": {
     "allow": [
-      "Edit(~/repos/.worktrees/**)",
-      "Write(~/repos/.worktrees/**)",
-      "Edit(~/repos/fluentstream/*/openspec/**)",
-      "Write(~/repos/fluentstream/*/openspec/**)",
-      "Edit(~/repos/mech/*/openspec/**)",
-      "Write(~/repos/mech/*/openspec/**)",
       "Bash(git -C * status*)",
       "Bash(git -C * diff*)",
       "Bash(git -C * log*)",
@@ -55,14 +49,13 @@
       "Bash(go test*)",
       "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary ooma)",
       "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py *)",
-      "Edit(~/da_lab/fluentstream/projects/*/repos/*/openspec/**)",
-      "Write(~/da_lab/fluentstream/projects/*/repos/*/openspec/**)"
+      "Edit(~/da_lab/clients/ooma/projects/*/worktrees/**)",
+      "Write(~/da_lab/clients/ooma/projects/*/worktrees/**)",
+      "Edit(~/da_lab/clients/ooma/projects/*/repos/*/openspec/**)",
+      "Write(~/da_lab/clients/ooma/projects/*/repos/*/openspec/**)"
     ],
     "additionalDirectories": [
-      "~/repos/fluentstream",
-      "~/repos/mech",
-      "~/repos/.worktrees",
-      "~/da_lab/fluentstream/projects"
+      "~/da_lab/clients/ooma"
     ]
   },
   "hooks": {

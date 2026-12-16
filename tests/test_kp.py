@@ -12,13 +12,12 @@ sys.path.insert(0, str(HERE.parent))
 import kp  # noqa: E402
 
 
-def make_client(root, repo_roots):
+def make_client(root):
     c = Path(root) / "clients" / "acme"
     (c / "state").mkdir(parents=True)
     (c / ".claude").mkdir()
     (c / "kingpin.json").write_text(json.dumps({
-        "repo_roots": [str(r) for r in repo_roots],
-        "worktree_root": str(Path(root) / "wt"),
+        "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
         "allowed_mcp_prefixes": ["mcp__atlassian__", "mcp__plugin_recall_recall__"],
     }))
@@ -39,9 +38,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        self.repos = self.root / "repos"
-        self.repos.mkdir()
-        self.client = make_client(self.root, [self.repos])
+        self.repos = self.root / "ws" / "projects" / "p1" / "repos"
+        self.repos.mkdir(parents=True)
+        self.client = make_client(self.root)
         os.environ["KP_ROOT"] = str(self.root)
 
     def tearDown(self):
@@ -91,7 +90,7 @@ class GuardTest(unittest.TestCase):
     allowed = ["mcp__atlassian__", "mcp__plugin_recall_recall__"]
 
     def check(self, tool, inp, crew=True):
-        return kp.guard(tool, inp, crew, self.allowed, "/wt")
+        return kp.guard(tool, inp, crew, self.allowed, "/ws")
 
     def test_reads_are_fine(self):
         self.assertIsNone(self.check("Read", {"file_path": "/etc/hosts"}))
@@ -114,11 +113,14 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(self.check("Bash", {"command": "aws logs describe-log-groups"}))
 
     def test_edits_only_in_worktree_or_tasks_md(self):
-        self.assertIsNone(self.check("Edit", {"file_path": "/wt/sms/feat-x/src/a.py"}))
-        self.assertIsNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
-        self.assertIsNone(self.check("Write", {"file_path": "/r/sms/openspec/changes/c/specs/q/spec.md"}))
-        self.assertIsNotNone(self.check("Write", {"file_path": "/r/sms/openspec/specs/q/spec.md"}))
-        self.assertIsNotNone(self.check("Write", {"file_path": "/r/sms/src/a.py"}))
+        wt = "/ws/projects/p/worktrees/sms/feat-x/src/a.py"
+        self.assertIsNone(self.check("Edit", {"file_path": wt}))
+        self.assertIsNone(self.check("Edit", {"file_path": "/ws/projects/p/repos/sms/openspec/changes/c/tasks.md"}))
+        self.assertIsNone(self.check("Write", {"file_path": "/ws/projects/p/repos/sms/openspec/changes/c/specs/q.md"}))
+        self.assertIsNotNone(self.check("Write", {"file_path": "/ws/projects/p/repos/sms/openspec/specs/q.md"}))
+        self.assertIsNotNone(self.check("Write", {"file_path": "/ws/projects/p/repos/sms/src/a.py"}))
+        self.assertIsNotNone(self.check("Edit", {"file_path": "/other/projects/p/worktrees/x/a.py"}))
+        self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
     def test_kingpin_itself_not_guarded_except_profile(self):
         self.assertIsNone(self.check("Bash", {"command": "git push"}, crew=False))
@@ -288,14 +290,19 @@ class StackingTest(Base):
                   tool_name="mcp__plugin_recall_recall__score", tool_input={})
         self.assertEqual(kp.waiting_items("acme"), [])
 
-    def test_repo_roots_accept_globs(self):
-        proj = self.root / "projects" / "p1" / "repos" / "api" / "openspec" / "changes" / "c1"
-        proj.mkdir(parents=True)
-        (proj / "tasks.md").write_text("- [ ] one\n")
+    def test_specs_come_from_every_project_in_the_workspace_only(self):
+        for base, change in ((self.root / "ws" / "projects" / "p2" / "repos" / "api", "c2"),
+                             (self.root / "repos" / "api", "outside")):
+            d = base / "openspec" / "changes" / change
+            d.mkdir(parents=True)
+            (d / "tasks.md").write_text("- [ ] one\n")
+        self.assertEqual([s["change"] for s in kp.find_specs("acme")], ["c2"])
+
+    def test_workspace_defaults_to_da_lab_clients(self):
         cfg = json.loads((self.client / "kingpin.json").read_text())
-        cfg["repo_roots"].append(str(self.root / "projects" / "*" / "repos"))
+        del cfg["workspace"]
         (self.client / "kingpin.json").write_text(json.dumps(cfg))
-        self.assertEqual([s["change"] for s in kp.find_specs("acme")], ["c1"])
+        self.assertEqual(kp.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
 class RenderTest(Base):

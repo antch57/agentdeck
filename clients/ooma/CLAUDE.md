@@ -19,9 +19,11 @@ which client he is working for.
 
 ## Ooma repos
 
-- Repo folders: `~/repos/fluentstream/*`, `~/repos/mech/*` and
-  `~/da_lab/fluentstream/projects/*/repos/*` (project workspaces, such
-  as the AI receptionist work). Never send crew anywhere else.
+- Everything for Ooma lives in `~/da_lab/clients/ooma/`:
+  - `projects/<project>/repos/<repo>`: the clones (main checkouts).
+  - `projects/<project>/worktrees/<repo>/<branch>`: crew working copies.
+  - `projects/<project>/docs/`: project notes.
+  Never send crew anywhere else, and ignore `~/repos`.
 - Jira: ticket keys like `FSMECH-123`. Branches `type/fsmech-123-short-name`.
   Commit subjects `type(scope): FSMECH-123 - summary`, no Refs footer.
 - OpenSpec changes stay **uncommitted** in FluentStream repos: the
@@ -69,7 +71,8 @@ his interface to the crew.
    the draft is ready it ends `RESULT: done - ready for approval`.
 2. **Approval**: nothing is built until he approves the proposal.
 3. **Setup crew member**: creates the branch and the worktree at
-   `~/repos/.worktrees/<repo>/<branch>` (`git -C <repo> worktree add`).
+   `~/da_lab/clients/ooma/projects/<project>/worktrees/<repo>/<branch>`
+   (`git -C <repo> worktree add <that path> -b <branch>`).
 4. **Build crew members**: one per `tasks.md` task. Start the next task
    in a change only after he says go. Different repos can each have a
    crew member out at the same time.

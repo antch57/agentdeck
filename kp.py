@@ -47,6 +47,11 @@ def expand(p):
     return str(Path(os.path.expanduser(p)))
 
 
+def workspace(client):
+    """The client's work folder: <workspace>/projects/<project>/{repos,worktrees}/."""
+    return expand(config(client).get("workspace", "~/da_lab/clients/" + client))
+
+
 def clients():
     d = root() / "clients"
     return sorted(p.name for p in d.iterdir() if (p / "kingpin.json").exists()) if d.exists() else []
@@ -130,6 +135,7 @@ GH_READ = re.compile(r"\bgh\s+(\w+\s+(view|list|status|diff|checks)\b|auth\s+sta
 AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
 AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
 TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+WORKTREE = re.compile(r"^/projects/[^/]+/worktrees/")
 OPENSPEC_CHANGE = re.compile(r"/openspec/changes/[^/]+/")
 
 
@@ -137,7 +143,17 @@ def tokens(name):
     return [t.lower() for t in re.split(r"[_\-\s]+|(?<=[a-z])(?=[A-Z])", name) if t]
 
 
-def guard(tool, inp, is_crew, allowed_prefixes, worktree_root):
+def under(path, base):
+    """True if path is inside base, following links (the workspace may be a link)."""
+    real = os.path.realpath(path)
+    for b in {base.rstrip("/"), os.path.realpath(base)}:
+        for p in {path, real}:
+            if p.startswith(b + "/"):
+                return p[len(b):]
+    return None
+
+
+def guard(tool, inp, is_crew, allowed_prefixes, ws):
     """Return a reason string to block, or None to allow."""
     if tool.startswith("mcp__"):
         if not any(tool.startswith(p) for p in allowed_prefixes):
@@ -165,8 +181,10 @@ def guard(tool, inp, is_crew, allowed_prefixes, worktree_root):
         return None
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
-        wt = worktree_root.rstrip("/") + "/"
-        if path.startswith(wt) or OPENSPEC_CHANGE.search(path) or path.startswith(TEMP_DIRS):
+        rel = under(path, ws)
+        if path.startswith(TEMP_DIRS):
+            return None
+        if rel and (WORKTREE.match(rel) or OPENSPEC_CHANGE.search(rel)):
             return None
         return "writing outside the crew member's worktree"
     return None
@@ -217,8 +235,7 @@ def handle_hook(client, d):
     aid = norm_id(d.get("agent_id"))
     if ev == "PreToolUse":
         cfg = config(client)
-        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []),
-                       expand(cfg.get("worktree_root", "~/repos/.worktrees")))
+        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
         if reason:
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
@@ -400,7 +417,7 @@ BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.*)$")
 
 def find_specs(client):
     out = []
-    bases = [Path(b) for r in config(client).get("repo_roots", []) for b in sorted(glob.glob(expand(r)))]
+    bases = [Path(b) for b in sorted(glob.glob(os.path.join(workspace(client), "projects", "*", "repos")))]
     for base in bases:
         for tasks in sorted(base.glob("*/openspec/changes/*/tasks.md")):
             change = tasks.parent

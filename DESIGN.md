@@ -305,3 +305,15 @@ interface to the crew, not a worker he watches.
   Approval before build is unchanged.
 - The Crew pane shows each running crew member's last three actions.
 - A new "Waiting on you" item flashes a tmux banner.
+
+## Update 2026-12-16: client workspaces
+
+`~/repos` is out. Each client's work lives in `~/da_lab/clients/<client>/`:
+`projects/<project>/repos/<repo>` (clones), `projects/<project>/worktrees/
+<repo>/<branch>` (crew working copies) and `projects/<project>/docs/`.
+Kingpin finds a client's workspace by name (override with `workspace` in
+`kingpin.json`), reads specs from every project's repos, and lets crew
+write only in that workspace's worktrees and OpenSpec change folders.
+For Ooma, `~/da_lab/clients/ooma` is a link to `~/da_lab/fluentstream`
+until the folder can be moved (a running Docker dev environment, an
+editor and another Claude session were using it).
