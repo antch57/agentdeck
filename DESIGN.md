@@ -314,6 +314,6 @@ interface to the crew, not a worker he watches.
 Kingpin finds a client's workspace by name (override with `workspace` in
 `kingpin.json`), reads specs from every project's repos, and lets crew
 write only in that workspace's worktrees and OpenSpec change folders.
-For Ooma, `~/da_lab/clients/ooma` is a link to `~/da_lab/fluentstream`
-until the folder can be moved (a running Docker dev environment, an
-editor and another Claude session were using it).
+Ooma's folder was moved to `~/da_lab/clients/ooma` on 2026-12-16;
+`~/da_lab/fluentstream` is now a link to it so old paths keep working.
+`~/repos` was retired (moved to the Trash).
