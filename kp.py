@@ -12,6 +12,7 @@ Usage:
   kp.py summary <client>         Finished work grouped by repo and change
   kp.py clients                  List clients
 """
+import glob
 import json
 import os
 import re
@@ -140,7 +141,7 @@ def guard(tool, inp, is_crew, allowed_prefixes, worktree_root):
     """Return a reason string to block, or None to allow."""
     if tool.startswith("mcp__"):
         if not any(tool.startswith(p) for p in allowed_prefixes):
-            return "this connector is not in this client's profile"
+            return PROFILE_BLOCK
         if not is_crew:
             return None
         toks = tokens(tool.split("__")[-1])
@@ -222,7 +223,8 @@ def handle_hook(client, d):
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
                                 "what": describe_now(tool, inp), "why": reason})
-            notify(client, "crew blocked from %s" % describe_now(tool, inp))
+            if needs_you(tool, reason):
+                notify(client, "crew blocked from %s" % describe_now(tool, inp))
             msg = ("Blocked by kingpin: " + reason + ". Do not retry or work around this. "
                    "Put the exact action you wanted in your final report so the kingpin can ask the user.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -252,6 +254,8 @@ def handle_hook(client, d):
         append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "result": result})
         crew = {c["id"]: c for c in fold(client)[0]}
         c = crew.get(aid, {})
+        if kind == "done" and not (c.get("repo") and c.get("change")):
+            return None
         notify(client, "%s %s: %s" % (c.get("repo") or "crew", kind, c.get("task", "")))
     return None
 
@@ -260,13 +264,13 @@ def handle_hook(client, d):
 
 
 def fold(client):
-    crew, order, launches, items, cleared = {}, [], [], [], set()
+    crew, order, launches, items, cleared, early = {}, [], [], [], set(), {}
     for e in read_events(client):
         t = e.get("type")
         if t == "launch":
             launches.append(e)
         elif t == "start":
-            lab = launches.pop(0) if launches else {}
+            lab = early.pop(e["agent"], None) or (launches.pop(0) if launches else {})
             c = {"id": e["agent"], "agent_type": e.get("agent_type", ""), "start": e["ts"], "end": None,
                  "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", "")}
@@ -279,7 +283,9 @@ def fold(client):
         elif t == "bind":
             c = crew.get(e["agent"])
             launches = [x for x in launches if x.get("description") != e.get("description")]
-            if c:
+            if not c:
+                early[e["agent"]] = e  # the launch result can arrive before SubagentStart
+            else:
                 c.update(repo=e.get("repo", ""), change=e.get("change", ""), task=e.get("task", "") or c["task"])
                 for it in items:
                     if it.get("agent") == c["id"]:
@@ -290,6 +296,8 @@ def fold(client):
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
         elif t == "stop":
             c = crew.get(e["agent"])
+            if not c and not e.get("kind"):
+                continue  # not one of ours (no start seen, no RESULT line)
             if not c:
                 c = {"id": e["agent"], "agent_type": "", "start": e["ts"], "repo": "", "change": "",
                      "task": "crew member", "feed": []}
@@ -300,8 +308,13 @@ def fold(client):
             it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "repo": c["repo"],
                   "change": c["change"], "ok": e.get("ok"), "status": status}
             it["text"] = item_text(c, it)
-            items.append(it)
+            # Only things that need a decision wait: a finished build task (needs a go-ahead),
+            # a failure, or questions. A finished lookup or research job just shows in the Crew pane.
+            if status != "done" or (c["repo"] and c["change"]):
+                items.append(it)
         elif t == "blocked":
+            if not needs_you(e.get("tool", ""), e.get("why", "")):
+                continue
             c = crew.get(e["agent"], {})
             items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
                           "repo": c.get("repo", ""), "change": c.get("change", ""),
@@ -312,6 +325,14 @@ def fold(client):
             cleared.update(e.get("keys", []))
     pending = [it for it in items if it["key"] not in cleared]
     return [crew[i] for i in order], pending
+
+
+PROFILE_BLOCK = "this connector is not in this client's profile"
+
+
+def needs_you(tool, why):
+    """A blocked call is worth asking about unless it is a profile rule or Recall housekeeping."""
+    return why != PROFILE_BLOCK and not tool.startswith("mcp__plugin_recall_")
 
 
 def item_text(c, it):
@@ -379,10 +400,8 @@ BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.*)$")
 
 def find_specs(client):
     out = []
-    for r in config(client).get("repo_roots", []):
-        base = Path(expand(r))
-        if not base.exists():
-            continue
+    bases = [Path(b) for r in config(client).get("repo_roots", []) for b in sorted(glob.glob(expand(r)))]
+    for base in bases:
         for tasks in sorted(base.glob("*/openspec/changes/*/tasks.md")):
             change = tasks.parent
             if change.parent.name != "changes":

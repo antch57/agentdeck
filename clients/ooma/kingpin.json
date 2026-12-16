@@ -3,7 +3,8 @@
   "recall_org": "FluentStream",
   "repo_roots": [
     "~/repos/fluentstream",
-    "~/repos/mech"
+    "~/repos/mech",
+    "~/da_lab/fluentstream/projects/*/repos"
   ],
   "worktree_root": "~/repos/.worktrees",
   "connectors": [

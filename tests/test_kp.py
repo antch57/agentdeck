@@ -248,6 +248,56 @@ class DispatcherTest(Base):
         self.assertIn("worker + 4 tests", out)
 
 
+class StackingTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def test_lookup_done_needs_no_decision(self):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "jira", "prompt": "repo: - / change: - / task: look up FSMECH-1"})
+        self.hook(hook_event_name="SubagentStart", agent_id="j1")
+        self.hook(hook_event_name="SubagentStop", agent_id="j1", last_assistant_message="RESULT: done - it is in review")
+        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(kp.crew_state("acme")[0]["status"], "done")
+
+    def test_lookup_failed_or_questions_still_waits(self):
+        for aid, res in (("f1", "RESULT: failed - no access"), ("q1", "RESULT: questions - which board?")):
+            self.hook(hook_event_name="SubagentStart", agent_id=aid)
+            self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=res)
+        self.assertEqual(len(kp.waiting_items("acme")), 2)
+
+    def test_unknown_agent_stop_without_result_is_ignored(self):
+        self.hook(hook_event_name="SubagentStop", agent_id="zz", last_assistant_message="some text")
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+    def test_bind_before_start_keeps_label(self):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "d", "prompt": "repo: sms / change: c / task 1: x"})
+        self.hook(hook_event_name="PostToolUse", tool_name="Agent",
+                  tool_input={"description": "d", "prompt": "repo: sms / change: c / task 1: x"},
+                  tool_response={"agentId": "b1"})
+        self.hook(hook_event_name="SubagentStart", agent_id="b1")
+        c = kp.crew_state("acme")[0]
+        self.assertEqual((c["repo"], c["task"]), ("sms", "task 1: x"))
+
+    def test_profile_and_recall_blocks_make_no_item(self):
+        out = self.hook(hook_event_name="PreToolUse", agent_id="a1",
+                        tool_name="mcp__claude_ai_Atlassian_Rovo__getJiraIssue", tool_input={})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1",
+                  tool_name="mcp__plugin_recall_recall__score", tool_input={})
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+    def test_repo_roots_accept_globs(self):
+        proj = self.root / "projects" / "p1" / "repos" / "api" / "openspec" / "changes" / "c1"
+        proj.mkdir(parents=True)
+        (proj / "tasks.md").write_text("- [ ] one\n")
+        cfg = json.loads((self.client / "kingpin.json").read_text())
+        cfg["repo_roots"].append(str(self.root / "projects" / "*" / "repos"))
+        (self.client / "kingpin.json").write_text(json.dumps(cfg))
+        self.assertEqual([s["change"] for s in kp.find_specs("acme")], ["c1"])
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

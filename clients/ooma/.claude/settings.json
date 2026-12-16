@@ -54,12 +54,15 @@
       "Bash(python3 -m pytest*)",
       "Bash(go test*)",
       "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary ooma)",
-      "Bash(python3 ~/da_lab/tooling/kingpin/kp.py *)"
+      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py *)",
+      "Edit(~/da_lab/fluentstream/projects/*/repos/*/openspec/**)",
+      "Write(~/da_lab/fluentstream/projects/*/repos/*/openspec/**)"
     ],
     "additionalDirectories": [
       "~/repos/fluentstream",
       "~/repos/mech",
-      "~/repos/.worktrees"
+      "~/repos/.worktrees",
+      "~/da_lab/fluentstream/projects"
     ]
   },
   "hooks": {

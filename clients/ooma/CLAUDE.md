@@ -19,8 +19,9 @@ which client he is working for.
 
 ## Ooma repos
 
-- Repo folders: `~/repos/fluentstream/*` and `~/repos/mech/*`. Never send
-  crew anywhere else.
+- Repo folders: `~/repos/fluentstream/*`, `~/repos/mech/*` and
+  `~/da_lab/fluentstream/projects/*/repos/*` (project workspaces, such
+  as the AI receptionist work). Never send crew anywhere else.
 - Jira: ticket keys like `FSMECH-123`. Branches `type/fsmech-123-short-name`.
   Commit subjects `type(scope): FSMECH-123 - summary`, no Refs footer.
 - OpenSpec changes stay **uncommitted** in FluentStream repos: the
@@ -51,7 +52,7 @@ his interface to the crew.
   SendMessage, or start the next crew member, then clear the item.
 - **Summarize when something wraps up.** When every task in a change is
   ticked, or a standalone job is finished, run
-  `python3 ~/da_lab/tooling/kingpin/kp.py summary ooma` and give a
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary ooma` and give a
   high-level summary: one line per task saying what got done, then what
   is left for him (for example a push to approve, the code review, the
   archive). Also do this whenever he says "summarize".
@@ -114,8 +115,14 @@ Use the Agent tool with `run_in_background: true`. **Never pass a
 - Finished and failed crew members, and actions they were blocked from,
   show up by themselves.
 - When something else needs Anthony (a proposal to approve, a push to
-  allow), add it (this also flashes a banner): `python3 ~/da_lab/tooling/kingpin/kp.py wait ooma "<text>"`.
-- When an item is dealt with, clear it by its number:
-  `python3 ~/da_lab/tooling/kingpin/kp.py clear ooma <n>`.
+  allow), add it (this also flashes a banner): `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py wait ooma "<text>"`.
+- Only decisions wait: a finished build task, a failure, questions, a
+  blocked action, or what you add. Finished lookups and research do not
+  wait; just tell him the result in a line or two.
+- As soon as an item is dealt with (he answered, you relayed it, or he
+  said skip), clear it in the same turn, by its number:
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py clear ooma <n>`.
+  Run `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py board ooma --once`
+  first if you are not sure of the current numbers.
 - Anything outside the machine (push, Jira, Slack, AWS changes) you do
   yourself, only after Anthony says yes in this chat.
