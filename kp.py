@@ -10,6 +10,7 @@ Usage:
   kp.py wait <client> <text>     Add a "Waiting on you" item
   kp.py clear <client> <n|all>.. Clear items by their shown number
   kp.py summary <client>         Finished work grouped by repo and change
+  kp.py init <client>            Create a default profile for a client
   kp.py clients                  List clients
 """
 import glob
@@ -40,7 +41,12 @@ def state_dir(client):
 
 
 def config(client):
-    return json.loads((client_dir(client) / "kingpin.json").read_text())
+    f = client_dir(client) / "kingpin.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def workspaces_home():
+    return expand(os.environ.get("KP_WORKSPACES") or "~/da_lab/clients")
 
 
 def expand(p):
@@ -49,12 +55,104 @@ def expand(p):
 
 def workspace(client):
     """The client's work folder: <workspace>/projects/<project>/{repos,worktrees}/."""
-    return expand(config(client).get("workspace", "~/da_lab/clients/" + client))
+    return expand(config(client).get("workspace") or os.path.join(workspaces_home(), client))
 
 
 def clients():
+    """Clients with a profile, plus any folder in the workspaces home."""
+    names = set()
     d = root() / "clients"
-    return sorted(p.name for p in d.iterdir() if (p / "kingpin.json").exists()) if d.exists() else []
+    if d.exists():
+        names |= {p.name for p in d.iterdir() if (p / "kingpin.json").exists()}
+    w = Path(workspaces_home())
+    if w.exists():
+        names |= {p.name for p in w.iterdir() if p.is_dir() and not p.name.startswith(".")}
+    return sorted(names)
+
+
+def installed_plugins():
+    """Every plugin key this machine knows about, as name@marketplace."""
+    home = Path(os.path.expanduser("~/.claude/plugins"))
+    keys = set()
+    try:
+        data = json.loads((home / "installed_plugins.json").read_text())
+        keys |= set(data.get("plugins", data))
+    except (OSError, ValueError):
+        pass
+    for d in home.glob("cache/*/*"):
+        if d.is_dir():
+            keys.add("%s@%s" % (d.name, d.parent.name))
+    for m in home.glob("synced/*/manifest.json"):
+        try:
+            keys |= {p["name"] + "@synced" for p in json.loads(m.read_text()).get("plugins", [])}
+        except (OSError, ValueError, KeyError):
+            pass
+    return keys
+
+
+NEW_CLIENT_MD = """# Kingpin: {client}
+
+You are the **kingpin** for the client {client}. Anthony talks to you in
+the left pane of the kingpin tmux window and you send out **crew**
+(background subagents) to do the work. His global rules in
+`~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
+
+Starting `kingpin {client}` counts as Anthony naming the client: do not
+ask which client he is working for.
+
+## At the start of a session
+
+Say in two or three lines what the panes show: crew out, items waiting,
+specs in progress. Then ask what he wants to work on.
+
+## {client} specifics
+
+- Workspace: `{workspace}/`.
+- Connectors: none yet (only Recall). Add them to this folder's
+  `.mcp.json` and `kingpin.json`.
+- Ticket keys, branch and commit formats: not set yet; ask Anthony.
+
+@{kingpin}/KINGPIN.md
+"""
+
+
+def init_client(client):
+    """Create a default profile for a client. Never overwrites existing files."""
+    c = client_dir(client)
+    (c / ".claude").mkdir(parents=True, exist_ok=True)
+    kp = str(Path(__file__).resolve())
+    ws = workspace(client)
+    hook = {"type": "command", "command": "python3 %s hook %s" % (kp, client), "timeout": 10}
+    plugins = {k: k.startswith(("recall@", "superpowers@")) for k in installed_plugins()}
+    plugins.setdefault("recall@recall", True)
+    plugins.setdefault("superpowers@claude-plugins-official", True)
+    files = {
+        "kingpin.json": {"connectors": ["plugin:recall:recall"],
+                         "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
+        ".mcp.json": {"mcpServers": {}},
+        ".claude/settings.json": {
+            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
+            "enabledPlugins": dict(sorted(plugins.items())),
+            "permissions": {
+                "allow": ["Edit(%s/projects/*/worktrees/**)" % ws, "Write(%s/projects/*/worktrees/**)" % ws,
+                          "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
+                          "Write(%s/projects/*/repos/*/openspec/**)" % ws,
+                          "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
+                          "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
+                          "Bash(python3 %s *)" % kp],
+                "additionalDirectories": [ws]},
+            "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}],
+                      "PostToolUse": [{"matcher": "Agent|Task", "hooks": [hook]}],
+                      "SubagentStart": [{"hooks": [hook]}], "SubagentStop": [{"hooks": [hook]}]}},
+    }
+    for name, data in files.items():
+        f = c / name
+        if not f.exists():
+            f.write_text(json.dumps(data, indent=2) + "\n")
+    md = c / "CLAUDE.md"
+    if not md.exists():
+        md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, kingpin=Path(kp).parent))
+    return c
 
 
 # ---------- events ----------
@@ -662,6 +760,8 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
+    elif cmd == "init":
+        print(init_client(client))
     elif cmd == "summary":
         print(summary(client))
     elif cmd == "clear":

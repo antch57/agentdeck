@@ -9,13 +9,21 @@ KP="python3 $HOME_DIR/kp.py"
 TM=(tmux -L kingpin -f "$HOME_DIR/tmux/kingpin.tmux.conf")
 
 if [ $# -eq 0 ]; then
-  echo "Clients:"; $KP clients | sed 's/^/  /'
+  echo "Clients (folders in ~/da_lab/clients):"; $KP clients | sed 's/^/  /'
   echo; echo "Start one with: kingpin <client>"
   exit 0
 fi
 client="$1"; shift
 cdir="$HOME_DIR/clients/$client"
-[ -f "$cdir/kingpin.json" ] || { echo "No client '$client'. Run kingpin to list clients."; exit 1; }
+if [ ! -f "$cdir/kingpin.json" ]; then
+  ws="${KP_WORKSPACES:-$HOME/da_lab/clients}/$client"
+  if [ ! -d "$ws" ]; then
+    echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
+  fi
+  $KP init "$client" >/dev/null
+  echo "New client '$client': made a default profile (Recall and superpowers only, no connectors)."
+  echo "Add connectors in $cdir/.mcp.json and kingpin.json when you need them."
+fi
 if [ $# -gt 0 ]; then exec $KP "$1" "$client" "${@:2}"; fi
 
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then

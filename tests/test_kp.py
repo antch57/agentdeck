@@ -305,6 +305,50 @@ class StackingTest(Base):
         self.assertEqual(kp.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
+class NewClientTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.ws_home = self.root / "da_lab_clients"
+        (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
+        os.environ["KP_WORKSPACES"] = str(self.ws_home)
+
+    def tearDown(self):
+        os.environ.pop("KP_WORKSPACES", None)
+        super().tearDown()
+
+    def test_workspace_follows_client_name(self):
+        self.assertEqual(kp.workspace("foobar"), str(self.ws_home / "foobar"))
+
+    def test_clients_include_workspaces_without_a_profile(self):
+        self.assertEqual(kp.clients(), ["acme", "foobar"])
+
+    def test_init_creates_a_working_profile(self):
+        kp.init_client("foobar")
+        c = self.root / "clients" / "foobar"
+        settings = json.loads((c / ".claude" / "settings.json").read_text())
+        hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertTrue(hook.endswith("kp.py hook foobar"))
+        plugins = settings["enabledPlugins"]
+        self.assertTrue(plugins["recall@recall"])
+        self.assertTrue(any(k.startswith("superpowers@") and v for k, v in plugins.items()))
+        self.assertTrue(all(not v for k, v in plugins.items()
+                            if not k.startswith(("recall@", "superpowers@"))))
+        self.assertIn(str(self.ws_home / "foobar"), " ".join(settings["permissions"]["additionalDirectories"]))
+        md = (c / "CLAUDE.md").read_text()
+        self.assertIn("foobar", md)
+        self.assertIn("KINGPIN.md", md)
+        self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
+        self.assertEqual(kp.config("foobar")["connectors"], ["plugin:recall:recall"])
+        self.assertEqual(kp.find_specs("foobar"), [])
+
+    def test_init_never_overwrites(self):
+        kp.init_client("foobar")
+        md = self.root / "clients" / "foobar" / "CLAUDE.md"
+        md.write_text("mine")
+        kp.init_client("foobar")
+        self.assertEqual(md.read_text(), "mine")
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
