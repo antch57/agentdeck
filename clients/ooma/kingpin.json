@@ -6,14 +6,12 @@
     "datadog",
     "claude.ai Ooma MCP",
     "fluentstream_slack",
-    "claude.ai Slack",
     "plugin:recall:recall"
   ],
   "allowed_mcp_prefixes": [
     "mcp__atlassian__",
     "mcp__datadog__",
     "mcp__claude_ai_Ooma_MCP__",
-    "mcp__claude_ai_Slack__",
     "mcp__plugin_recall_recall__",
     "mcp__fluentstream_slack__"
   ]
