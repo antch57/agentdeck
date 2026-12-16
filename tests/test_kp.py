@@ -180,6 +180,12 @@ class HookFlowTest(Base):
         by = {c["id"]: c["repo"] for c in kp.crew_state("acme")}
         self.assertEqual(by, {"x1": "one", "x2": "two"})
 
+    def test_guard_error_fails_closed_for_crew(self):
+        (self.client / "kingpin.json").write_text("not json")
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
+                                   "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_manual_wait_and_clear(self):
         kp.add_wait("acme", "proposal add-retry ready")
         self.assertEqual(len(kp.waiting_items("acme")), 1)
@@ -205,6 +211,7 @@ class RenderTest(Base):
         self.assertIn("recall superpowers", s)
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
+        self.assertEqual(kp.short_name("plugin:recall:recall"), "recall")
 
     def test_parse_mcp_list(self):
         out = ("Checking MCP server health...\n\n"

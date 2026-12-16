@@ -12,12 +12,12 @@ event and `tasks.md` files), then the code.
       label, an id tying start to stop, the final report), and whether
       claude.ai connectors can be hidden per folder. Report findings.
       If something needed is missing, stop and decide with Anthony.
-- [x] 3. Ooma profile: `clients/ooma/CLAUDE.md`, `.claude/settings.json`
+- [ ] 3. Ooma profile: `clients/ooma/CLAUDE.md`, `.claude/settings.json`
       (only recall and superpowers on, deny rules) and `.mcp.json`
       (Atlassian, Datadog, Ooma MCP, Slack). Check: a session started
       there lists only those tools and plugins, and Recall is on the
       FluentStream org.
-- [x] 4. Event hook: records crew started, now-doing, stopped and
+- [ ] 4. Event hook: records crew started, now-doing, stopped and
       result into `clients/ooma/state/`. Check: tests pass, and one
       real harmless crew member shows up correctly in the state file.
 - [x] 5. Guard hook: blocks crew members from anything outside the
@@ -30,7 +30,7 @@ event and `tasks.md` files), then the code.
       `tasks.md` files and waiting items, archived changes skipped.
 - [x] 8. Status bar script: client, connectors up or down, plugins,
       waiting count, time. Check: tests, then a look in tmux.
-- [x] 9. tmux config (no emojis, titles, colors, mouse) and the
+- [ ] 9. tmux config (no emojis, titles, colors, mouse) and the
       `kingpin` launcher, linked into `~/bin`. Check: `kingpin` lists
       clients with no default; `kingpin ooma` opens the layout and
       reattaches if already open.
@@ -51,3 +51,12 @@ event and `tasks.md` files), then the code.
 - Ooma MCP and Slack stay as claude.ai connectors (their addresses are
   account-managed). Every other connector is blocked by the guard hook,
   for the kingpin and the crew alike.
+- Steps 3, 4 and 9 are built but left unticked: their live checks run in
+  step 10.
+- Open risk: background crew cannot answer permission prompts. The
+  profile allows git add/commit/status/diff/log and common test, lint
+  and build commands; anything else a crew member needs will stall or
+  be denied. Step 10 checks this with one real crew task.
+- `claude mcp list` showed Recall as down; it is now in the status bar
+  so it cannot fail silently. Step 10 checks it connects on the
+  FluentStream org.

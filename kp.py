@@ -447,6 +447,8 @@ def render_board(client, width):
 
 
 def short_name(server):
+    if server.startswith("plugin:"):
+        return server.split(":")[1]
     return server.replace("claude.ai ", "").lower().replace(" ", "-")
 
 
@@ -547,13 +549,19 @@ def main(argv):
         return 0
     client = argv[2]
     if cmd == "hook":
+        raw = sys.stdin.read()
         try:
-            out = handle_hook(client, json.load(sys.stdin))
+            out = handle_hook(client, json.loads(raw))
             if out:
                 print(json.dumps(out))
-        except Exception as exc:  # never break Claude Code because of the panes
+        except Exception as exc:
             with open(state_dir(client) / "hook-errors.log", "a") as f:
                 f.write("%s %r\n" % (time.ctime(), exc))
+            # Fail closed for crew tool calls: never let an error wave an action through.
+            if '"PreToolUse"' in raw and '"agent_id"' in raw:
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Blocked by kingpin: the guard hit an error. Report this action instead."}}))
         return 0
     if cmd == "crew":
         loop(render_crew, client, "--once" in argv)

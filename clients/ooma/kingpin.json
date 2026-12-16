@@ -10,7 +10,8 @@
     "atlassian",
     "datadog",
     "claude.ai Ooma MCP",
-    "claude.ai Slack"
+    "claude.ai Slack",
+    "plugin:recall:recall"
   ],
   "allowed_mcp_prefixes": [
     "mcp__atlassian__",
