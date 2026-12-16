@@ -52,7 +52,9 @@
       "Bash(make lint*)",
       "Bash(pytest*)",
       "Bash(python3 -m pytest*)",
-      "Bash(go test*)"
+      "Bash(go test*)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary ooma)",
+      "Bash(python3 ~/da_lab/tooling/kingpin/kp.py *)"
     ],
     "additionalDirectories": [
       "~/repos/fluentstream",

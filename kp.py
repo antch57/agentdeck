@@ -9,6 +9,7 @@ Usage:
   kp.py refresh-mcp <client>     Refresh connector status cache
   kp.py wait <client> <text>     Add a "Waiting on you" item
   kp.py clear <client> <n|all>.. Clear items by their shown number
+  kp.py summary <client>         Finished work grouped by repo and change
   kp.py clients                  List clients
 """
 import json
@@ -128,7 +129,7 @@ GH_READ = re.compile(r"\bgh\s+(\w+\s+(view|list|status|diff|checks)\b|auth\s+sta
 AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
 AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
 TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
-TASKS_MD = re.compile(r"/openspec/changes/[^/]+/tasks\.md$")
+OPENSPEC_CHANGE = re.compile(r"/openspec/changes/[^/]+/")
 
 
 def tokens(name):
@@ -164,7 +165,7 @@ def guard(tool, inp, is_crew, allowed_prefixes, worktree_root):
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         path = inp.get("file_path") or inp.get("notebook_path") or ""
         wt = worktree_root.rstrip("/") + "/"
-        if path.startswith(wt) or TASKS_MD.search(path) or path.startswith(TEMP_DIRS):
+        if path.startswith(wt) or OPENSPEC_CHANGE.search(path) or path.startswith(TEMP_DIRS):
             return None
         return "writing outside the crew member's worktree"
     return None
@@ -190,6 +191,21 @@ def describe_now(tool, inp):
     return "using " + tool
 
 
+def notify(client, text):
+    """Flash a banner in the client's kingpin window (or log it in tests)."""
+    log = os.environ.get("KP_NOTIFY_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(text + "\n")
+        return
+    try:
+        subprocess.run(["tmux", "-L", "kingpin", "display-message", "-d", "6000", "-t", "=%s:" % client,
+                        "#[bold] WAITING ON YOU #[nobold] " + text.replace("#", "##")],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
 
 
@@ -206,6 +222,7 @@ def handle_hook(client, d):
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
                                 "what": describe_now(tool, inp), "why": reason})
+            notify(client, "crew blocked from %s" % describe_now(tool, inp))
             msg = ("Blocked by kingpin: " + reason + ". Do not retry or work around this. "
                    "Put the exact action you wanted in your final report so the kingpin can ask the user.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -226,13 +243,16 @@ def handle_hook(client, d):
         append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
-        m = re.search(r"RESULT:\s*(done|failed)\s*[-:]?\s*(.*)", msg, re.I)
+        m = re.search(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", msg, re.I)
         if m:
-            ok, result = m.group(1).lower() == "done", m.group(2).strip()
+            kind, result = m.group(1).lower(), m.group(2).strip()
         else:
             lines = [ln.strip() for ln in msg.splitlines() if ln.strip()]
-            ok, result = True, (lines[-1] if lines else "finished")
-        append(client, {"type": "stop", "agent": aid, "ok": ok, "result": result})
+            kind, result = "done", (lines[-1] if lines else "finished")
+        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "result": result})
+        crew = {c["id"]: c for c in fold(client)[0]}
+        c = crew.get(aid, {})
+        notify(client, "%s %s: %s" % (c.get("repo") or "crew", kind, c.get("task", "")))
     return None
 
 
@@ -248,7 +268,7 @@ def fold(client):
         elif t == "start":
             lab = launches.pop(0) if launches else {}
             c = {"id": e["agent"], "agent_type": e.get("agent_type", ""), "start": e["ts"], "end": None,
-                 "status": "running", "now": "starting", "repo": lab.get("repo", ""),
+                 "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", "")}
             crew[e["agent"]] = c
             order.append(e["agent"])
@@ -265,16 +285,20 @@ def fold(client):
                     if it.get("agent") == c["id"]:
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
         elif t == "tool" and e.get("agent") in crew:
-            crew[e["agent"]]["now"] = e["now"]
+            c = crew[e["agent"]]
+            c["now"] = e["now"]
+            c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
         elif t == "stop":
             c = crew.get(e["agent"])
             if not c:
-                c = {"id": e["agent"], "agent_type": "", "start": e["ts"], "repo": "", "change": "", "task": "crew member"}
+                c = {"id": e["agent"], "agent_type": "", "start": e["ts"], "repo": "", "change": "",
+                     "task": "crew member", "feed": []}
                 crew[e["agent"]] = c
                 order.append(e["agent"])
-            c.update(end=e["ts"], status="done" if e.get("ok") else "failed", now=e.get("result", ""))
+            status = e.get("kind") or ("done" if e.get("ok") else "failed")
+            c.update(end=e["ts"], status=status, now=e.get("result", ""))
             it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "repo": c["repo"],
-                  "change": c["change"], "ok": e.get("ok")}
+                  "change": c["change"], "ok": e.get("ok"), "status": status}
             it["text"] = item_text(c, it)
             items.append(it)
         elif t == "blocked":
@@ -293,6 +317,8 @@ def fold(client):
 def item_text(c, it):
     who = c.get("repo") or c.get("agent_type") or "crew"
     task = c.get("task", "")
+    if it.get("status") == "questions":
+        return "%s %s has questions for you" % (who, task)
     if it.get("ok") is False:
         return "%s %s failed, see report" % (who, task)
     return "%s %s done, ok to continue?" % (who, task)
@@ -325,6 +351,25 @@ def clear_items(client, which):
         keys = [items[int(n) - 1]["key"] for n in which if n.isdigit() and 0 < int(n) <= len(items)]
     append(client, {"type": "clear", "keys": keys})
     return len(keys)
+
+
+def summary(client):
+    """Finished crew work grouped by repo and change, in the order it ran."""
+    groups = {}
+    for c in fold(client)[0]:
+        if c["status"] == "running":
+            continue
+        key = "%s / %s" % (c["repo"], c["change"]) if c["repo"] else "other"
+        groups.setdefault(key, []).append(c)
+    if not groups:
+        return "Nothing finished yet."
+    out = []
+    for key, cs in groups.items():
+        out.append(key)
+        for c in cs:
+            mark = {"done": "v", "failed": "x", "questions": "?"}.get(c["status"], "-")
+            out.append("  %s %s: %s" % (mark, c["task"], c["now"]))
+    return "\n".join(out)
 
 
 # ---------- specs ----------
@@ -406,14 +451,21 @@ def render_crew(client, width):
     if not crew:
         lines.append(GREY + "  no crew out" + RESET)
     for c in crew:
-        sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x"}[c["status"]]
+        sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
+               "questions": YELLOW + "?"}[c["status"]]
         dim = DIM if c.get("dim") else ""
         name = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
         pad = max(width - len(strip_ansi(left)) - len(t), 1)
         lines.append(left + " " * pad + GREY + t + RESET)
-        label = {"running": "now: ", "done": "done: ", "failed": "failed: "}[c["status"]]
+        if c["status"] == "running" and c.get("feed"):
+            for i, f in enumerate(c["feed"]):
+                age = " (%ds)" % int(now - f["ts"]) if i == 0 else ""
+                color = "" if i == 0 else GREY
+                lines.append(fit(color + "    " + f["now"] + GREY + age, width))
+            continue
+        label = {"running": "now: ", "done": "done: ", "failed": "failed: ", "questions": "asks: "}[c["status"]]
         lines.append(fit(dim + GREY + "  " + label + RESET + dim + (c["now"] or ""), width))
     return "\n".join(fit(ln, width) for ln in lines)
 
@@ -573,6 +625,9 @@ def main(argv):
         refresh_mcp(client)
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
+        notify(client, " ".join(argv[3:]))
+    elif cmd == "summary":
+        print(summary(client))
     elif cmd == "clear":
         print("cleared %d" % clear_items(client, argv[3:] or ["all"]))
     else:

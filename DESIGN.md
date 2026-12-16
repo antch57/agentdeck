@@ -288,3 +288,20 @@ about once a minute; the rest every few seconds.
 - Package as a plugin: pick a client and org, and it knows where to
   look.
 - More clients: add a folder under `clients/`.
+
+## Update 2026-12-16: dispatcher mode
+
+After the first live run, Anthony wants the kingpin to be only his
+interface to the crew, not a worker he watches.
+
+- The kingpin hands every request to a background crew member at once,
+  replies in one line, and never does or waits on the work itself.
+- It speaks only for issues: blocked, failed, questions, or a finished
+  task that needs his go-ahead. It relays his answers to the crew.
+- When a change or job wraps up it gives a high-level summary, one line
+  per task, built from `kp.py summary <client>`.
+- The OpenSpec clarify and propose steps move to a spec crew member,
+  which returns its questions (`RESULT: questions - ...`) as items.
+  Approval before build is unchanged.
+- The Crew pane shows each running crew member's last three actions.
+- A new "Waiting on you" item flashes a tmux banner.

@@ -29,7 +29,7 @@ def make_client(root, repo_roots):
 
 
 def run_hook(root, payload):
-    env = dict(os.environ, KP_ROOT=str(root))
+    env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"))
     p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout
@@ -116,6 +116,8 @@ class GuardTest(unittest.TestCase):
     def test_edits_only_in_worktree_or_tasks_md(self):
         self.assertIsNone(self.check("Edit", {"file_path": "/wt/sms/feat-x/src/a.py"}))
         self.assertIsNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
+        self.assertIsNone(self.check("Write", {"file_path": "/r/sms/openspec/changes/c/specs/q/spec.md"}))
+        self.assertIsNotNone(self.check("Write", {"file_path": "/r/sms/openspec/specs/q/spec.md"}))
         self.assertIsNotNone(self.check("Write", {"file_path": "/r/sms/src/a.py"}))
 
     def test_kingpin_itself_not_guarded_except_profile(self):
@@ -191,6 +193,59 @@ class HookFlowTest(Base):
         self.assertEqual(len(kp.waiting_items("acme")), 1)
         kp.clear_items("acme", ["1"])
         self.assertEqual(kp.waiting_items("acme"), [])
+
+
+class DispatcherTest(Base):
+    def start(self, aid, header):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "d", "prompt": header}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
+
+    def tool(self, aid, cmd):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": aid,
+                             "tool_name": "Bash", "tool_input": {"command": cmd}})
+
+    def test_feed_keeps_last_three_actions(self):
+        self.start("a1", "repo: sms / change: c / task 1: x")
+        for cmd in ["ls", "npm test", "git diff", "git status"]:
+            self.tool("a1", cmd)
+        feed = [f["now"] for f in kp.crew_state("acme")[0]["feed"]]
+        self.assertEqual(feed, ["running git status", "running git diff", "running npm test"])
+        text = kp.strip_ansi(kp.render_crew("acme", 60))
+        self.assertIn("running npm test", text)
+        self.assertNotIn("running ls", text)
+
+    def test_questions_result_waits_and_shows_question_mark(self):
+        self.start("s1", "repo: sms / change: c / task: draft spec")
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "s1",
+                             "last_assistant_message": "Q1 ...\nRESULT: questions - 2 questions on retry limits"})
+        c = kp.crew_state("acme")[0]
+        self.assertEqual(c["status"], "questions")
+        items = kp.waiting_items("acme")
+        self.assertEqual(items[0]["kind"], "stop")
+        self.assertIn("questions", items[0]["text"])
+
+    def test_new_items_flash_a_banner(self):
+        self.start("a1", "repo: sms / change: c / task 1: x")
+        self.tool("a1", "git push")
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "last_assistant_message": "RESULT: failed - tests red"})
+        log = (self.root / "notify.log").read_text().splitlines()
+        self.assertEqual(len(log), 2)
+        self.assertIn("git push", log[0])
+        self.assertIn("failed", log[1])
+
+    def test_summary_groups_finished_work(self):
+        self.start("a1", "repo: sms / change: retry / task 1: queue table")
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "last_assistant_message": "RESULT: done - table + 2 tests"})
+        self.start("a2", "repo: sms / change: retry / task 2: worker")
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a2",
+                             "last_assistant_message": "RESULT: done - worker + 4 tests"})
+        out = kp.summary("acme")
+        self.assertIn("sms / retry", out)
+        self.assertLess(out.index("task 1: queue table"), out.index("task 2: worker"))
+        self.assertIn("worker + 4 tests", out)
 
 
 class RenderTest(Base):
