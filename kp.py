@@ -116,6 +116,17 @@ specs in progress. Then ask what he wants to work on.
 """
 
 
+def role_prompt(client):
+    """The client's CLAUDE.md with its @imports inlined, for --append-system-prompt."""
+    out = []
+    for line in (client_dir(client) / "CLAUDE.md").read_text().splitlines():
+        if line.startswith("@") and Path(os.path.expanduser(line[1:].strip())).is_file():
+            out.append(Path(os.path.expanduser(line[1:].strip())).read_text())
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
 def init_client(client):
     """Create a default profile for a client. Never overwrites existing files."""
     c = client_dir(client)
@@ -760,6 +771,12 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
+    elif cmd == "workspace":
+        print(workspace(client))
+    elif cmd == "prompt":
+        f = state_dir(client) / "role-prompt.md"
+        f.write_text(role_prompt(client))
+        print(f)
     elif cmd == "init":
         print(init_client(client))
     elif cmd == "summary":

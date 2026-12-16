@@ -317,3 +317,13 @@ write only in that workspace's worktrees and OpenSpec change folders.
 Ooma's folder was moved to `~/da_lab/clients/ooma` on 2026-12-16;
 `~/da_lab/fluentstream` is now a link to it so old paths keep working.
 `~/repos` was retired (moved to the Trash).
+
+## Update 2026-12-16: kingpin starts in the client workspace
+
+`kingpin <client>` starts Claude in `~/da_lab/clients/<client>`, so the
+kingpin's chat history is kept with the client. The profile is passed in
+at launch (`--settings`, `--mcp-config`, and the role through
+`--append-system-prompt`, built by `kp.py prompt <client>` with
+KINGPIN.md inlined), not placed in the workspace, so ordinary Claude
+sessions in the client's repos never pick up the kingpin role. Hooks
+passed with `--settings` were checked to run.

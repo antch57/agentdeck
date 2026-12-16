@@ -341,6 +341,13 @@ class NewClientTest(Base):
         self.assertEqual(kp.config("foobar")["connectors"], ["plugin:recall:recall"])
         self.assertEqual(kp.find_specs("foobar"), [])
 
+    def test_prompt_inlines_the_shared_role(self):
+        kp.init_client("foobar")
+        text = kp.role_prompt("foobar")
+        self.assertIn("Kingpin: foobar", text)
+        self.assertIn("You are a dispatcher", text)
+        self.assertNotIn("@/", text)
+
     def test_init_never_overwrites(self):
         kp.init_client("foobar")
         md = self.root / "clients" / "foobar" / "CLAUDE.md"
