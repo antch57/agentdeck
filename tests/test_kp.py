@@ -1156,6 +1156,75 @@ class ScrollTest(unittest.TestCase):
         self.assertEqual(kp.mouse_clicks(data), [(2, 2)])
 
 
+class TeamsTest(Base):
+    def test_every_cast_member_is_on_one_team(self):
+        seen = [n for _, names, _ in kp.TEAMS.values() for n in names]
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertTrue(set(kp.CAST) <= set(seen))
+        self.assertEqual(kp.team_of("tony"), "reviewer")
+        self.assertEqual(kp.team_of("rocco II"), "builder")
+        self.assertIsNone(kp.team_of("santino"))
+
+    def test_names_for_a_role_start_with_that_team_then_extras(self):
+        names = kp.free_names("acme", "reviewer")
+        self.assertEqual(names[:2], ["tony", "paulie"])
+        self.assertNotIn("rocco", names)
+        self.assertIn("santino", names)
+
+    def test_agents_json_has_the_four_roles(self):
+        agents = json.loads(kp.agents_json("acme"))
+        self.assertIn("beef acme", agents["builder"]["prompt"])
+        self.assertEqual(set(agents), {"spec", "builder", "reviewer", "scout"})
+        for a in agents.values():
+            self.assertTrue(a["description"])
+            self.assertIn("RESULT:", a["prompt"])        # shared crew rules are included
+            self.assertIn("kp.py beef", a["prompt"])
+        self.assertIn("Edit", agents["reviewer"]["disallowedTools"])
+        self.assertNotIn("disallowedTools", agents["builder"])
+
+
+class RoleRowTest(Base):
+    def test_crew_row_shows_the_role(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
+            "description": "d", "subagent_type": "reviewer", "prompt": "crew: tony / repo: api / change: c / task: review"}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "reviewer"})
+        self.assertIn("tony    reviewer . api . review", kp.strip_ansi(kp.render_crew("acme", 100)))
+
+
+class BeefTest(Base):
+    def test_file_reply_settle(self):
+        n = kp.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")
+        self.assertEqual(n, 1)
+        kp.reply_beef("acme", 1, "vito", "section 2 of the design. read the whole thing.")
+        b = kp.load_beefs("acme")[0]
+        self.assertEqual((b["from"], b["against"], b["settled"]), ("rocco", "vito", False))
+        self.assertEqual(b["replies"], [("vito", "section 2 of the design. read the whole thing.")])
+        self.assertEqual(kp.settle_beef("acme", "1"), 1)
+        self.assertTrue(kp.load_beefs("acme")[0]["settled"])
+
+    def test_fun_corner_shows_open_beefs_under_the_animation(self):
+        kp.add_beef("acme", "tony", "rocco", "four-space indents in a two-space file. animals.")
+        old = time.time() + 120          # past the fresh-beef glare
+        lines = [kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0, now=old)]
+        text = "\n".join(lines)
+        self.assertIn("OFF DUTY", text)                 # animation still on top
+        self.assertIn("BEEF BOOK  1 open", text)
+        self.assertIn("tony vs rocco", text)
+        self.assertLessEqual(len(lines), 20)
+
+    def test_fresh_beef_gets_the_stare_down(self):
+        kp.add_beef("acme", "tony", "rocco", "animals.")
+        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        self.assertIn("BEEF: TONY VS ROCCO", text)
+
+    def test_settled_beefs_leave_the_corner(self):
+        kp.add_beef("acme", "tony", "rocco", "animals.")
+        kp.settle_beef("acme", "all")
+        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        self.assertNotIn("tony vs rocco", text)
+        self.assertNotIn("BEEF:", text)
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

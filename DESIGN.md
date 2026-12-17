@@ -549,3 +549,26 @@ The board's Specs section is two: SPECS IN PROGRESS (changes with
 unticked tasks, with next task and code line) first, then SPECS DONE
 (every task ticked; one line each plus its code line), so finished work
 no longer sits between the changes still moving.
+
+## Update 2026-12-17: teams, crew roles and the beef book
+
+- Crew roles are Claude Code custom agent types, loaded at start with
+  `claude --agents "$(kp.py agents-json <client>)"`. Each is
+  crew/<role>.md (frontmatter: description, disallowedTools) plus the
+  shared crew/RULES.md and the team table. Roles: spec (Bookkeepers:
+  vito, nicky), builder (Muscle: rocco, frankie, sal, gino, benny, dom,
+  luca), reviewer (Eyes: tony, paulie; no edit tools), scout (Runners:
+  vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
+  santino) are borrowed by any team. `kp.py names <client> <role>`
+  lists free names, team first. Briefs no longer repeat the crew rules
+  (they were about 3,400 characters each, rules pasted 26 of 27 times).
+  The Crew pane shows the role before the repo. Superpowers skills stay
+  the method; the role files only name which one to use. Note: a
+  reviewer or scout still has Bash, so "read-only" there is a rule, not
+  a lock.
+- The beef book: crew record beefs about another's work with
+  `kp.py beef <client> <from> <against> "<text>"`, answer with
+  `beef-reply`, Ristretto settles with `settle`. Stored in
+  state/beefs.jsonl. The fun corner (pane 4, now 19 lines) shows a
+  stare-down for 45 seconds after a new beef, and the open beefs under
+  the animation. Flavor only: movie-level heat, never changes the work.

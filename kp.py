@@ -737,10 +737,138 @@ def mark_lost(client):
         append(client, {"type": "lost"})
 
 
-def free_names(client):
+# The four crew roles (crew/<role>.md) and the team that does each, with its attitude.
+TEAMS = {
+    "spec": ("The Bookkeepers", ["vito", "nicky"],
+             "Everything by the book. Think the Muscle cuts corners and never reads past page one."),
+    "builder": ("The Muscle", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
+                "Get it done. Think specs are novels and reviewers are nitpickers."),
+    "reviewer": ("The Eyes", ["tony", "paulie"],
+                 "Trust nobody, the Muscle least of all. Every line is a suspect."),
+    "scout": ("The Runners", ["vinnie", "joey"],
+              "Know a guy for everything. Gossip to every team, loyal to no one."),
+}
+EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when it is busy
+
+
+def team_of(name):
+    base = name.lower().split(" ")[0]
+    return next((role for role, (_, names, _) in TEAMS.items() if base in names), None)
+
+
+def free_names(client, role=None):
     crew, items = fold(client)
     used = {c["name"] for c in crew if c["status"] == "running"} | {it["id"] for it in items}
-    return [n for n in CREW_NAMES if n not in used]
+    order = TEAMS[role][1] + EXTRAS if role in TEAMS else CREW_NAMES
+    return [n for n in order if n not in used]
+
+
+# ---------- crew roles (custom agent types) ----------
+
+
+def agents_json(client):
+    """The four crew roles for `claude --agents`: each crew/<role>.md (frontmatter plus body)
+    followed by the shared crew/RULES.md and the team table."""
+    d = Path(__file__).resolve().parent / "crew"
+    rules = (d / "RULES.md").read_text()
+    teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
+                      for role, (t, names, att) in TEAMS.items())
+    out = {}
+    for role in TEAMS:
+        text = (d / (role + ".md")).read_text()
+        meta, body = {}, text
+        if text.startswith("---\n"):
+            head, body = text[4:].split("\n---\n", 1)
+            for ln in head.splitlines():
+                k, _, v = ln.partition(":")
+                meta[k.strip()] = v.strip()
+        agent = {"description": meta["description"],
+                 "prompt": body.strip() + "\n\n" + rules.strip() + "\n\n## The teams\n\n" + teams + "\n"}
+        if meta.get("disallowedTools"):
+            agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
+        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{kp}", str(Path(__file__).resolve()))
+        out[role] = agent
+    return json.dumps(out)
+
+
+# ---------- the beef book ----------
+
+
+def beef_file(client):
+    return state_dir(client) / "beefs.jsonl"
+
+
+def beef_event(client, ev):
+    ev.setdefault("ts", time.time())
+    with open(beef_file(client), "a") as f:
+        f.write(json.dumps(ev) + "\n")
+
+
+def load_beefs(client):
+    f = beef_file(client)
+    beefs = []
+    for line in (f.read_text().splitlines() if f.exists() else []):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e["type"] == "beef":
+            beefs.append({"num": len(beefs) + 1, "from": e["from"], "against": e["against"], "text": e["text"],
+                          "ts": e["ts"], "replies": [], "settled": False})
+        elif 0 < e.get("num", 0) <= len(beefs):
+            b = beefs[e["num"] - 1]
+            if e["type"] == "reply":
+                b["replies"].append((e["who"], e["text"]))
+            elif e["type"] == "settle":
+                b["settled"] = True
+    return beefs
+
+
+def add_beef(client, who, against, text):
+    beef_event(client, {"type": "beef", "from": who.lower(), "against": against.lower(), "text": text})
+    return len(load_beefs(client))
+
+
+def reply_beef(client, num, who, text):
+    beef_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
+
+
+def settle_beef(client, which):
+    nums = [b["num"] for b in load_beefs(client) if not b["settled"]
+            and (which == "all" or str(b["num"]) == str(which).lstrip("#"))]
+    for n in nums:
+        beef_event(client, {"type": "settle", "num": n})
+    return len(nums)
+
+
+def beef_lines(client, width, rows):
+    """The beef book under the animation: newest open beefs first, with their last reply."""
+    open_ = [b for b in load_beefs(client) if not b["settled"]][::-1]
+    if not open_ or rows < 2:
+        return []
+    out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + RESET]
+    for b in open_:
+        chunk = [fit(" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
+                     + figure(b["against"])["color"] + b["against"] + RESET + GREY + ": " + RESET + b["text"], width)]
+        if b["replies"]:
+            who, text = b["replies"][-1]
+            chunk.append(fit(GREY + "    " + who + ": " + text + RESET, width))
+        if len(out) + len(chunk) > rows:
+            break
+        out += chunk
+    return out
+
+
+def stare_frame(beef, width, tick):
+    """A fresh beef: the two of them nose to nose."""
+    a, b = figure(beef["from"]), figure(beef["against"])
+    sparks = ["!!", "#$", "%!", "@!"][tick % 4]
+    title = " BEEF: %s VS %s" % (beef["from"].upper(), beef["against"].upper())
+    lines = [RED + BOLD + title[:width] + RESET, GREY + ' "%s"' % beef["text"][:width - 4] + RESET, ""]
+    for ra, rb in zip(a["rows"], b["rows"]):
+        lines.append("  " + a["color"] + ra + RESET + "  " + RED + (sparks if ra.strip().startswith("(") else "  ")
+                     + RESET + "  " + b["color"] + rb + RESET)
+    return lines
 
 
 PROFILE_BLOCK = "this connector is not in this client's profile"
@@ -1095,7 +1223,9 @@ def render_crew(client, width):
         if c.get("parent"):
             name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(help_w) + (c["task"] or c["agent_type"])
         else:
-            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(top_w) + RESET + dim + BOLD
+            role = c.get("agent_type") if c.get("agent_type") in TEAMS else ""
+            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(top_w) + RESET + dim
+                    + (GREY + role + " . " + RESET + dim if role else "") + BOLD
                     + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
@@ -1471,16 +1601,29 @@ def idle_pick(tick):
     return list(CAST)[k % len(CAST)], list(SCENES)[k % len(SCENES)]
 
 
-def render_stage(client, width, height, tick):
-    """The crew at work: loops the running crew's scenes, rotating every few seconds."""
+BEEF_STARE_SECONDS = 45
+
+
+def render_stage(client, width, height, tick, now=None):
+    """The fun corner: the crew at work (or the family off duty), a stare-down when a beef
+    is fresh, and the beef book underneath."""
+    now = now or time.time()
+    book = beef_lines(client, width, max(height - 10, 0))
+    room = height - (len(book) + 1 if book else 0)
+    fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
+    top = stare_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)
+    top = [fit(ln, width) for ln in top][:room]
+    return top + ([""] * (room - len(top)) + book if book else [])
+
+
+def stage_frame(client, width, tick):
     crew = fold(client)[0]
     running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running" and not c.get("parent")]
     helpers = sum(1 for c in crew if c["status"] == "running" and c.get("parent"))
     if not running:
         name, scene = idle_pick(tick)
-        frame = dispatch_frames(name, "nobody's out, boss. meet the family.", width, scene=scene,
-                                off_duty=True)[tick % 12]
-        return [fit(ln, width) for ln in frame][:height]
+        return dispatch_frames(name, "nobody's out, boss. meet the family.", width, scene=scene,
+                               off_duty=True)[tick % 12]
     k, c = running[(tick // 12) % len(running)]
     scene = list(SCENES)[k % len(SCENES)]
     what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
@@ -1489,7 +1632,7 @@ def render_stage(client, width, height, tick):
         ["+%d helper%s" % (helpers, "" if helpers == 1 else "s")] if helpers else [])
     if extra:
         frame[0] += GREY + "  (" + ", ".join(extra) + ")" + RESET
-    return [fit(ln, width) for ln in frame][:height]
+    return frame
 
 
 def stage_loop(client):
@@ -1563,6 +1706,9 @@ def main(argv):
     if cmd == "clients":
         print("\n".join(clients()))
         return 0
+    if cmd == "agents-json":
+        print(agents_json(argv[2]))
+        return 0
     client = argv[2]
     if cmd == "hook":
         raw = sys.stdin.read()
@@ -1617,7 +1763,22 @@ def main(argv):
     elif cmd == "refresh-prs":
         refresh_prs(client)
     elif cmd == "names":
-        print(" ".join(free_names(client)))
+        print(" ".join(free_names(client, argv[3] if len(argv) > 3 else None)))
+    elif cmd == "beef":
+        n = add_beef(client, argv[3], argv[4], " ".join(argv[5:]))
+        print("beef #%d is on the books" % n)
+    elif cmd == "beef-reply":
+        reply_beef(client, argv[3].lstrip("#"), argv[4], " ".join(argv[5:]))
+        print("said his piece")
+    elif cmd == "settle":
+        print("settled %d" % settle_beef(client, argv[3] if len(argv) > 3 else "all"))
+    elif cmd == "beefs":
+        for b in load_beefs(client):
+            if not b["settled"] or "--all" in argv:
+                print("#%d %s vs %s: %s%s" % (b["num"], b["from"], b["against"], b["text"],
+                                              " (settled)" if b["settled"] else ""))
+                for who, text in b["replies"]:
+                    print("    %s: %s" % (who, text))
     elif cmd == "workspace":
         print(workspace(client))
     elif cmd == "prompt":
