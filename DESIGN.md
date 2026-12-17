@@ -448,3 +448,7 @@ change the notification's app icon, so the picture shows as an
 attachment.
 If terminal-notifier is refused (macOS permission not granted yet), the
 same notification is sent through osascript, so no card is missed.
+
+`bin/make-notifier` builds ~/Applications/Kingpin.app, a copy of
+terminal-notifier named "Kingpin" with Ristretto as its icon (the left side
+of a notification). Kingpin prefers it, then terminal-notifier, then osascript.

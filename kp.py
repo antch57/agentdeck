@@ -351,13 +351,20 @@ def desktop(client, text):
             f.write("%s | %s\n" % (title, text))
         return
     try:
-        subprocess.Popen(desktop_cmd(client, text, shutil.which("terminal-notifier")),
+        subprocess.Popen(desktop_cmd(client, text, find_notifier()),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
 
 RISTRETTO_PNG = Path(__file__).resolve().parent / "assets" / "ristretto.png"
+
+
+def find_notifier():
+    """Kingpin.app (bin/make-notifier: Ristretto as the icon) first, then plain terminal-notifier."""
+    app = Path(os.environ.get("KP_NOTIFIER_APP") or "~/Applications/Kingpin.app").expanduser()
+    exe = app / "Contents" / "MacOS" / "terminal-notifier"
+    return str(exe) if exe.exists() else shutil.which("terminal-notifier")
 
 
 def desktop_cmd(client, text, notifier):

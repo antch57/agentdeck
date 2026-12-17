@@ -874,6 +874,16 @@ class DesktopTest(Base):
         self.assertIn("||", cmd[-1])
         self.assertIn("osascript", cmd[-1])
 
+    def test_prefers_the_kingpin_app(self):
+        app = self.root / "Kingpin.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "terminal-notifier").write_text("")
+        os.environ["KP_NOTIFIER_APP"] = str(self.root / "Kingpin.app")
+        try:
+            self.assertEqual(kp.find_notifier(), str(app / "terminal-notifier"))
+        finally:
+            del os.environ["KP_NOTIFIER_APP"]
+
     def test_plain_notification_without_the_tool(self):
         cmd = kp.desktop_cmd("ooma", "sal's done", None)
         self.assertIn("osascript", " ".join(cmd))
