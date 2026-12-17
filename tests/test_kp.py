@@ -1348,6 +1348,25 @@ class BeefTest(Base):
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
         self.assertIn("BEEF: TONY VS ROCCO", text)
 
+    def test_long_beefs_wrap_instead_of_cutting(self):
+        long = "the spec says one thing and tasks.md says another and nobody told me " * 3
+        kp.add_beef("acme", "sal", "nicky", long.strip())
+        kp.reply_beef("acme", 1, "nicky", "read the design, section two, all of it, slowly " * 2)
+        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 20)]
+        self.assertTrue(all(len(l) <= 60 for l in lines), lines)
+        text = " ".join(l.strip() for l in lines)
+        self.assertIn("nobody told me the spec says", text)       # the text continues on the next line
+        self.assertTrue(text.rstrip().endswith("slowly"), text)   # the reply comes through whole
+        kp.settle_beef("acme", "1")
+        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 20)]
+        self.assertGreater(len(lines), 3)                          # settled ones wrap too
+
+    def test_wrapped_beef_trims_to_the_room_left(self):
+        kp.add_beef("acme", "sal", "nicky", "word " * 200)
+        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 4)]
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[-1].endswith("..."), lines[-1])
+
     def test_empty_book_still_shows(self):
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
         self.assertIn("BEEF BOOK  0 open", text)

@@ -995,21 +995,33 @@ def beef_lines(client, width, rows, now=None):
     out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
     if not open_ and not sat:
         return out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)]
+    import textwrap
+    wrap = lambda text, lead: textwrap.wrap(text, max(width - len(lead), 10)) or [""]
     for b in open_ + sat:
         if b["settled"]:
-            chunk = [fit(GREY + " settled #%d %s vs %s: %s" % (b["num"], b["from"], b["against"], b["text"]) + RESET, width)]
-            if len(out) + 1 > rows:
-                break
-            out += chunk
-            continue
-        chunk = [fit(" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
-                     + figure(b["against"])["color"] + b["against"] + RESET + GREY + ": " + RESET + b["text"], width)]
-        if b["replies"]:
-            who, text = b["replies"][-1]
-            chunk.append(fit(GREY + "    " + who + ": " + text + RESET, width))
-        if len(out) + len(chunk) > rows:
+            body = wrap("settled #%d %s vs %s: %s" % (b["num"], b["from"], b["against"], b["text"]), " ")
+            chunk = [GREY + " " + ln + RESET for ln in body[:1]] + [GREY + "   " + ln + RESET for ln in
+                                                                     wrap(" ".join(body[1:]), "   ")] if len(body) > 1 \
+                else [GREY + " " + body[0] + RESET]
+        else:
+            body = wrap("#%d %s vs %s: %s" % (b["num"], b["from"], b["against"], b["text"]), " ")
+            first, rest = body[0], wrap(" ".join(body[1:]), "   ") if len(body) > 1 else []
+            who = "#%d %s vs %s" % (b["num"], b["from"], b["against"])
+            head = (" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
+                    + figure(b["against"])["color"] + b["against"] + RESET + first[len(who):])
+            chunk = [head] + ["   " + ln for ln in rest]
+            if b["replies"]:
+                name, text = b["replies"][-1]
+                chunk += [GREY + "    " + ln + RESET for ln in wrap(name + ": " + text, "    ")]
+        room = rows - len(out)
+        if room <= 0:
             break
-        out += chunk
+        if len(chunk) > room:
+            last = strip_ansi(chunk[room - 1])
+            chunk = chunk[:room - 1] + [GREY + last[:max(width - 4, 1)].rstrip() + "..." + RESET]
+            out += [fit(ln, width) for ln in chunk]
+            break
+        out += [fit(ln, width) for ln in chunk]
     return out
 
 
