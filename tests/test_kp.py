@@ -569,13 +569,13 @@ class HelpersTest(Base):
         self.crew_sends("a1", "h1")
         self.crew_sends("a1", "h2", "write the alarm test")
         c = self.by_id()
-        self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "sal jr"))
+        self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "sal II"))
         self.assertEqual(c["h2"]["name"], "sal III")
         self.assertEqual(c["h2"]["task"], "write the alarm test")
         order = [x["id"] for x in kp.crew_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "h2"])
         text = kp.strip_ansi(kp.render_crew("acme", 70))
-        self.assertIn("sal jr", text)
+        self.assertIn("sal II", text)
 
     def test_helpers_do_not_make_cards(self):
         self.boss_sends("a1", "crew: sal / repo: - / change: - / task: lookup")
@@ -594,7 +594,7 @@ class HelpersTest(Base):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
         items = kp.waiting_items("acme")
         self.assertEqual((items[0]["id"], items[0]["group"]), ("sal", "allow"))
-        self.assertIn("sal jr", " ".join(items[0]["detail"]))
+        self.assertIn("sal II", " ".join(items[0]["detail"]))
 
     def test_helper_does_not_steal_a_boss_launch(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
@@ -603,7 +603,7 @@ class HelpersTest(Base):
         self.crew_sends("a1", "h1")          # helper starts while vito's launch is still pending
         self.hook(hook_event_name="SubagentStart", agent_id="a2")
         c = self.by_id()
-        self.assertEqual(c["h1"]["name"], "sal jr")
+        self.assertEqual(c["h1"]["name"], "sal II")
         self.assertEqual((c["a2"]["name"], c["a2"]["repo"]), ("vito", "api"))
 
     def test_helpers_of_helpers_show_and_report_to_the_top(self):
@@ -611,15 +611,15 @@ class HelpersTest(Base):
         self.crew_sends("a1", "h1", "write the tests")
         self.crew_sends("h1", "g1", "find the fixtures")
         c = self.by_id()
-        self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "lil sal"))
+        self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "sal III"))
         order = [x["id"] for x in kp.crew_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "g1"])
-        self.assertIn("lil sal", kp.strip_ansi(kp.render_crew("acme", 70)))
+        self.assertIn("sal III", kp.strip_ansi(kp.render_crew("acme", 70)))
         self.hook(hook_event_name="PreToolUse", agent_id="g1", tool_name="Bash",
                   tool_input={"command": "git push"})
         items = kp.waiting_items("acme")
         self.assertEqual(items[0]["id"], "sal")
-        self.assertIn("lil sal", " ".join(items[0]["detail"]))
+        self.assertIn("sal III", " ".join(items[0]["detail"]))
         self.hook(hook_event_name="SubagentStop", agent_id="g1", last_assistant_message="RESULT: failed - x")
         self.assertEqual(len(kp.waiting_items("acme")), 1)
 
@@ -630,9 +630,9 @@ class HelpersTest(Base):
         self.crew_sends("h1", "g1")
         self.crew_sends("h2", "g2")
         c = self.by_id()
-        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 5)], ["sal jr", "sal III", "sal IV", "sal V"])
-        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("lil sal", "lil sal II"))
-        self.assertEqual(kp.figure("lil sal")["rows"], kp.figure("sal")["rows"])
+        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 5)], ["sal II", "sal III", "sal IV", "sal V"])
+        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("sal VI", "sal VII"))
+        self.assertEqual(kp.figure("sal VI")["rows"], kp.figure("sal")["rows"])
         self.assertEqual(kp.figure("sal III")["color"], kp.figure("sal")["color"])
 
     def test_stage_counts_helpers_but_shows_crew(self):
@@ -640,7 +640,7 @@ class HelpersTest(Base):
         self.crew_sends("a1", "h1")
         text = kp.strip_ansi("\n".join(kp.render_stage("acme", 60, 13, 0)))
         self.assertIn("SAL", text)
-        self.assertNotIn("SAL JR", text)
+        self.assertNotIn("SAL II", text)
         self.assertIn("1 helper", text)
 
 
