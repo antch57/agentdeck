@@ -1040,6 +1040,9 @@ def render_crew(client, width):
     lines = [header("CREW  %d running" % running, width)]
     if not crew:
         lines.append(GREY + "  no crew out" + RESET)
+    # Name columns fit the longest name shown, always with a space before the task.
+    top_w = max([8] + [len(c["name"]) + 1 for c in crew if not c.get("parent")])
+    help_w = max([10] + [len(c["name"]) + 1 for c in crew if c.get("parent")])
     for c in crew:
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
                "questions": YELLOW + "?", "lost": RED + "!"}[c["status"]]
@@ -1047,9 +1050,9 @@ def render_crew(client, width):
             sym = GREY + "-"
         dim = DIM if c.get("dim") else ""
         if c.get("parent"):
-            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(10) + (c["task"] or c["agent_type"])
+            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(help_w) + (c["task"] or c["agent_type"])
         else:
-            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(8) + RESET + dim + BOLD
+            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(top_w) + RESET + dim + BOLD
                     + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))

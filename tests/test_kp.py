@@ -640,6 +640,19 @@ class HelpersTest(Base):
         self.assertEqual(kp.figure("sal VI")["rows"], kp.figure("sal")["rows"])
         self.assertEqual(kp.figure("sal III")["color"], kp.figure("sal")["color"])
 
+    def test_long_names_keep_a_space_before_the_task(self):
+        self.boss_sends("a1", "crew: santino / repo: api / change: c / task 1: review")
+        for k in range(1, 8):
+            self.crew_sends("a1", "h%d" % k, "job number %d" % k)
+        lines = kp.strip_ansi(kp.render_crew("acme", 100)).splitlines()
+        rows = [ln for ln in lines if "+- santino" in ln]
+        self.assertEqual(len(rows), 7)
+        starts = {ln.index("job number") for ln in rows}
+        self.assertEqual(len(starts), 1, rows)   # tasks line up
+        for ln in rows:
+            name_end = ln.index("job number")
+            self.assertEqual(ln[name_end - 1], " ", ln)
+
     def test_stage_counts_helpers_but_shows_crew(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
         self.crew_sends("a1", "h1")
