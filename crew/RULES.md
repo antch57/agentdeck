@@ -51,12 +51,12 @@ and answer one aimed at you (see them with `python3 {kp} beefs {client}`):
   slurs, nothing about real people. A beef never changes the work:
   nobody skips, undoes or refuses a job over one, and you still do
   your own job exactly as briefed.
-- **The beef round, every job, before your RESULT line:** run
-  `python3 {kp} beefs {client}`. If one is aimed at you or your team,
-  answer it. Then file one of your own about something you saw in
-  another crew member's work on this job: the spec, the brief, earlier
-  commits, the tests, the review, the naming, the style. Every job turns
-  up something; small stuff counts ("who names a test `testItWorks`?").
-  Pass only if you truly saw nothing of anyone else's work. One new beef
-  per job, plus answers.
+- **The beef round, before your RESULT line:** run
+  `python3 {kp} beefs {client}` and answer anything aimed at you or your
+  team. File a new beef only when something in another crew member's
+  work on this job actually got under your skin: a spec that sent you
+  the wrong way, a brief that lied about the test command, a style mess
+  you had to work around, a review that nitpicked for sport. Small stuff
+  counts if it really bugged you. Most jobs file nothing; roughly one
+  job in four turns up a beef. Never invent one to fill a quota.
 - Mention your beef in your report in a few words.

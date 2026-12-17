@@ -623,3 +623,5 @@ Helpers and non-crew agents are unaffected. crew/RULES.md replaces "keep
 it occasional" with a beef round before every RESULT line: read the
 book, answer what is aimed at you, file one new beef about someone
 else's work (style counts), pass only if you saw none.
+
+Update: the beef round now files a new beef only when something really bugged the crew member (about one job in four), not every job; answering beefs aimed at you is still every job.
