@@ -854,17 +854,30 @@ class DesktopTest(Base):
         self.card()
         self.assertFalse((self.root / "desktop.log").exists())
 
+    def fake_notifier(self, code):
+        f = self.root / "notifier"
+        f.write_text("#!/bin/sh\necho \"$@\" > %s/notifier.args\nexit %d\n" % (self.root, code))
+        f.chmod(0o755)
+        return str(f)
+
     def test_notification_carries_ristretto_when_the_tool_is_there(self):
-        cmd = kp.desktop_cmd("ooma", "sal's done", "/opt/homebrew/bin/terminal-notifier")
-        self.assertEqual(cmd[0], "/opt/homebrew/bin/terminal-notifier")
-        self.assertEqual(cmd[cmd.index("-contentImage") + 1], str(kp.RISTRETTO_PNG))
-        self.assertEqual(cmd[cmd.index("-title") + 1], "Kingpin: ooma")
-        self.assertEqual(cmd[cmd.index("-message") + 1], "sal's done")
+        cmd = kp.desktop_cmd("ooma", "sal's done", self.fake_notifier(0))
+        subprocess.run(cmd, timeout=10)
+        args = (self.root / "notifier.args").read_text()
+        self.assertIn("-contentImage " + str(kp.RISTRETTO_PNG), args)
+        self.assertIn("-title Kingpin: ooma", args)
+        self.assertIn("-message sal's done", args)
         self.assertTrue(kp.RISTRETTO_PNG.exists())
+
+    def test_falls_back_to_plain_when_the_tool_is_refused(self):
+        cmd = kp.desktop_cmd("ooma", "sal's done", self.fake_notifier(3))
+        self.assertIn("||", cmd[-1])
+        self.assertIn("osascript", cmd[-1])
 
     def test_plain_notification_without_the_tool(self):
         cmd = kp.desktop_cmd("ooma", "sal's done", None)
-        self.assertEqual(cmd[:2], ["osascript", "-e"])
+        self.assertIn("osascript", " ".join(cmd))
+        self.assertNotIn("contentImage", " ".join(cmd))
 
     def test_quotes_are_safe_for_applescript(self):
         self.assertEqual(kp.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')

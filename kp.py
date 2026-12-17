@@ -361,12 +361,16 @@ RISTRETTO_PNG = Path(__file__).resolve().parent / "assets" / "ristretto.png"
 
 
 def desktop_cmd(client, text, notifier):
-    """terminal-notifier can attach Ristretto's picture; plain osascript is the fallback."""
+    """terminal-notifier attaches Ristretto's picture. If it is missing or macOS refuses it
+    (no permission yet), fall back to a plain osascript notification, so no card is missed."""
+    import shlex
     title = "Kingpin: " + client
-    if notifier:
-        return [notifier, "-title", title, "-message", text,
-                "-contentImage", str(RISTRETTO_PNG)]
-    return ["osascript", "-e", "display notification %s with title %s" % (applescript_str(text), applescript_str(title))]
+    plain = ["osascript", "-e", "display notification %s with title %s" % (applescript_str(text), applescript_str(title))]
+    if not notifier:
+        return plain
+    fancy = [notifier, "-title", title, "-message", text, "-contentImage", str(RISTRETTO_PNG)]
+    return ["sh", "-c", " ".join(map(shlex.quote, fancy)) + " >/dev/null 2>&1 || "
+            + " ".join(map(shlex.quote, plain))]
 
 
 def notify(client, text):

@@ -446,3 +446,5 @@ with Ristretto's picture (assets/ristretto.png, drawn with AppKit via
 JXA) attached; otherwise plain osascript. macOS no longer lets a tool
 change the notification's app icon, so the picture shows as an
 attachment.
+If terminal-notifier is refused (macOS permission not granted yet), the
+same notification is sent through osascript, so no card is missed.
