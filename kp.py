@@ -413,7 +413,7 @@ def handle_hook(client, d):
 # ---------- state folding ----------
 
 
-GROUP_OF = {"questions": "answer", "done": "approve", "failed": "fix"}
+GROUP_OF = {"questions": "answer", "done": "approve", "failed": "fix", "lost": "fix"}
 
 
 def roman(n):
@@ -541,8 +541,39 @@ def fold(client):
                           "ts": e["ts"], "detail": [], "text": e["text"]})
         elif t == "clear":
             cleared.update(e.get("keys", []))
+        elif t == "lost":
+            # The kingpin window was closed while these crew were out: they stopped with it.
+            for c in crew.values():
+                if c["status"] != "running":
+                    continue
+                c.update(end=e["ts"], status="lost", now="cut off when the kingpin window closed")
+                if not c.get("parent"):
+                    it = {"key": "lost:" + c["id"], "kind": "stop", "agent": c["id"], "id": c["name"],
+                          "task": c["task"], "group": "fix", "repo": c["repo"], "change": c["change"],
+                          "ok": False, "status": "lost", "ts": e["ts"], "detail": [],
+                          "result": "cut off: the kingpin window closed while this was running"}
+                    it["text"] = item_text(c, it)
+                    items.append(it)
     pending = [it for it in items if it["key"] not in cleared]
     return [crew[i] for i in order], pending
+
+
+def crew_out(client):
+    return [c["name"] for c in fold(client)[0] if c["status"] == "running" and not c.get("parent")]
+
+
+def exit_prompt(client):
+    out = crew_out(client)
+    if not out:
+        return "Exit kingpin? (y/n)"
+    who = out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
+    return "%s %s still out and will be cut off. Exit anyway? (y/n)" % (who, "is" if len(out) == 1 else "are")
+
+
+def mark_lost(client):
+    """Called when a kingpin window starts fresh: anyone still marked running was cut off."""
+    if crew_out(client) or any(c["status"] == "running" for c in fold(client)[0]):
+        append(client, {"type": "lost"})
 
 
 def free_names(client):
@@ -706,7 +737,7 @@ def render_crew(client, width):
         lines.append(GREY + "  no crew out" + RESET)
     for c in crew:
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
-               "questions": YELLOW + "?"}[c["status"]]
+               "questions": YELLOW + "?", "lost": RED + "!"}[c["status"]]
         dim = DIM if c.get("dim") else ""
         if c.get("parent"):
             name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(10) + (c["task"] or c["agent_type"])
@@ -723,7 +754,7 @@ def render_crew(client, width):
                 color = "" if i == 0 else GREY
                 lines.append(fit(color + "    " + f["now"] + GREY + age, width))
             continue
-        label = {"running": "now: ", "done": "done: ", "failed": "failed: ", "questions": "asks: "}[c["status"]]
+        label = {"running": "now: ", "done": "done: ", "failed": "failed: ", "questions": "asks: ", "lost": "lost: "}[c["status"]]
         lines.append(fit(dim + GREY + "  " + label + RESET + dim + (c["now"] or ""), width))
     return "\n".join(fit(ln, width) for ln in lines)
 
@@ -1162,6 +1193,16 @@ def main(argv):
         notify(client, " ".join(argv[3:]))
     elif cmd == "stage":
         stage_loop(client)
+    elif cmd == "out":
+        print("\n".join(crew_out(client)))
+    elif cmd == "exit-prompt":
+        print(exit_prompt(client))
+    elif cmd == "exit-confirm":
+        # Exit button / F12: ask with the names of crew still out, then close the window.
+        subprocess.run(["tmux", "-L", "kingpin", "confirm-before", "-c", argv[3], "-p", exit_prompt(client),
+                        "kill-session -t =" + client])
+    elif cmd == "mark-lost":
+        mark_lost(client)
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":

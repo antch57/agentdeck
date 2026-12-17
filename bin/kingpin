@@ -26,15 +26,24 @@ if [ ! -f "$cdir/kingpin.json" ]; then
   echo "New client '$client': made a default profile (Recall and superpowers only, no connectors)."
   echo "Add connectors in $cdir/.mcp.json and kingpin.json when you need them."
 fi
+# Closing the window cuts off any crew still out: say who, and ask first.
+confirm_close() {
+  "${TM[@]}" has-session -t "=$client" 2>/dev/null || return 0
+  out="$($KP out "$client" | paste -sd, - | sed 's/,/, /g')"
+  [ -z "$out" ] && return 0
+  printf '%s still out and will be cut off. Close anyway? [y/N] ' "$out"
+  read -r ans; [ "$ans" = y ] || [ "$ans" = Y ] || { echo "left it running"; exit 1; }
+}
 case "${1:-}" in
-  stop) "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "kingpin $client stopped" || echo "kingpin $client was not running"; exit 0 ;;
-  restart) "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
+  stop) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "kingpin $client stopped" || echo "kingpin $client was not running"; exit 0 ;;
+  restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
 esac
 if [ $# -gt 0 ]; then exec $KP "$1" "$client" "${@:2}"; fi
 
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   # Start the kingpin in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
+  $KP mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$($KP workspace "$client")"
   prompt="$($KP prompt "$client")"
   start="claude --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
@@ -46,6 +55,7 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   "${TM[@]}" select-pane -t "$client:1.3" -T "Waiting on you / Specs"
   "${TM[@]}" split-window -v -l 13 -t "$client:1.3" -c "$ws" "$KP stage $client"
   "${TM[@]}" select-pane -t "$client:1.4" -T "The crew at work"
+  "${TM[@]}" set -g @kp "$HOME_DIR/kp.py"
   "${TM[@]}" set -t "$client" status-left "#[bg=colour28,fg=colour255,bold] KIN#[bg=colour255,fg=colour16]GP#[bg=colour160,fg=colour255]IN #[bg=colour16,fg=colour255,bold] $client #[default] "
   "${TM[@]}" set -t "$client" status-right "#($KP status $client) #[fg=colour240]|#[default] %H:%M #[range=user|kpexit]#[bg=colour167,fg=colour255,bold] exit #[norange default]"
   "${TM[@]}" select-pane -t "$client:1.1"

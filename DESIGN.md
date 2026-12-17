@@ -392,3 +392,11 @@ Helpers of helpers (third level) show nested under their helper (sal IV),
 and their blocked actions file under the top crew member.
 
 Helper limits follow Claude Code's defaults (3 levels deep, at least 20 at once); profiles set neither.
+
+## Update 2026-12-17: restart safety
+
+Closing the kingpin window cuts off any crew still out. The exit button
+and F12 now ask with their names ("vito and sal are still out and will
+be cut off. Exit anyway?"), and so do `kingpin <c> stop` and `restart`.
+When a window starts fresh, anyone still marked out is marked "lost"
+(red "!" in the Crew pane) and gets a Fix card: `vito retry`.

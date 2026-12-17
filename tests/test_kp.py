@@ -645,6 +645,45 @@ class HelpersTest(Base):
         self.assertIn("1 helper", text)
 
 
+class RestartSafetyTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def send(self, aid, header):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+
+    def test_exit_prompt_names_crew_still_out(self):
+        self.assertEqual(kp.exit_prompt("acme"), "Exit kingpin? (y/n)")
+        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.send("a2", "crew: sal / repo: - / change: - / task: lookup")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "h", "prompt": "help"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.assertEqual(kp.crew_out("acme"), ["vito", "sal"])
+        self.assertIn("vito and sal are still out", kp.exit_prompt("acme"))
+
+    def test_a_fresh_start_marks_crew_cut_off(self):
+        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.send("a2", "crew: sal / repo: api / change: d / task 1: y")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "h", "prompt": "help"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.hook(hook_event_name="SubagentStop", agent_id="a2", last_assistant_message="RESULT: done - ok")
+        kp.mark_lost("acme")
+        c = {x["id"]: x for x in kp.fold("acme")[0]}
+        self.assertEqual((c["a1"]["status"], c["h1"]["status"], c["a2"]["status"]), ("lost", "lost", "done"))
+        self.assertEqual(kp.crew_out("acme"), [])
+        fix = [it for it in kp.waiting_items("acme") if it["group"] == "fix"]
+        self.assertEqual([it["id"] for it in fix], ["vito"])
+        self.assertIn("cut off", " ".join(r[1] for r in kp.card_sections(fix[0], "")))
+        self.assertIn("lost", kp.strip_ansi(kp.render_crew("acme", 70)))
+
+    def test_lost_marker_is_harmless_with_nobody_out(self):
+        kp.mark_lost("acme")
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
