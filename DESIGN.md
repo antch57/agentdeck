@@ -403,7 +403,7 @@ When a window starts fresh, anyone still marked out is marked "lost"
 
 ## Update 2026-12-17: the head of the family, and talking only to him
 
-The kingpin is now a character, Don Alessandro "the Velvet Hammer" Salvatori
+The kingpin is now a character, Don Alessandro "Ristretto" Salvatori
 (KINGPIN.md).
 Anthony talks only to him, in plain words; Alessandro matches what he says to
 the right job using the board, and asks one short question when it is
