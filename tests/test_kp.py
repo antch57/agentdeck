@@ -28,7 +28,12 @@ def make_client(root):
     return c
 
 
-def run_hook(root, payload):
+def run_hook(root, payload, as_sent=False):
+    """Run the hook. Crew launches from the head get the builder role unless as_sent."""
+    inp = payload.get("tool_input")
+    if (not as_sent and payload.get("tool_name") in ("Agent", "Task") and not payload.get("agent_id")
+            and isinstance(inp, dict) and "subagent_type" not in inp):
+        payload = dict(payload, tool_input=dict(inp, subagent_type="builder"))
     env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"),
                KP_DESKTOP_LOG=str(Path(root) / "desktop.log"),
                KP_POPUP_LOG=str(Path(root) / "popup.log"))
@@ -1262,6 +1267,31 @@ class LedgerTest(Base):
 
     def test_profile_registers_session_start(self):
         self.assertIn("SessionStart", kp.profile_hooks("acme"))
+
+
+class RoleRequiredTest(Base):
+    def test_head_must_name_a_role_for_crew(self):
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
+            "description": "d", "prompt": "crew: rocco / repo: api / change: c / task 1: x"}}, as_sent=True)
+        d = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertIn("subagent_type", d["permissionDecisionReason"])
+        self.assertEqual(kp.read_events("acme"), [])        # nothing launched on the books
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
+            "description": "d", "subagent_type": "builder", "prompt": "crew: rocco / repo: api / change: c / task 1: x"}})
+        self.assertNotIn("deny", out)
+
+    def test_helpers_and_non_crew_agents_are_not_affected(self):
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "agent_id": "a1",
+                                   "tool_input": {"description": "h", "prompt": "find the mock"}})
+        self.assertNotIn("deny", out)
+        out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
+            "description": "docs", "subagent_type": "claude-code-guide", "prompt": "how do hooks work"}}, as_sent=True)
+        self.assertNotIn("deny", out)
+
+    def test_every_role_does_a_beef_round(self):
+        for a in json.loads(kp.agents_json("acme")).values():
+            self.assertIn("beef round", a["prompt"])
 
 
 class BeefTest(Base):

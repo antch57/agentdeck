@@ -444,6 +444,13 @@ def handle_hook(client, d):
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": ledger_context(client)}}
     if ev == "PreToolUse":
+        if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
+                and inp.get("subagent_type", "general-purpose") not in TEAMS:
+            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "builder"
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "Kingpin rule: crew go out as a role. Send this again with "
+                    "subagent_type set to one of %s (for this crew member: %s), and drop the pasted crew rules "
+                    "from the brief; the role carries them." % (", ".join(TEAMS), role)}}
         if aid and tool in ("Agent", "Task"):
             used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
             if used >= MAX_HELPERS:

@@ -612,3 +612,14 @@ promised): `kp.py note <c> "<line>"`, `kp.py close <c> L4`. The board
 shows an OPEN THREADS section between Waiting on you and the specs:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
+
+## Update 2026-12-17: crew must go out as a role; the beef round
+
+After the restart the head (continuing his long chat) still sent 7 of 8
+crew as general-purpose, so they never got the role rules or the beef
+book. The hook now refuses a head launch whose first line is a crew
+header unless subagent_type is a role, and names the role to use.
+Helpers and non-crew agents are unaffected. crew/RULES.md replaces "keep
+it occasional" with a beef round before every RESULT line: read the
+book, answer what is aimed at you, file one new beef about someone
+else's work (style counts), pass only if you saw none.
