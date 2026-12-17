@@ -358,7 +358,8 @@ def handle_hook(client, d):
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
                                 "what": describe_now(tool, inp), "why": reason})
             if needs_you(tool, reason):
-                notify(client, "crew blocked from %s" % describe_now(tool, inp))
+                who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "crew")
+                notify(client, "%s wants to %s. your call, boss" % (who, describe_now(tool, inp)))
             msg = ("Blocked by kingpin: " + reason + ". Do not retry or work around this. "
                    "Put the exact action you wanted in your final report so the kingpin can ask the user.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -392,7 +393,9 @@ def handle_hook(client, d):
         c = crew.get(aid, {})
         if kind == "done" and not (c.get("repo") and c.get("change")):
             return None
-        notify(client, "%s %s: %s" % (c.get("name") or "crew", kind, c.get("task", "")))
+        line = {"done": "%s says it's handled: %s", "failed": "%s hit a problem: %s",
+                "questions": "%s's got questions on %s"}[kind]
+        notify(client, line % (c.get("name") or "crew", c.get("task", "")))
     return None
 
 

@@ -235,7 +235,7 @@ class DispatcherTest(Base):
         log = (self.root / "notify.log").read_text().splitlines()
         self.assertEqual(len(log), 2)
         self.assertIn("git push", log[0])
-        self.assertIn("failed", log[1])
+        self.assertIn("hit a problem", log[1])
 
     def test_summary_groups_finished_work(self):
         self.start("a1", "repo: sms / change: retry / task 1: queue table")
