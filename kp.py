@@ -668,15 +668,62 @@ def age_color(seconds):
     return GREY if seconds < 300 else (YELLOW if seconds < 900 else RED)
 
 
-def hint(it, nxt):
-    i = it["id"]
-    if it["group"] == "answer":
-        return "%s <your answer>" % i
-    if it["group"] == "allow" or it["kind"] == "wait":
-        return "%s yes | %s no" % (i, i)
-    if it["group"] == "fix":
-        return "%s retry | %s <what to change>" % (i, i)
-    return "%s go   (%s)" % (i, "starts " + nxt if nxt else "change finished")
+def card_sections(it, nxt):
+    """(label, text) rows for a card: what happened, what is next, what to reply."""
+    i, g = it["id"], it["group"]
+    detail = [d for d in it.get("detail", []) if d]
+    if it["kind"] == "wait":
+        return [("Needs", it["text"]), ("Reply", "%s yes  |  %s no" % (i, i))]
+    rows = []
+    if g == "answer":
+        rows += [("Asks", d) for d in (detail[-4:] or [it.get("result", "")])]
+        rows.append(("Reply", "%s <your answers>" % i))
+    elif g == "approve":
+        rows.append(("Done", it.get("result") or "finished"))
+        rows.append(("Next", nxt or "nothing left in this change: review, then push"))
+        rows.append(("Reply", "%s go  |  %s stop" % (i, i)))
+    elif g == "allow":
+        rows.append(("Wants", detail[0] if detail else it["text"]))
+        rows.append(("Reply", "%s yes  (the kingpin does it)  |  %s no" % (i, i)))
+    else:
+        rows.append(("Problem", it.get("result") or "failed"))
+        rows += [("", d) for d in detail[-2:] if d != it.get("result")]
+        rows.append(("Reply", "%s retry  |  %s <what to change>" % (i, i)))
+    return rows
+
+
+def render_card(it, width, nxt, now):
+    import textwrap
+    color = {"answer": YELLOW, "approve": GREEN, "allow": YELLOW, "fix": RED}[it["group"]]
+    width = max(width, 24)
+    inner = width - 4
+    age = ago(now - it["ts"])
+    title = " %s . %s " % (it["group"].upper(), it["id"])
+    fill = max(width - 2 - len(title) - len(age) - 2, 1)
+    out = [color + "\u250c" + BOLD + title + RESET + color + "\u2500" * fill + " "
+           + age_color(now - it["ts"]) + age + color + " \u2510" + RESET]
+
+    def row(text, style=""):
+        text = text[:inner]
+        out.append(color + "\u2502 " + RESET + style + text + RESET + " " * (inner - len(text)) + color + " \u2502" + RESET)
+
+    if it["kind"] != "wait":
+        where = (it.get("repo") + " . " if it.get("repo") else "") + (it.get("task") or "")
+        for k, ln in enumerate(textwrap.wrap(where, inner)[:2]):
+            row(ln, BOLD)
+    labw = 8
+    for label, text in card_sections(it, nxt):
+        lines = textwrap.wrap(text, inner - labw) or [""]
+        if len(lines) > 3:
+            lines = lines[:3]
+            lines[-1] = lines[-1][: inner - labw - 3] + "..."
+        for k, ln in enumerate(lines):
+            lab = (label + ":").ljust(labw) if (k == 0 and label) else " " * labw
+            style = GREY if label == "Reply" else ""
+            out.append(color + "\u2502 " + RESET + GREY + lab + RESET + style + ln + RESET
+                       + " " * (inner - labw - len(ln)) + color + " \u2502" + RESET)
+    out.append(color + "\u2514" + "\u2500" * (width - 2) + "\u2518" + RESET)
+    return out
 
 
 def render_board(client, width):
@@ -692,21 +739,8 @@ def render_board(client, width):
     nexts = {(s["repo"], s["change"]): s["next"] for s in find_specs(client)}
     colors = {"answer": YELLOW, "approve": GREEN, "allow": YELLOW, "fix": RED}
     for group, label in GROUPS:
-        group_items = [it for it in items if it["group"] == group]
-        if not group_items:
-            continue
-        lines.append(colors[group] + "-- " + label + " " + "-" * max(width - len(label) - 4, 0) + RESET)
-        for it in group_items:
-            age = ago(now - it["ts"])
-            what = it["text"] if it["kind"] == "wait" else (
-                (it.get("repo") + " . " if it.get("repo") else "") + (it.get("task") or "")
-                + {"done": "  done", "failed": "  failed", "questions": ""}.get(it.get("status"), ""))
-            left = fit(" " + BOLD + colors[group] + it["id"].ljust(8) + RESET + what, max(width - len(age) - 1, 1))
-            lines.append(left + " " * max(width - len(strip_ansi(left)) - len(age), 1) + age_color(now - it["ts"]) + age + RESET)
-            body = it["detail"] if group == "answer" else ([it.get("result")] if it.get("result") else it["detail"][:1])
-            for ln in body[-4:]:
-                lines.append(fit("    " + ln, width))
-            lines.append(fit(GREY + "    > " + RESET + hint(it, nexts.get((it.get("repo"), it.get("change")))), width))
+        for it in [it for it in items if it["group"] == group]:
+            lines += render_card(it, width, nexts.get((it.get("repo"), it.get("change"))), now)
     lines.append("")
     specs = find_specs(client)
     lines.append(header("SPECS  %d open" % len(specs), width))
@@ -717,7 +751,16 @@ def render_board(client, width):
         name = "%s / %s" % (s["repo"], s["change"])
         room = max(width - len(count) - 13, 4)
         lines.append(fit(BOLD + name[:room].ljust(room) + RESET + " " + bar(s["done"], s["total"]) + " " + count, width))
-        lines.append(fit(GREY + "  next: " + RESET + (s["next"] or GREEN + "all ticked, ready to finish"), width))
+        if s["next"]:
+            import textwrap
+            wrapped = textwrap.wrap(s["next"], max(width - 8, 10))
+            if len(wrapped) > 2:
+                wrapped = wrapped[:2]
+                wrapped[-1] = wrapped[-1][: max(width - 11, 1)] + "..."
+            for k, ln in enumerate(wrapped):
+                lines.append(fit(GREY + ("  next: " if k == 0 else "        ") + RESET + ln, width))
+        else:
+            lines.append(fit(GREY + "  next: " + RESET + GREEN + "all ticked, ready to finish", width))
     return "\n".join(fit(ln, width) for ln in lines)
 
 

@@ -431,9 +431,24 @@ class CrewNamesTest(Base):
         self.assertIn("vinnie", text)
         self.assertIn("a) retries?", text)
         self.assertIn("rocco go", text)
-        self.assertIn("starts 3 dead-letter alarm", text)
-        crew = kp.strip_ansi(kp.render_crew("acme", 70))
-        self.assertIn("rocco", crew)
+        self.assertIn("Next", text)
+        self.assertIn("3 dead-letter alarm", text)
+        self.assertIn("+", text.replace("\u250c", "+"))  # boxed card corner
+        self.assertIn("rocco", kp.strip_ansi(kp.render_crew("acme", 70)))
+
+    def test_cards_are_boxed_and_wrap_instead_of_cutting(self):
+        long = "x " * 80 + "END"
+        self.start("a1", "crew: tony / repo: api / change: c / task 1: t")
+        self.stop("a1", "RESULT: failed - " + long)
+        lines = kp.strip_ansi(kp.render_board("acme", 50)).splitlines()
+        card = [ln for ln in lines if ln.startswith(("\u250c", "\u2502", "\u2514"))]
+        self.assertTrue(card[0].startswith("\u250c") and "FIX" in card[0] and "tony" in card[0])
+        self.assertTrue(card[-1].startswith("\u2514"))
+        self.assertTrue(all(len(ln) == 50 for ln in card), [len(ln) for ln in card])
+        self.assertTrue(all(ln.endswith(("\u2510", "\u2502", "\u2518")) for ln in card))
+        body = " ".join(card)
+        self.assertIn("Problem", body)
+        self.assertIn("tony retry", body)
 
 
 class RenderTest(Base):
