@@ -327,3 +327,19 @@ at launch (`--settings`, `--mcp-config`, and the role through
 KINGPIN.md inlined), not placed in the workspace, so ordinary Claude
 sessions in the client's repos never pick up the kingpin role. Hooks
 passed with `--settings` were checked to run.
+
+## Update 2026-12-17: crew names, cards, easy exit
+
+- Each crew member gets a name (sal, vito, vinnie, rocco...) for its
+  life, given by the kingpin in the prompt header (`crew: <name> / ...`)
+  or picked by the hook if missing or taken. Anthony refers to crew and
+  their items by name (`rocco go`); the kingpin's own items are `k1`,
+  `k2`. Clearing is by name or id.
+- "Waiting on you" shows cards grouped by what is needed: Answer
+  (questions, with the crew member's own words), Approve (finished build
+  task, with the next task it would start), Allow (blocked outside
+  action), Fix (failure). Each card shows its age, grey to yellow to red,
+  and the reply to type.
+- Exit: click the red "exit" in the status bar or press F12 (both ask
+  first), or `kingpin <client> stop`. `kingpin <client> restart` reopens
+  it fresh.

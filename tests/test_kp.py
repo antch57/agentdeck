@@ -193,7 +193,7 @@ class HookFlowTest(Base):
     def test_manual_wait_and_clear(self):
         kp.add_wait("acme", "proposal add-retry ready")
         self.assertEqual(len(kp.waiting_items("acme")), 1)
-        kp.clear_items("acme", ["1"])
+        kp.clear_items("acme", ["k1"])
         self.assertEqual(kp.waiting_items("acme"), [])
 
 
@@ -354,6 +354,85 @@ class NewClientTest(Base):
         md.write_text("mine")
         kp.init_client("foobar")
         self.assertEqual(md.read_text(), "mine")
+
+
+class CrewNamesTest(Base):
+    def start(self, aid, header):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "d", "prompt": header}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
+
+    def stop(self, aid, msg):
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": aid, "last_assistant_message": msg})
+
+    def names(self):
+        return {c["id"]: c["name"] for c in kp.crew_state("acme")}
+
+    def test_names_come_from_header_or_are_assigned(self):
+        self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
+        self.start("a2", "repo: api / change: c / task 1: y")
+        self.start("a3", "repo: - / change: - / task: lookup")
+        n = self.names()
+        self.assertEqual(n["a1"], "vito")
+        self.assertIn(n["a2"], kp.CREW_NAMES)
+        self.assertEqual(len(set(n.values())), 3)
+        self.assertIn("vito", kp.CREW_NAMES)
+
+    def test_taken_header_name_is_replaced(self):
+        self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.start("a2", "crew: sal / repo: api / change: c / task 1: y")
+        n = self.names()
+        self.assertEqual(n["a1"], "sal")
+        self.assertNotEqual(n["a2"], "sal")
+
+    def test_name_frees_up_after_item_is_cleared(self):
+        self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.stop("a1", "RESULT: done - ok")
+        self.assertNotIn("sal", kp.free_names("acme"))
+        kp.clear_items("acme", ["sal"])
+        self.assertIn("sal", kp.free_names("acme"))
+
+    def test_items_carry_crew_name_kind_and_detail(self):
+        self.start("q1", "crew: vinnie / repo: api / change: spec-x / task: draft spec")
+        self.stop("q1", "Draft is ready.\na) max retries? (suggest 5)\nb) Slack or PagerDuty?\n"
+                        "RESULT: questions - 2 questions")
+        self.start("f1", "crew: rocco / repo: pno / change: c / task 2: auth")
+        self.stop("f1", "RESULT: failed - tests red: auth mock missing")
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "f1",
+                             "tool_name": "Bash", "tool_input": {"command": "git push"}})
+        kp.add_wait("acme", "approve proposal spec-x")
+        by = {it["id"]: it for it in kp.waiting_items("acme")}
+        self.assertEqual(by["vinnie"]["group"], "answer")
+        self.assertIn("b) Slack or PagerDuty?", by["vinnie"]["detail"])
+        self.assertNotIn("RESULT", " ".join(by["vinnie"]["detail"]))
+        self.assertEqual(sorted(it["group"] for it in kp.waiting_items("acme") if it["id"] == "rocco"),
+                         ["allow", "fix"])
+        self.assertEqual(by["k1"]["group"], "approve")
+        allow = [it for it in kp.waiting_items("acme") if it["group"] == "allow"]
+        self.assertEqual(allow[0]["id"], "rocco")
+
+    def test_kingpin_items_keep_their_ids(self):
+        kp.add_wait("acme", "one")
+        kp.add_wait("acme", "two")
+        kp.clear_items("acme", ["k1"])
+        self.assertEqual([it["id"] for it in kp.waiting_items("acme")], ["k2"])
+
+    def test_cards_grouped_with_hints_and_next_task(self):
+        d = self.repos / "pno" / "openspec" / "changes" / "c"
+        d.mkdir(parents=True)
+        (d / "tasks.md").write_text("- [x] 1 a\n- [x] 2 auth\n- [ ] 3 dead-letter alarm\n")
+        self.start("a1", "crew: rocco / repo: pno / change: c / task 2: auth")
+        self.stop("a1", "RESULT: done - auth + 4 tests")
+        self.start("q1", "crew: vinnie / repo: api / change: s / task: spec")
+        self.stop("q1", "a) retries?\nRESULT: questions - 1")
+        text = kp.strip_ansi(kp.render_board("acme", 70))
+        self.assertLess(text.index("ANSWER"), text.index("APPROVE"))
+        self.assertIn("vinnie", text)
+        self.assertIn("a) retries?", text)
+        self.assertIn("rocco go", text)
+        self.assertIn("starts 3 dead-letter alarm", text)
+        crew = kp.strip_ansi(kp.render_crew("acme", 70))
+        self.assertIn("rocco", crew)
 
 
 class RenderTest(Base):

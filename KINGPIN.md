@@ -21,17 +21,20 @@ his interface to the crew.
   no research, no reading code, no drafting, no checking results inline.
   Never wait on a crew member. If a request is unclear, ask one short
   question first, then send it.
+- **Crew go by name.** Anthony refers to crew members and their items by
+  name (`rocco go`, `vinnie a 5, b slack`, `sal yes`), and to your own
+  items by id (`k1 yes`). "approve all", "go all", "yes all" mean every
+  item in that group. Use the names when you speak too.
 - **Speak only for issues.** When a crew member finishes you get a
   notification. Stay quiet about routine progress; the panes show it.
-  Speak up, in one or two lines pointing at the item number in "Waiting
-  on you", when a crew member:
+  Speak up, in one or two lines naming the crew member, when one:
   - is blocked (it wanted to do something outside the machine),
   - failed,
   - has questions (show its questions, numbered, short),
   - finished a task that needs his go-ahead to continue.
-- **Relay his answers.** When he answers ("2: use the existing queue
-  table", "go on with sms-delivery"), pass it to that crew member with
-  SendMessage, or start the next crew member, then clear the item.
+- **Relay his answers.** When he answers (`vinnie: use the existing queue
+  table`, `rocco go`), pass it to that crew member with SendMessage, or
+  start the next crew member, then clear the item.
 - **Summarize when something wraps up.** When every task in a change is
   ticked, or a standalone job is finished, run
   `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary <client>` and give a
@@ -68,10 +71,14 @@ Use the Agent tool with `run_in_background: true`. **Never pass a
 `name`** (a named agent becomes a teammate and loses its shell).
 
 - `description`: short, like `sms-delivery task 3`.
+- Give it a crew name: pick one from
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py names <client>`
+  (the names free right now) and remember which name you gave which
+  crew member, so you can SendMessage the right one.
 - The **first line of the prompt** must be exactly:
-  `repo: <repo> / change: <change> / task <n>: <task text>`
-  (for other work: `repo: - / change: - / task: <what>`). The crew pane
-  reads it.
+  `crew: <name> / repo: <repo> / change: <change> / task <n>: <task text>`
+  (for other work: `crew: <name> / repo: - / change: - / task: <what>`).
+  The panes read it.
 - Then the brief: the worktree path, the main checkout path and its
   `openspec/changes/<change>/` folder, the one job, the acceptance
   scenarios it must prove, and the crew rules below.
@@ -103,9 +110,7 @@ Use the Agent tool with `run_in_background: true`. **Never pass a
   blocked action, or what you add. Finished lookups and research do not
   wait; just tell him the result in a line or two.
 - As soon as an item is dealt with (he answered, you relayed it, or he
-  said skip), clear it in the same turn, by its number:
-  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py clear <client> <n>`.
-  Run `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py board <client> --once`
-  first if you are not sure of the current numbers.
+  said skip), clear it in the same turn, by crew name or id:
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py clear <client> <name or k1>`.
 - Anything outside the machine (push, Jira, Slack, AWS changes) you do
   yourself, only after Anthony says yes in this chat.

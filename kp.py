@@ -8,7 +8,8 @@ Usage:
   kp.py status <client>          tmux status bar text
   kp.py refresh-mcp <client>     Refresh connector status cache
   kp.py wait <client> <text>     Add a "Waiting on you" item
-  kp.py clear <client> <n|all>.. Clear items by their shown number
+  kp.py clear <client> <id|all>. Clear items by crew name or kingpin id (k1)
+  kp.py names <client>           Crew names free to use
   kp.py summary <client>         Finished work grouped by repo and change
   kp.py init <client>            Create a default profile for a client
   kp.py clients                  List clients
@@ -202,14 +203,21 @@ def norm_id(a):
 HEADER = re.compile(r"repo:\s*(?P<repo>[^/\n]+?)\s*/\s*change:\s*(?P<change>[^/\n]+?)\s*/\s*(?P<task>task[^\n]*)", re.I)
 
 
+CREW_NAMES = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey",
+              "carmine", "sonny", "luca", "dom", "gino", "benny", "mikey", "fredo", "santino"]
+CREW_TAG = re.compile(r"crew:\s*([A-Za-z]+)", re.I)
+
+
 def parse_label(description, prompt):
     first = (prompt or "").strip().splitlines()[0] if (prompt or "").strip() else ""
+    tag = CREW_TAG.search(first)
+    crew = tag.group(1).lower() if tag else ""
     m = HEADER.search(first)
     if m:
         clean = lambda v: "" if v.strip() in ("-", "none", "n/a") else v.strip()
         task = re.sub(r"^task\s*:\s*", "", m["task"].strip(), flags=re.I)
-        return {"repo": clean(m["repo"]), "change": clean(m["change"]), "task": task}
-    return {"repo": "", "change": "", "task": (description or first or "").strip()}
+        return {"repo": clean(m["repo"]), "change": clean(m["change"]), "task": task, "crew": crew}
+    return {"repo": "", "change": "", "task": (description or first or "").strip(), "crew": crew}
 
 
 # ---------- guard ----------
@@ -372,33 +380,48 @@ def handle_hook(client, d):
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
         m = re.search(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", msg, re.I)
+        lines = [ln.rstrip() for ln in (msg[:m.start()] if m else msg).splitlines() if ln.strip()]
         if m:
             kind, result = m.group(1).lower(), m.group(2).strip()
         else:
-            lines = [ln.strip() for ln in msg.splitlines() if ln.strip()]
-            kind, result = "done", (lines[-1] if lines else "finished")
-        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "result": result})
+            kind, result = "done", (lines[-1].strip() if lines else "finished")
+        detail = [ln.strip()[:200] for ln in lines[-6:]]
+        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind,
+                        "result": result, "detail": detail})
         crew = {c["id"]: c for c in fold(client)[0]}
         c = crew.get(aid, {})
         if kind == "done" and not (c.get("repo") and c.get("change")):
             return None
-        notify(client, "%s %s: %s" % (c.get("repo") or "crew", kind, c.get("task", "")))
+        notify(client, "%s %s: %s" % (c.get("name") or "crew", kind, c.get("task", "")))
     return None
 
 
 # ---------- state folding ----------
 
 
+GROUP_OF = {"questions": "answer", "done": "approve", "failed": "fix"}
+
+
 def fold(client):
     crew, order, launches, items, cleared, early = {}, [], [], [], set(), {}
+    waits = 0
+
+    def taken():
+        live = {c["name"] for c in crew.values() if c["status"] == "running"}
+        return live | {it["id"] for it in items if it["key"] not in cleared}
+
     for e in read_events(client):
         t = e.get("type")
         if t == "launch":
             launches.append(e)
         elif t == "start":
             lab = early.pop(e["agent"], None) or (launches.pop(0) if launches else {})
-            c = {"id": e["agent"], "agent_type": e.get("agent_type", ""), "start": e["ts"], "end": None,
-                 "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
+            used = taken()
+            want = lab.get("crew", "")
+            name = want if want and want not in used else next(
+                (n for n in CREW_NAMES if n not in used), "crew%d" % (len(order) + 1))
+            c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
+                 "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", "")}
             crew[e["agent"]] = c
             order.append(e["agent"])
@@ -425,14 +448,16 @@ def fold(client):
             if not c and not e.get("kind"):
                 continue  # not one of ours (no start seen, no RESULT line)
             if not c:
-                c = {"id": e["agent"], "agent_type": "", "start": e["ts"], "repo": "", "change": "",
-                     "task": "crew member", "feed": []}
+                used = taken()
+                c = {"id": e["agent"], "name": next((n for n in CREW_NAMES if n not in used), "crew"),
+                     "agent_type": "", "start": e["ts"], "repo": "", "change": "", "task": "crew member", "feed": []}
                 crew[e["agent"]] = c
                 order.append(e["agent"])
             status = e.get("kind") or ("done" if e.get("ok") else "failed")
             c.update(end=e["ts"], status=status, now=e.get("result", ""))
-            it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "repo": c["repo"],
-                  "change": c["change"], "ok": e.get("ok"), "status": status}
+            it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "id": c["name"], "task": c["task"],
+                  "group": GROUP_OF[status], "repo": c["repo"], "change": c["change"], "ok": e.get("ok"),
+                  "status": status, "ts": e["ts"], "result": e.get("result", ""), "detail": e.get("detail", [])}
             it["text"] = item_text(c, it)
             # Only things that need a decision wait: a finished build task (needs a go-ahead),
             # a failure, or questions. A finished lookup or research job just shows in the Crew pane.
@@ -442,15 +467,26 @@ def fold(client):
             if not needs_you(e.get("tool", ""), e.get("why", "")):
                 continue
             c = crew.get(e["agent"], {})
+            what = e.get("what", e.get("tool"))
             items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
-                          "repo": c.get("repo", ""), "change": c.get("change", ""),
-                          "text": "%s was blocked from %s (%s)" % (c.get("repo") or "crew", e.get("what", e.get("tool")), e.get("why"))})
+                          "id": c.get("name", "crew"), "group": "allow", "ts": e["ts"],
+                          "repo": c.get("repo", ""), "change": c.get("change", ""), "task": c.get("task", ""),
+                          "detail": ["wants to %s (%s)" % (re.sub(r"^running ", "run: ", what or ""), e.get("why"))],
+                          "text": "%s was blocked from %s (%s)" % (c.get("repo") or "crew", what, e.get("why"))})
         elif t == "wait":
-            items.append({"key": "w:%s" % e["ts"], "kind": "wait", "text": e["text"]})
+            waits += 1
+            items.append({"key": "w:%s" % e["ts"], "kind": "wait", "id": "k%d" % waits, "group": "approve",
+                          "ts": e["ts"], "detail": [], "text": e["text"]})
         elif t == "clear":
             cleared.update(e.get("keys", []))
     pending = [it for it in items if it["key"] not in cleared]
     return [crew[i] for i in order], pending
+
+
+def free_names(client):
+    crew, items = fold(client)
+    used = {c["name"] for c in crew if c["status"] == "running"} | {it["id"] for it in items}
+    return [n for n in CREW_NAMES if n not in used]
 
 
 PROFILE_BLOCK = "this connector is not in this client's profile"
@@ -491,11 +527,10 @@ def add_wait(client, text):
 
 
 def clear_items(client, which):
+    """Clear items by crew name or kingpin id (k1, k2...), or "all"."""
     items = waiting_items(client)
-    if "all" in which:
-        keys = [it["key"] for it in items]
-    else:
-        keys = [items[int(n) - 1]["key"] for n in which if n.isdigit() and 0 < int(n) <= len(items)]
+    want = {w.lower() for w in which}
+    keys = [it["key"] for it in items if "all" in want or it["id"].lower() in want]
     append(client, {"type": "clear", "keys": keys})
     return len(keys)
 
@@ -599,7 +634,7 @@ def render_crew(client, width):
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
                "questions": YELLOW + "?"}[c["status"]]
         dim = DIM if c.get("dim") else ""
-        name = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
+        name = c.get("name", "").ljust(8) + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
         pad = max(width - len(strip_ansi(left)) - len(t), 1)
@@ -620,15 +655,52 @@ def bar(done, total, n=10):
     return GREEN + "#" * k + GREY + "." * (n - k) + RESET
 
 
+GROUPS = [("answer", "ANSWER"), ("approve", "APPROVE"), ("allow", "ALLOW"), ("fix", "FIX")]
+
+
+def age_color(seconds):
+    return GREY if seconds < 300 else (YELLOW if seconds < 900 else RED)
+
+
+def hint(it, nxt):
+    i = it["id"]
+    if it["group"] == "answer":
+        return "%s <your answer>" % i
+    if it["group"] == "allow" or it["kind"] == "wait":
+        return "%s yes | %s no" % (i, i)
+    if it["group"] == "fix":
+        return "%s retry | %s <what to change>" % (i, i)
+    return "%s go   (%s)" % (i, "starts " + nxt if nxt else "change finished")
+
+
 def render_board(client, width):
+    now = time.time()
     lines = []
     items = waiting_items(client)
-    lines.append(header("WAITING ON YOU  %d" % len(items), width))
+    oldest = ago(now - min(it["ts"] for it in items)) if items else ""
+    title = "WAITING ON YOU  %d" % len(items)
+    pad = max(width - len(title) - len(oldest) - 8, 1)
+    lines.append(BOLD + CYAN + title + RESET + " " * pad + (GREY + "oldest " + oldest + RESET if items else ""))
     if not items:
         lines.append(GREY + "  nothing, all clear" + RESET)
-    for i, it in enumerate(items, 1):
-        color = RED if it["kind"] in ("blocked",) or it.get("ok") is False else YELLOW
-        lines.append(fit(color + BOLD + "%d " % i + RESET + color + it["text"], width))
+    nexts = {(s["repo"], s["change"]): s["next"] for s in find_specs(client)}
+    colors = {"answer": YELLOW, "approve": GREEN, "allow": YELLOW, "fix": RED}
+    for group, label in GROUPS:
+        group_items = [it for it in items if it["group"] == group]
+        if not group_items:
+            continue
+        lines.append(colors[group] + "-- " + label + " " + "-" * max(width - len(label) - 4, 0) + RESET)
+        for it in group_items:
+            age = ago(now - it["ts"])
+            what = it["text"] if it["kind"] == "wait" else (
+                (it.get("repo") + " . " if it.get("repo") else "") + (it.get("task") or "")
+                + {"done": "  done", "failed": "  failed", "questions": ""}.get(it.get("status"), ""))
+            left = fit(" " + BOLD + colors[group] + it["id"].ljust(8) + RESET + what, max(width - len(age) - 1, 1))
+            lines.append(left + " " * max(width - len(strip_ansi(left)) - len(age), 1) + age_color(now - it["ts"]) + age + RESET)
+            body = it["detail"] if group == "answer" else ([it.get("result")] if it.get("result") else it["detail"][:1])
+            for ln in body[-4:]:
+                lines.append(fit("    " + ln, width))
+            lines.append(fit(GREY + "    > " + RESET + hint(it, nexts.get((it.get("repo"), it.get("change")))), width))
     lines.append("")
     specs = find_specs(client)
     lines.append(header("SPECS  %d open" % len(specs), width))
@@ -771,6 +843,8 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
+    elif cmd == "names":
+        print(" ".join(free_names(client)))
     elif cmd == "workspace":
         print(workspace(client))
     elif cmd == "prompt":
@@ -782,7 +856,10 @@ def main(argv):
     elif cmd == "summary":
         print(summary(client))
     elif cmd == "clear":
-        print("cleared %d" % clear_items(client, argv[3:] or ["all"]))
+        if not argv[3:]:
+            print("Say what to clear: a crew name, a kingpin id like k1, or all")
+            return 1
+        print("cleared %d" % clear_items(client, argv[3:]))
     else:
         print(__doc__)
         return 1
