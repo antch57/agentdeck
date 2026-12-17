@@ -507,6 +507,74 @@ class DispatchAnimationTest(Base):
         self.assertFalse(log.exists())
 
 
+class HelpersTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def boss_sends(self, aid, header):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+
+    def crew_sends(self, parent, child, prompt="find the auth mock"):
+        self.hook(hook_event_name="PreToolUse", agent_id=parent, tool_name="Agent",
+                  tool_input={"description": "helper", "prompt": prompt})
+        self.hook(hook_event_name="SubagentStart", agent_id=child)
+
+    def by_id(self):
+        return {c["id"]: c for c in kp.crew_state("acme")}
+
+    def test_helper_belongs_to_its_crew_member(self):
+        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
+        self.crew_sends("a1", "h1")
+        self.crew_sends("a1", "h2", "write the alarm test")
+        c = self.by_id()
+        self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "sal-1"))
+        self.assertEqual(c["h2"]["name"], "sal-2")
+        self.assertEqual(c["h2"]["task"], "write the alarm test")
+        order = [x["id"] for x in kp.crew_state("acme")]
+        self.assertEqual(order[:3], ["a1", "h1", "h2"])
+        text = kp.strip_ansi(kp.render_crew("acme", 70))
+        self.assertIn("sal-1", text)
+
+    def test_helpers_do_not_make_cards(self):
+        self.boss_sends("a1", "crew: sal / repo: - / change: - / task: lookup")
+        self.crew_sends("a1", "h1")
+        self.crew_sends("a1", "h2")
+        self.hook(hook_event_name="SubagentStop", agent_id="h1", last_assistant_message="RESULT: done - found it")
+        self.hook(hook_event_name="SubagentStop", agent_id="h2", last_assistant_message="RESULT: failed - nope")
+        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(self.by_id()["h2"]["status"], "failed")
+
+    def test_helper_block_lands_on_its_crew_member(self):
+        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
+        self.crew_sends("a1", "h1")
+        out = self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Bash",
+                        tool_input={"command": "git push"})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        items = kp.waiting_items("acme")
+        self.assertEqual((items[0]["id"], items[0]["group"]), ("sal", "allow"))
+        self.assertIn("sal-1", " ".join(items[0]["detail"]))
+
+    def test_helper_does_not_steal_a_boss_launch(self):
+        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "d", "prompt": "crew: vito / repo: api / change: c / task 1: y"})
+        self.crew_sends("a1", "h1")          # helper starts while vito's launch is still pending
+        self.hook(hook_event_name="SubagentStart", agent_id="a2")
+        c = self.by_id()
+        self.assertEqual(c["h1"]["name"], "sal-1")
+        self.assertEqual((c["a2"]["name"], c["a2"]["repo"]), ("vito", "api"))
+
+    def test_stage_counts_helpers_but_shows_crew(self):
+        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.crew_sends("a1", "h1")
+        text = kp.strip_ansi("\n".join(kp.render_stage("acme", 60, 13, 0)))
+        self.assertIn("SAL", text)
+        self.assertNotIn("SAL-1", text)
+        self.assertIn("1 helper", text)
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

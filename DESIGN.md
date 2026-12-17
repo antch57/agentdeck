@@ -361,3 +361,13 @@ The pop-up got in the way (it took the keyboard). The animation now
 lives in a fourth pane, bottom right, "The crew at work" (`kp.py stage`):
 it loops the running crew's scenes, rotating between crew members every
 few seconds, and shows an idle social-club frame when nobody is out.
+
+## Update 2026-12-17: crew can bring in helpers
+
+Crew members may start helpers (Claude Code allows three levels below
+the main session) for parallel pieces of their own task or research.
+Helpers are named after their crew member (`sal-1`, `sal-2`), shown
+indented under it in the Crew pane, counted in the corner pane, and
+make no cards: they report to their crew member. A helper's blocked
+outside action becomes a card under its crew member's name. The guard
+applies to helpers exactly as to crew.

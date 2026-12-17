@@ -325,6 +325,8 @@ def describe_now(tool, inp):
     if tool.startswith("mcp__"):
         parts = tool.split("__")
         return "using " + parts[-1] + (" (" + parts[1].replace("claude_ai_", "") + ")" if len(parts) > 2 else "")
+    if tool in ("Agent", "Task"):
+        return "sending a helper: " + str(inp.get("description", ""))
     if tool == "Skill":
         return "using skill " + str(inp.get("skill", ""))
     return "using " + tool
@@ -370,13 +372,19 @@ def handle_hook(client, d):
                                            "permissionDecisionReason": msg}}
         if aid:
             append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
+            if tool in ("Agent", "Task"):
+                lab = parse_label(inp.get("description"), inp.get("prompt"))
+                if not HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]):
+                    first = (inp.get("prompt") or "").strip().split("\n")[0][:80]
+                    lab["task"] = first or inp.get("description", "")
+                append(client, {"type": "sublaunch", "parent": aid, "description": inp.get("description", ""), **lab})
         elif tool in ("Agent", "Task"):
             append(client, {"type": "launch", "description": inp.get("description", ""),
                             **parse_label(inp.get("description"), inp.get("prompt"))})
-    elif ev == "PostToolUse" and not aid and tool in ("Agent", "Task"):
+    elif ev == "PostToolUse" and tool in ("Agent", "Task"):
         m = AGENT_ID.search(json.dumps(d.get("tool_response")).replace('\\"', '"'))
         if m:
-            append(client, {"type": "bind", "agent": norm_id(m.group(1)),
+            append(client, {"type": "bind", "agent": norm_id(m.group(1)), "parent": aid,
                             "description": inp.get("description", ""),
                             **parse_label(inp.get("description"), inp.get("prompt"))})
     elif ev == "SubagentStart":
@@ -410,6 +418,7 @@ GROUP_OF = {"questions": "answer", "done": "approve", "failed": "fix"}
 
 def fold(client):
     crew, order, launches, items, cleared, early = {}, [], [], [], set(), {}
+    sublaunches = []
     waits = 0
 
     def taken():
@@ -420,24 +429,40 @@ def fold(client):
         t = e.get("type")
         if t == "launch":
             launches.append(e)
+        elif t == "sublaunch":
+            sublaunches.append(e)
         elif t == "start":
-            lab = early.pop(e["agent"], None) or (launches.pop(0) if launches else {})
-            used = taken()
-            want = lab.get("crew", "")
-            name = want if want and want not in used else next(
-                (n for n in CREW_NAMES if n not in used), "crew%d" % (len(order) + 1))
+            lab = early.pop(e["agent"], None)
+            if lab is None:
+                # The start belongs to whichever kind of launch happened last (boss or crew).
+                queues = [q for q in (launches, sublaunches) if q]
+                q = max(queues, key=lambda q: q[-1]["ts"]) if queues else None
+                lab = q.pop(0) if q else {}
+            boss = crew.get(lab.get("parent") or "")
+            if boss:
+                name = "%s-%d" % (boss["name"], sum(1 for x in crew.values() if x.get("parent") == boss["id"]) + 1)
+            else:
+                used = taken()
+                want = lab.get("crew", "")
+                name = want if want and want not in used else next(
+                    (n for n in CREW_NAMES if n not in used), "crew%d" % (len(order) + 1))
             c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
-                 "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", "")}
+                 "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", ""),
+                 "parent": boss["id"] if boss else ""}
             crew[e["agent"]] = c
             order.append(e["agent"])
-            if c["repo"]:
+            if c["repo"] and not boss:
                 for it in items:
                     if it.get("repo") == c["repo"] and it.get("change") == c["change"] and it["kind"] == "stop":
                         cleared.add(it["key"])
         elif t == "bind":
             c = crew.get(e["agent"])
-            launches = [x for x in launches if x.get("description") != e.get("description")]
+            if e.get("parent"):
+                sublaunches = [x for x in sublaunches if not (x.get("parent") == e["parent"]
+                                                              and x.get("description") == e.get("description"))]
+            else:
+                launches = [x for x in launches if x.get("description") != e.get("description")]
             if not c:
                 early[e["agent"]] = e  # the launch result can arrive before SubagentStart
             else:
@@ -461,6 +486,8 @@ def fold(client):
                 order.append(e["agent"])
             status = e.get("kind") or ("done" if e.get("ok") else "failed")
             c.update(end=e["ts"], status=status, now=e.get("result", ""))
+            if c.get("parent"):
+                continue  # helpers report to their crew member, not to the boss
             it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "id": c["name"], "task": c["task"],
                   "group": GROUP_OF[status], "repo": c["repo"], "change": c["change"], "ok": e.get("ok"),
                   "status": status, "ts": e["ts"], "result": e.get("result", ""), "detail": e.get("detail", [])}
@@ -473,11 +500,14 @@ def fold(client):
             if not needs_you(e.get("tool", ""), e.get("why", "")):
                 continue
             c = crew.get(e["agent"], {})
+            who = ""
+            if c.get("parent") in crew:
+                who, c = c["name"] + " ", crew[c["parent"]]
             what = e.get("what", e.get("tool"))
             items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
                           "id": c.get("name", "crew"), "group": "allow", "ts": e["ts"],
                           "repo": c.get("repo", ""), "change": c.get("change", ""), "task": c.get("task", ""),
-                          "detail": ["wants to %s (%s)" % (re.sub(r"^running ", "run: ", what or ""), e.get("why"))],
+                          "detail": ["%swants to %s (%s)" % (who, re.sub(r"^running ", "run: ", what or ""), e.get("why"))],
                           "text": "%s was blocked from %s (%s)" % (c.get("repo") or "crew", what, e.get("why"))})
         elif t == "wait":
             waits += 1
@@ -516,12 +546,20 @@ def item_text(c, it):
 def crew_state(client):
     crew, items = fold(client)
     pending_agents = {it.get("agent") for it in items}
-    running = [c for c in crew if c["status"] == "running"]
-    waiting = [c for c in crew if c["status"] != "running" and c["id"] in pending_agents]
-    rest = [c for c in crew if c["status"] != "running" and c["id"] not in pending_agents]
+    top = [c for c in crew if not c.get("parent")]
+    running = [c for c in top if c["status"] == "running"]
+    waiting = [c for c in top if c["status"] != "running" and c["id"] in pending_agents]
+    rest = [c for c in top if c["status"] != "running" and c["id"] not in pending_agents]
     for c in rest:
         c["dim"] = True
-    return running + list(reversed(waiting)) + list(reversed(rest))[:3]
+    out = []
+    for c in running + list(reversed(waiting)) + list(reversed(rest))[:3]:
+        out.append(c)
+        for h in crew:
+            if h.get("parent") == c["id"]:
+                h["dim"] = h["status"] != "running"
+                out.append(h)
+    return out
 
 
 def waiting_items(client):
@@ -545,7 +583,7 @@ def summary(client):
     """Finished crew work grouped by repo and change, in the order it ran."""
     groups = {}
     for c in fold(client)[0]:
-        if c["status"] == "running":
+        if c["status"] == "running" or c.get("parent"):
             continue
         key = "%s / %s" % (c["repo"], c["change"]) if c["repo"] else "other"
         groups.setdefault(key, []).append(c)
@@ -640,13 +678,16 @@ def render_crew(client, width):
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
                "questions": YELLOW + "?"}[c["status"]]
         dim = DIM if c.get("dim") else ""
-        name = c.get("name", "").ljust(8) + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
+        if c.get("parent"):
+            name = "+- " + c.get("name", "").ljust(8) + (c["task"] or c["agent_type"])
+        else:
+            name = c.get("name", "").ljust(8) + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
         pad = max(width - len(strip_ansi(left)) - len(t), 1)
         lines.append(left + " " * pad + GREY + t + RESET)
         if c["status"] == "running" and c.get("feed"):
-            for i, f in enumerate(c["feed"]):
+            for i, f in enumerate(c["feed"][:1] if c.get("parent") else c["feed"]):
                 age = " (%ds)" % int(now - f["ts"]) if i == 0 else ""
                 color = "" if i == 0 else GREY
                 lines.append(fit(color + "    " + f["now"] + GREY + age, width))
@@ -930,7 +971,8 @@ IDLE = ["   ___                 ___   ", "  _|_|_               _|_|_  ", "  (-_
 def render_stage(client, width, height, tick):
     """The crew at work: loops the running crew's scenes, rotating every few seconds."""
     crew = fold(client)[0]
-    running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running"]
+    running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running" and not c.get("parent")]
+    helpers = sum(1 for c in crew if c["status"] == "running" and c.get("parent"))
     if not running:
         lines = [GREY + BOLD + " THE SOCIAL CLUB" + RESET, GREY + " nobody's out, boss." + RESET, ""]
         lines += [GREY + ln[: width - 1] + RESET for ln in IDLE]
@@ -939,8 +981,10 @@ def render_stage(client, width, height, tick):
     scene = list(SCENES)[k % len(SCENES)]
     what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
     frame = dispatch_frames(c["name"], what, width, scene=scene)[tick % 12]
-    if len(running) > 1:
-        frame[0] += GREY + "  (%d out)" % len(running) + RESET
+    extra = (["%d out" % len(running)] if len(running) > 1 else []) + (
+        ["+%d helper%s" % (helpers, "" if helpers == 1 else "s")] if helpers else [])
+    if extra:
+        frame[0] += GREY + "  (" + ", ".join(extra) + ")" + RESET
     return [fit(ln, width) for ln in frame][:height]
 
 
