@@ -952,7 +952,8 @@ class PullRequestTest(Base):
         st = kp.pr_status(Path("/x"), "feat/a", run)
         self.assertEqual(st["pr"]["number"], 412)
         self.assertEqual(st["checks"], {"pass": 2, "fail": 1, "pending": 1})
-        read_only = lambda a: (a[:2] == ["gh", "pr"] and a[2] in ("list", "checks")) or a[:2] == ["git", "rev-parse"]
+        read_only = lambda a: (a[:2] == ["gh", "pr"] and a[2] in ("list", "checks")) or a[:2] == ["git", "rev-parse"] \
+            or a[:3] == ["git", "remote", "get-url"]
         self.assertTrue(all(read_only(a) for a in calls), calls)
 
     def test_lines(self):
@@ -968,6 +969,25 @@ class PullRequestTest(Base):
                          "checks": {"pass": 3, "fail": 0, "pending": 0}})
         self.assertIn("merged", kp.strip_ansi(ok))
         self.assertIn("3 passed", kp.strip_ansi(ok))
+
+    def test_pull_request_and_branch_are_links(self):
+        line = kp.pr_line({"branch": "feat/a", "pushed": True, "web": "https://github.com/o/r",
+                           "pr": {"number": 412, "state": "OPEN", "isDraft": False, "url": "https://github.com/o/r/pull/412"},
+                           "checks": {"pass": 1, "fail": 0, "pending": 0}})
+        self.assertIn(kp.link("https://github.com/o/r/pull/412", "PR #412"), line)
+        self.assertIn("https://github.com/o/r/tree/feat/a", line)
+        self.assertEqual(kp.strip_ansi(line).count("https"), 0)  # the address stays hidden
+
+    def test_links_take_no_room(self):
+        s = kp.link("https://example.com/a/very/long/address", "PR #1") + " tail"
+        self.assertEqual(kp.strip_ansi(kp.fit(s, 80)), "PR #1 tail")
+        self.assertEqual(kp.strip_ansi(kp.fit(s, 3)), "PR ")
+
+    def test_web_address_from_the_remote(self):
+        self.assertEqual(kp.web_url("git@github.com:fluentstream/fluentcloud-api.git"),
+                         "https://github.com/fluentstream/fluentcloud-api")
+        self.assertEqual(kp.web_url("https://github.com/o/r.git"), "https://github.com/o/r")
+        self.assertIsNone(kp.web_url(""))
 
     def test_board_shows_cached_status(self):
         kp.save_pr_cache("acme", {"repo1/c1": {"branch": "feat/a", "pushed": False, "pr": None}})

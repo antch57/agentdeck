@@ -478,3 +478,7 @@ read-only calls only (`git rev-parse`, `gh pr list`, `gh pr checks`),
 run in the background at most once a minute and cached in
 state/prs.json, so the board never waits on the network. Kingpin never
 creates or changes pull requests.
+
+The branch and "PR #n" are terminal hyperlinks (the address stays hidden);
+tmux passes them through via terminal-features hyperlinks, which applies
+when a client attaches.

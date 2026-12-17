@@ -843,7 +843,8 @@ def pr_status(repo, branch, run=None):
     """Read-only: is the branch pushed, its pull request, and how its checks stand."""
     run = run or (lambda args, cwd: git_out(args, cwd))
     pushed = bool(run(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch], repo).strip())
-    st = {"branch": branch, "pushed": pushed, "pr": None, "checks": None}
+    st = {"branch": branch, "pushed": pushed, "pr": None, "checks": None,
+          "web": web_url(run(["git", "remote", "get-url", "origin"], repo))}
     try:
         prs = json.loads(run(["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
                               "--json", "number,state,isDraft,url"], repo) or "[]")
@@ -864,14 +865,20 @@ def pr_status(repo, branch, run=None):
     return st
 
 
+def web_url(remote):
+    m = re.match(r"(?:git@|ssh://git@|https://)([^:/]+)[:/](.+?)(?:\.git)?/?$", remote.strip())
+    return "https://%s/%s" % (m.group(1), m.group(2)) if m else None
+
+
 def pr_line(st):
-    br = GREY + st["branch"] + RESET
+    web = st.get("web")
+    br = link(web + "/tree/" + st["branch"] if web and st.get("pushed") else None, GREY + st["branch"] + RESET)
     pr = st.get("pr")
     if not pr:
         return br + "  " + (YELLOW + "pushed, no pull request" if st.get("pushed") else GREY + "not pushed") + RESET
     state = {"OPEN": "draft" if pr.get("isDraft") else "open", "MERGED": "merged", "CLOSED": "closed"}.get(
         pr.get("state"), pr.get("state", "").lower())
-    out = br + "  " + BOLD + "PR #%s %s" % (pr["number"], state) + RESET
+    out = br + "  " + BOLD + link(pr.get("url"), "PR #%s" % pr["number"]) + " " + state + RESET
     ch = st.get("checks") or {}
     if ch.get("fail"):
         out += "  " + RED + "%d failing" % ch["fail"] + RESET
@@ -927,7 +934,13 @@ def refresh_prs_soon(client, every=60):
 
 RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
 GREEN, YELLOW, RED, CYAN, GREY = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[90m"
-ANSI = re.compile(r"\033\[[0-9;]*[A-Za-z]")
+ANSI = re.compile(r"\033\[[0-9;]*[A-Za-z]|\033\]8;[^\033\a]*(?:\033\\|\a)")
+LINK_END = "\033]8;;\033\\"
+
+
+def link(url, text):
+    """A clickable link that shows only its text (terminal hyperlink, passed through by tmux)."""
+    return "\033]8;;%s\033\\%s%s" % (url, text, LINK_END) if url else text
 
 
 def strip_ansi(s):
@@ -952,7 +965,7 @@ def fit(s, width):
         out.append(s[i])
         vis += 1
         i += 1
-    return "".join(out) + RESET
+    return "".join(out) + RESET + (LINK_END if "\033]8;" in s else "")
 
 
 def ago(seconds):
