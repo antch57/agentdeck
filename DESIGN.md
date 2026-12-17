@@ -572,3 +572,23 @@ no longer sits between the changes still moving.
   state/beefs.jsonl. The fun corner (pane 4, now 19 lines) shows a
   stare-down for 45 seconds after a new beef, and the open beefs under
   the animation. Flavor only: movie-level heat, never changes the work.
+
+## Update 2026-12-17: speed
+
+- Helper cap: a crew member (or helper) gets at most 3 helpers for the
+  whole job; the hook refuses a fourth (no card, the crew member just
+  does the rest). Today 3 jobs brought in 15 helpers.
+- brief.md: the spec crew writes builders' working notes in the change
+  folder (test commands and baseline, house style, key files, gotchas);
+  builders read it first and may add a Gotchas line. OpenSpec's design
+  covers what and why, not these.
+- `kp.py setup <client> <project> <repo> <branch> [<base>]`: Ristretto
+  makes the branch and worktree himself instead of sending crew.
+- Scouts run on sonnet (`model:` in crew/scout.md); everyone else on
+  Claude's default.
+- Go mode (KINGPIN.md): after approval, a change's build tasks run back
+  to back. Ristretto stops and asks on failure, questions, blocks, red
+  tests, anything outside the machine or hard to undo (push, deploy,
+  merge, migrations, deleting data, real external systems, a task that
+  asks for a go-ahead), and at the end. "one at a time" turns it off for
+  a change; "stop" or "pause" any time.

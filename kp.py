@@ -425,12 +425,21 @@ def notify(client, text):
 AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
 
 
+MAX_HELPERS = 3   # per crew member (or helper), for the whole job
+
+
 def handle_hook(client, d):
     ev = d.get("hook_event_name")
     tool = d.get("tool_name", "")
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
     if ev == "PreToolUse":
+        if aid and tool in ("Agent", "Task"):
+            used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
+            if used >= MAX_HELPERS:
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                        "permissionDecisionReason": "Kingpin rule: at most %d helpers a job, and you have had "
+                        "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
         reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
         if reason:
@@ -784,11 +793,29 @@ def agents_json(client):
                 meta[k.strip()] = v.strip()
         agent = {"description": meta["description"],
                  "prompt": body.strip() + "\n\n" + rules.strip() + "\n\n## The teams\n\n" + teams + "\n"}
+        if meta.get("model"):
+            agent["model"] = meta["model"]
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
         agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{kp}", str(Path(__file__).resolve()))
         out[role] = agent
     return json.dumps(out)
+
+
+def setup_worktree(client, project, repo, branch, base="HEAD"):
+    """Create the branch and its worktree at the standard path. Safe to repeat."""
+    main = Path(workspace(client)) / "projects" / project / "repos" / repo
+    wt = Path(workspace(client)) / "projects" / project / "worktrees" / repo / branch
+    if (wt / ".git").exists():
+        return str(wt)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    have = subprocess.run(["git", "-C", str(main), "rev-parse", "--verify", "-q", "refs/heads/" + branch],
+                          capture_output=True).returncode == 0
+    args = ["git", "-C", str(main), "worktree", "add", str(wt)] + ([branch] if have else ["-b", branch, base])
+    p = subprocess.run(args, capture_output=True, text=True)
+    if p.returncode:
+        raise SystemExit(p.stderr.strip())
+    return str(wt)
 
 
 # ---------- the beef book ----------
@@ -1766,6 +1793,8 @@ def main(argv):
         refresh_prs(client)
     elif cmd == "names":
         print(" ".join(free_names(client, argv[3] if len(argv) > 3 else None)))
+    elif cmd == "setup":
+        print(setup_worktree(client, argv[3], argv[4], argv[5], argv[6] if len(argv) > 6 else "HEAD"))
     elif cmd == "beef":
         n = add_beef(client, argv[3], argv[4], " ".join(argv[5:]))
         print("beef #%d is on the books" % n)

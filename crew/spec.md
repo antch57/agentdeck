@@ -14,4 +14,14 @@ openspec-propose skill to write the change.
 - Run `openspec validate <change>` and fix what it reports.
 - Every acceptance scenario must be testable on its own.
 - Never commit or stage `openspec/`.
+- Also write `brief.md` in the change folder: the working notes every
+  builder reads before starting, at most about 40 lines:
+  - **Test:** the exact command for the full suite and for one test
+    file, and the baseline (tests and assertions passing today).
+  - **House style:** indentation, naming, file layout, the commit
+    format, anything the repo's linters enforce.
+  - **Key files:** the files and classes the tasks touch, one line each.
+  - **Gotchas:** what will trip a builder (setup steps, env vars, mocks,
+    slow tests, things not to touch).
+  Check every line against the repo; nothing guessed.
 - When the draft is ready: `RESULT: done - ready for approval`.

@@ -567,6 +567,21 @@ class HelpersTest(Base):
     def hook(self, **kw):
         return run_hook(self.root, kw)
 
+    def test_three_helpers_a_job_then_no_more(self):
+        self.boss_sends("a1", "crew: rocco / repo: api / change: c / task 1: x")
+        for k in range(1, 4):
+            self.crew_sends("a1", "h%d" % k)
+        out = self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                        tool_input={"description": "helper", "prompt": "one more"})
+        d = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertIn("3 helpers", d["permissionDecisionReason"])
+        self.assertEqual(kp.waiting_items("acme"), [])     # not a card for the boss
+        # a helper may still bring in its own (they count against that helper)
+        out = self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Agent",
+                        tool_input={"description": "helper", "prompt": "sub"})
+        self.assertNotIn("deny", out)
+
     def boss_sends(self, aid, header):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent",
                   tool_input={"description": "d", "prompt": header})
@@ -641,23 +656,23 @@ class HelpersTest(Base):
 
     def test_generations_are_numbered_across_the_family(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
-        for k in range(1, 5):
+        for k in range(1, 4):
             self.crew_sends("a1", "h%d" % k)
         self.crew_sends("h1", "g1")
         self.crew_sends("h2", "g2")
         c = self.by_id()
-        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 5)], ["sal II", "sal III", "sal IV", "sal V"])
-        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("sal VI", "sal VII"))
+        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 4)], ["sal II", "sal III", "sal IV"])
+        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("sal V", "sal VI"))
         self.assertEqual(kp.figure("sal VI")["rows"], kp.figure("sal")["rows"])
         self.assertEqual(kp.figure("sal III")["color"], kp.figure("sal")["color"])
 
     def test_long_names_keep_a_space_before_the_task(self):
         self.boss_sends("a1", "crew: santino / repo: api / change: c / task 1: review")
-        for k in range(1, 8):
+        for k in range(1, 4):
             self.crew_sends("a1", "h%d" % k, "job number %d" % k)
         lines = kp.strip_ansi(kp.render_crew("acme", 100)).splitlines()
         rows = [ln for ln in lines if "+- santino" in ln]
-        self.assertEqual(len(rows), 7)
+        self.assertEqual(len(rows), 3)
         starts = {ln.index("job number") for ln in rows}
         self.assertEqual(len(starts), 1, rows)   # tasks line up
         for ln in rows:
@@ -1189,6 +1204,29 @@ class RoleRowTest(Base):
             "description": "d", "subagent_type": "reviewer", "prompt": "crew: tony / repo: api / change: c / task: review"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "reviewer"})
         self.assertIn("tony    reviewer . api . review", kp.strip_ansi(kp.render_crew("acme", 100)))
+
+
+class SetupTest(Base):
+    def test_setup_makes_the_worktree_and_is_safe_to_repeat(self):
+        repo = self.repos / "api"
+        repo.mkdir()
+        g = lambda *a: subprocess.run(["git", "-C", str(repo)] + list(a), capture_output=True, text=True, check=True)
+        g("init", "-q", "-b", "main")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+        out = kp.setup_worktree("acme", "p1", "api", "feat/x-thing", "main")
+        wt = self.root / "ws" / "projects" / "p1" / "worktrees" / "api" / "feat" / "x-thing"
+        self.assertEqual(out, str(wt))
+        self.assertTrue((wt / ".git").exists())
+        self.assertIn("feat/x-thing", g("branch", "--list").stdout)
+        self.assertEqual(kp.setup_worktree("acme", "p1", "api", "feat/x-thing", "main"), str(wt))
+
+    def test_scouts_run_on_a_faster_model_and_spec_writes_a_brief(self):
+        agents = json.loads(kp.agents_json("acme"))
+        self.assertEqual(agents["scout"]["model"], "sonnet")
+        self.assertNotIn("model", agents["builder"])
+        self.assertIn("brief.md", agents["spec"]["prompt"])
+        self.assertIn("brief.md", agents["builder"]["prompt"])
+        self.assertIn("at most 3 helpers", agents["builder"]["prompt"])
 
 
 class BeefTest(Base):

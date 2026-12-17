@@ -1,5 +1,6 @@
 ---
 description: Kingpin crew, The Runners. Research, lookups and read-only checks with the client's connectors, git and the web.
+model: sonnet
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: scout (The Runners)
