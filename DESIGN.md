@@ -507,3 +507,12 @@ brief; crew report in character with facts plain; the head passes
 reports on in his own voice with a few words of their flavor. vito's
 nickname changed from "the Don" to "the Gentleman" so it does not clash
 with the head.
+
+## Update 2026-12-17: questions survive the next start
+
+The next crew member starting in a change used to clear every stop card
+of that change; with crew working side by side it swept away an
+unanswered question (gino's, 13 seconds after he asked). Now it clears
+only finished (done) cards; questions and failures stay until cleared.
+A crew member whose question or failure card is gone shows as settled
+in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.

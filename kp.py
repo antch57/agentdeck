@@ -561,7 +561,10 @@ def fold(client):
             order.append(e["agent"])
             if c["repo"] and not boss:
                 for it in items:
-                    if it.get("repo") == c["repo"] and it.get("change") == c["change"] and it["kind"] == "stop":
+                    # The next task starting means the finished one got its go. Questions and
+                    # failures stay up until they are actually answered.
+                    if (it.get("repo") == c["repo"] and it.get("change") == c["change"]
+                            and it["kind"] == "stop" and it.get("status") == "done"):
                         cleared.add(it["key"])
         elif t == "bind":
             c = crew.get(e["agent"])
@@ -654,6 +657,10 @@ def fold(client):
         if it["kind"] == "quiet" and (c.get("status") != "running" or c.get("last", 0) > it["since"]):
             cleared.add(it["key"])
     pending = [it for it in items if it["key"] not in cleared]
+    open_for = {it.get("agent") for it in pending}
+    for c in crew.values():
+        # A question or failure whose card is gone has been dealt with.
+        c["settled"] = c["status"] in ("questions", "failed") and c["id"] not in open_for
     return [crew[i] for i in order], pending
 
 
@@ -1036,6 +1043,8 @@ def render_crew(client, width):
     for c in crew:
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
                "questions": YELLOW + "?", "lost": RED + "!"}[c["status"]]
+        if c.get("settled"):
+            sym = GREY + "-"
         dim = DIM if c.get("dim") else ""
         if c.get("parent"):
             name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(10) + (c["task"] or c["agent_type"])
@@ -1055,6 +1064,8 @@ def render_crew(client, width):
                 lines.append(fit(color + "    " + f["now"] + GREY + age, width))
             continue
         label = {"running": "now: ", "done": "done: ", "failed": "failed: ", "questions": "asks: ", "lost": "lost: "}[c["status"]]
+        if c.get("settled"):
+            label = "answered: " if c["status"] == "questions" else "handled: "
         lines.append(fit(dim + GREY + "  " + label + RESET + dim + (c["now"] or ""), width))
     return "\n".join(fit(ln, width) for ln in lines)
 

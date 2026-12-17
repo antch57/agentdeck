@@ -1050,6 +1050,34 @@ class NamePickTest(Base):
         self.assertNotEqual(names["a3"], "sal")
 
 
+class SameChangeTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def run_crew(self, aid, name, task, result):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={
+            "description": "d", "prompt": "crew: %s / repo: api / change: refactor / task %s" % (name, task)})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+        if result:
+            self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=result)
+
+    def test_next_crew_in_a_change_does_not_sweep_away_a_question(self):
+        self.run_crew("a1", "dom", "3.2: x", "RESULT: done - ok")
+        self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
+        self.run_crew("a3", "benny", "3.2: fixup", None)   # started 13s later, same change
+        groups = {(it["id"], it["group"]) for it in kp.waiting_items("acme")}
+        self.assertIn(("gino", "answer"), groups)      # still waiting for the boss
+        self.assertNotIn(("dom", "approve"), groups)   # a finished task is cleared as before
+
+    def test_answered_crew_member_shows_settled(self):
+        self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
+        self.assertIn("asks:", kp.strip_ansi(kp.render_crew("acme", 80)))
+        kp.clear_items("acme", ["gino"])
+        text = kp.strip_ansi(kp.render_crew("acme", 80))
+        self.assertNotIn("asks:", text)
+        self.assertIn("answered:", text)
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
