@@ -845,11 +845,74 @@ def refresh_mcp(client):
 QUOTES = ["It's handled, boss.", "Consider it done.", "Fuhgeddaboudit.", "Leave it to me.",
           "I know a guy.", "Nobody does it cleaner.", "You got it, boss.", "On it like sauce on gabagool."]
 
-TYPIST = [" ___  ", "_|_|_ ", "(-_-)=", "{arms}[]", " / \ |_|"]
-MOVER = ["  ___  ", " _|_|_ ", " (o_o) ", " [###] ", "{legs}"]
+FEDORA = [" ___ ", "_|_|_", "(o_o)", "/|_|\\", " / \\ "]
 
 
-def dispatch_frames(name, task, width=44, count=12):
+def scene_office(f, inner, put):
+    """A wiseguy at the typewriter, cigar going, another hauls a crate across."""
+    put(0, 7 + (f % 3), "~")
+    put(1 if f % 2 else 0, 8 + (f % 2), ".")
+    for r, part in enumerate([" ___  ", "_|_|_ ", "(-_-)=", "/|_|\\[]" if f % 2 else "\\|_|/[]", " / \\ |_|"]):
+        put(r + 1, 1, part)
+    x = 13 + (f * 2) % max(inner - 20, 1)
+    for r, part in enumerate(["  ___  ", " _|_|_ ", " (o_o) ", " [###] ", "  / \\  " if f % 2 else "  | |  "]):
+        put(r + 1, x, part)
+
+
+def scene_ride(f, inner, put):
+    """The crew rolls out in the car."""
+    x = -18 + f * 5
+    wheel = "(o)" if f % 2 else "(_)"
+    car = ["      _______      ", "  ___/ |o  | \\___  ", " |  _    KP    _ ) ",
+           " '-%s-------%s-' " % (wheel, wheel)]
+    for r, part in enumerate(car):
+        put(r + 1, x, part)
+    put(4, x - 2 - (f % 2), "~" if f % 2 else "~~")
+    road = "".join("=" if (k + f) % 4 else " " for k in range(inner))
+    put(5, 0, road)
+
+
+def scene_count(f, inner, put):
+    """Counting the take: bills move from one stack to the other."""
+    put(0, 1, "count: %s,000" % (f + 1))
+    for r, part in enumerate(FEDORA):
+        put(r + 1, 1, part.replace("(o_o)", "($_$)" if f % 2 else "(o_o)"))
+    left, right = max(4 - f // 3, 0), min(f // 3 + 1, 4)
+    for k in range(4):
+        put(4 - k, 10, "[$$]" if k < left else "    ")
+        put(4 - k, 24, "[$$]" if k < right else "    ")
+    hop = f % 3
+    put(3 - (1 if hop == 1 else 0), 15 + hop * 3, "$")
+    put(5, 8, "=" * min(22, inner - 8))
+
+
+def scene_espresso(f, inner, put):
+    """A sit-down over espresso."""
+    for r, part in enumerate(FEDORA):
+        put(r + 1, 2, part)
+        put(r + 1, 22, part)
+    talk = ["capisce?", "...", "it's handled.", "...", "fuhgeddaboudit", "..."][f % 6]
+    put(0, 2 if f % 2 == 0 else 15, talk)
+    put(3, 10, "~" if f % 2 else " ~")
+    put(4, 9, " c[_]  c[_]")
+    put(5, 8, "_" * 13)
+
+
+SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "espresso": scene_espresso}
+
+
+def next_scene(client):
+    """Rotate through the scenes, one per dispatch."""
+    f = state_dir(client) / "anim-next"
+    try:
+        k = int(f.read_text())
+    except (OSError, ValueError):
+        k = 0
+    f.write_text(str(k + 1))
+    return list(SCENES)[k % len(SCENES)]
+
+
+def dispatch_frames(name, task, width=44, count=12, scene="office"):
     """Frames for the pop-up when a crew member is sent out. Plain text, fixed size."""
     import textwrap
     inner = width - 2
@@ -858,33 +921,27 @@ def dispatch_frames(name, task, width=44, count=12):
             GREY + (' "%s"' % quote)[:inner] + RESET, ""]
     lines = textwrap.wrap(task, inner - 2)[:2]
     foot = [""] + [" " + ln for ln in lines] + [""] * (2 - len(lines))
+    draw = SCENES.get(scene, scene_office)
     frames = []
     for f in range(count):
         canvas = [[" "] * inner for _ in range(6)]
 
         def put(row, x, text):
             for k, ch in enumerate(text):
-                if 0 <= x + k < inner and ch != "\0":
+                if 0 <= row < 6 and 0 <= x + k < inner:
                     canvas[row][x + k] = ch
 
-        put(0, 7 + (f % 3), "~")                       # cigar smoke drifting
-        put(1 if f % 2 else 0, 8 + (f % 2), ".")
-        for r, part in enumerate(TYPIST):
-            put(r + 1, 1, part.replace("{arms}", "/|_|\\" if f % 2 else "\\|_|/"))
-        x = 13 + (f * 2) % max(inner - 20, 1)          # the crate walks across
-        for r, part in enumerate(MOVER):
-            put(r + 1, x, part.replace("{legs}", "  / \\  " if f % 2 else "  | |  "))
-        scene = ["".join(row) for row in canvas]
-        frames.append([ln[:inner] for ln in head + scene + foot])
+        draw(f, inner, put)
+        frames.append([ln[:inner] for ln in head + ["".join(row) for row in canvas] + foot])
     return frames
 
 
-def play_dispatch(name, task):
+def play_dispatch(name, task, scene="office"):
     import select
     import termios
     import tty
     size = shutil.get_terminal_size((44, 14))
-    frames = dispatch_frames(name, task, min(size.columns, 60))
+    frames = dispatch_frames(name, task, min(size.columns, 60), scene=scene)
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd) if sys.stdin.isatty() else None
     try:
@@ -912,7 +969,8 @@ def popup_dispatch(client, name, task):
         with open(log, "a") as f:
             f.write("%s %s\n" % (name, task))
         return
-    cmd = "python3 %s dispatch %s %s %s" % (Path(__file__).resolve(), client, shlex_quote(name), shlex_quote(task))
+    cmd = "KP_SCENE=%s python3 %s dispatch %s %s %s" % (next_scene(client), Path(__file__).resolve(), client,
+                                                          shlex_quote(name), shlex_quote(task))
     try:
         subprocess.Popen(["tmux", "-L", "kingpin", "display-popup", "-t", "=%s:" % client, "-w", "48", "-h", "16",
                           "-T", " the crew ", "-E", cmd],
@@ -984,7 +1042,7 @@ def main(argv):
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
     elif cmd == "dispatch":
-        play_dispatch(argv[3], " ".join(argv[4:]))
+        play_dispatch(argv[3], " ".join(argv[4:]), os.environ.get("KP_SCENE", "office"))
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":

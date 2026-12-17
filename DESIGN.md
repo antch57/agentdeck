@@ -351,3 +351,6 @@ dispatch`) for about three seconds: a terminal animation of a wiseguy
 at a typewriter and another hauling a crate, with the crew member's
 name, a line ("It's handled, boss.") and the job. It closes by itself
 or on any key, and never blocks the hook.
+
+Scenes rotate one per dispatch: office (typewriter and crate), ride (the
+car rolls across), count (counting the take) and espresso (a sit-down).

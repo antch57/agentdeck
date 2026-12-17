@@ -465,6 +465,22 @@ class DispatchAnimationTest(Base):
         self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
         self.assertNotEqual(frames[0], frames[1])  # it actually moves
 
+    def test_every_scene_moves_and_fits(self):
+        self.assertGreaterEqual(len(kp.SCENES), 4)
+        self.assertIn("ride", kp.SCENES)
+        for scene in kp.SCENES:
+            frames = kp.dispatch_frames("sal", "api . task 1: x", 44, scene=scene)
+            self.assertEqual(len({len(f) for f in frames}), 1, scene)
+            self.assertLessEqual(max(len(kp.strip_ansi(ln)) for f in frames for ln in f), 44, scene)
+            self.assertGreater(len({tuple(f) for f in frames}), 3, scene)
+            text = "".join("".join(f) for f in frames)
+            self.assertFalse(any(ord(ch) > 0x1F000 for ch in text), scene)
+
+    def test_scenes_rotate(self):
+        picks = [kp.next_scene("acme") for _ in range(len(kp.SCENES) + 1)]
+        self.assertEqual(len(set(picks[:-1])), len(kp.SCENES))
+        self.assertEqual(picks[-1], picks[0])
+
     def test_crew_start_pops_the_animation(self):
         env_log = self.root / "popup.log"
         os.environ["KP_POPUP_LOG"] = str(env_log)
