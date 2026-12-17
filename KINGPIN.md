@@ -234,25 +234,30 @@ teammate and loses its shell).
   scenarios it must prove, and anything the boss decided that bears on
   it. Keep it short.
 
-## The ledger
+## Memory: Recall and the ledger
 
-Your chat gets condensed and restarted; the ledger does not. Kingpin
-hands it to you at every start, resume and condensing. It has three
-parts: **decisions** (what the boss decided), **open threads** (what is
-paused, waiting or promised), and **facts** worth keeping (an
-environment that is down until Monday, who to ask about what).
+Your chat gets condensed and restarted. Two things outlive it:
 
-- Write it down the moment it happens, one line each, with names and
-  numbers exact:
-  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py note <client> decision "leave both refactor scenarios untested (task 3.3)"`
-  (`decision`, `open` or `fact`). Notes are numbered L1, L2...
-- Close what is done or no longer true:
-  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py close <client> L4`.
-- Only what outlives the chat: decisions, pauses, promises, facts. Not
-  routine progress; the board already has that.
-- Trust the ledger over a fuzzy memory. If the boss contradicts a note,
-  close it and write the new one.
-- If the ledger is empty and this chat holds decisions, fill it in first.
+- **Recall** (the team's shared memory) for **decisions and facts**:
+  what the boss decided and why, how a system behaves, what went wrong.
+  Save each as one self-contained line someone with no context could
+  use ("Ooma refactor: the two spec scenarios with no test (database
+  foreign key, new rows have no Ooma assistant ID) stay untested, by
+  Anthony's call"). Search it at the start of work on a change. It is
+  shared with the team, so nothing personal and nothing short-lived.
+- **The ledger** for **open threads**: what is paused, waiting or
+  promised, the boss's to-dos with you. Kingpin hands it to you at every
+  start, resume and condensing, and the board shows it with a box per
+  thread.
+  - Open one the moment it happens:
+    `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py note <client> "pause ai call assistants until the refactor lands"`
+    (numbered L1, L2...).
+  - Close it when it is done or dropped (it shows a check for a day):
+    `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py close <client> L4`.
+  - Not routine progress; the cards and specs already show that.
+- Trust both over a fuzzy memory. If the boss contradicts one, fix it.
+- If the ledger is empty and this chat holds open threads or decisions,
+  put them where they belong first.
 
 ## The beef book
 

@@ -830,7 +830,7 @@ def setup_worktree(client, project, repo, branch, base="HEAD"):
 
 # ---------- the ledger ----------
 
-LEDGER_KINDS = {"decision": "Decisions", "open": "Open threads", "fact": "Facts"}
+# Open threads only: what is paused, waiting or promised. Decisions and facts go to Recall.
 
 
 def ledger_file(client):
@@ -839,7 +839,7 @@ def ledger_file(client):
 
 def load_ledger(client):
     f = ledger_file(client)
-    notes, closed = [], set()
+    notes, closed = [], {}
     for line in (f.read_text().splitlines() if f.exists() else []):
         try:
             e = json.loads(line)
@@ -848,17 +848,15 @@ def load_ledger(client):
         if e["type"] == "note":
             notes.append(dict(e, id="L%d" % (len(notes) + 1)))
         elif e["type"] == "close":
-            closed.add(e["id"])
+            closed[e["id"]] = e["ts"]
     for n in notes:
-        n["closed"] = n["id"] in closed
+        n["closed"] = closed.get(n["id"])
     return notes
 
 
-def add_note(client, kind, text):
-    if kind not in LEDGER_KINDS:
-        raise SystemExit("kind must be one of: " + ", ".join(LEDGER_KINDS))
+def add_note(client, text):
     with open(ledger_file(client), "a") as f:
-        f.write(json.dumps({"type": "note", "kind": kind, "text": text, "ts": time.time()}) + "\n")
+        f.write(json.dumps({"type": "note", "text": text, "ts": time.time()}) + "\n")
     return "L%d" % len(load_ledger(client))
 
 
@@ -872,20 +870,33 @@ def close_note(client, *ids):
 
 
 def render_ledger(client):
-    notes = [n for n in load_ledger(client) if not n["closed"]]
-    out = ["# The books: %s" % client]
-    for kind, title in LEDGER_KINDS.items():
-        rows = [n for n in notes if n["kind"] == kind]
-        out += ["", "## " + title] + (["- %s (%s) %s" % (n["id"], time.strftime("%m-%d", time.localtime(n["ts"])),
-                                                       n["text"]) for n in rows] or ["- none"])
-    return "\n".join(out)
+    rows = ["- %s (%s) %s" % (n["id"], time.strftime("%m-%d", time.localtime(n["ts"])), n["text"])
+            for n in load_ledger(client) if not n["closed"]]
+    return "\n".join(["# Open threads: %s" % client, ""] + (rows or ["- none"]))
+
+
+def ledger_lines(client, width, now=None):
+    """The board's OPEN THREADS section: open ones boxed, ones closed in the last day ticked."""
+    now = now or time.time()
+    notes = load_ledger(client)
+    open_ = [n for n in notes if not n["closed"]]
+    done = [n for n in notes if n["closed"] and now - n["closed"] < 86400]
+    out = [header("OPEN THREADS  %d" % len(open_), width)]
+    for n in open_:
+        out.append(fit(YELLOW + " [ ] " + RESET + BOLD + n["id"] + RESET + " " + n["text"]
+                       + GREY + "  " + ago(now - n["ts"]) + RESET, width))
+    for n in done:
+        out.append(fit(GREEN + " [\u2713] " + RESET + GREY + n["id"] + " " + n["text"] + RESET, width))
+    if not (open_ or done):
+        out.append(GREY + "  nothing pending" + RESET)
+    return out
 
 
 def ledger_context(client):
     kp = Path(__file__).resolve()
-    return (render_ledger(client) + "\n\nThis is your ledger, Ristretto: what the boss decided, what is still open, "
-            "and facts worth keeping, carried across chats. Trust it over a fuzzy memory. Keep it current: "
-            "`python3 %s note %s <decision|open|fact> \"<one line>\"` and `python3 %s close %s <L number>`. "
+    return (render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
+            "promised, carried across chats. Decisions and facts live in Recall (search it for this client's work). "
+            "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
             "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client))
 
 
@@ -1441,6 +1452,8 @@ def render_board(client, width):
         for it in [it for it in items if it["group"] == group]:
             lines += render_card(it, width, nexts.get((it.get("repo"), it.get("change"))), now)
     lines.append("")
+    lines += ledger_lines(client, width, now)
+    lines.append("")
     specs = find_specs(client)
     prs = load_pr_cache(client)
     going = [x for x in specs if x["done"] < x["total"] or not x["total"]]
@@ -1869,7 +1882,7 @@ def main(argv):
     elif cmd == "ledger":
         print(render_ledger(client))
     elif cmd == "note":
-        print("on the books as %s" % add_note(client, argv[3], " ".join(argv[4:])))
+        print("on the books as %s" % add_note(client, " ".join(argv[3:])))
     elif cmd == "close":
         print("closed %d" % close_note(client, *argv[3:]))
     elif cmd == "beef":

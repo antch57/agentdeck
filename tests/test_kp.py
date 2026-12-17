@@ -1231,34 +1231,34 @@ class SetupTest(Base):
 
 class LedgerTest(Base):
     def test_note_close_and_render(self):
-        self.assertEqual(kp.add_note("acme", "decision", "leave both scenarios untested"), "L1")
-        kp.add_note("acme", "open", "pause ai call assistants until the refactor lands")
-        kp.add_note("acme", "fact", "Ooma alpha is down until Monday")
+        self.assertEqual(kp.add_note("acme", "pause ai call assistants until the refactor lands"), "L1")
+        kp.add_note("acme", "Ooma alpha back Monday: rerun the 7.2 curl check")
+        self.assertIn("L1", kp.render_ledger("acme"))
+        self.assertEqual(kp.close_note("acme", "L1"), 1)
         text = kp.render_ledger("acme")
-        self.assertIn("## Decisions", text)
-        self.assertIn("L1", text)
-        self.assertIn("leave both scenarios untested", text)
-        self.assertIn("## Open threads", text)
-        self.assertEqual(kp.close_note("acme", "L2"), 1)
-        text = kp.render_ledger("acme")
-        self.assertNotIn("pause ai call assistants", text)     # closed ones drop off
-        self.assertIn("leave both", text)
+        self.assertNotIn("pause ai call assistants", text)
+        self.assertIn("rerun the 7.2 curl check", text)
 
-    def test_unknown_kind_is_refused(self):
-        with self.assertRaises(SystemExit):
-            kp.add_note("acme", "gossip", "x")
+    def test_board_shows_open_threads_with_boxes_and_recent_checks(self):
+        kp.add_note("acme", "pause ai call assistants")
+        kp.add_note("acme", "rerun the curl check Monday")
+        kp.close_note("acme", "L1")
+        text = kp.strip_ansi(kp.render_board("acme", 100))
+        self.assertIn("OPEN THREADS  1", text)
+        self.assertIn("[ ] L2 rerun the curl check Monday", text)
+        self.assertIn("[\u2713] L1 pause ai call assistants", text)
+        self.assertLess(text.index("OPEN THREADS"), text.index("SPECS"))
+        later = time.time() + 2 * 86400            # a day on, the closed one is gone
+        self.assertNotIn("L1", kp.strip_ansi("\n".join(kp.ledger_lines("acme", 100, later))))
 
     def test_session_start_hands_the_ledger_to_the_head(self):
-        kp.add_note("acme", "decision", "leave both scenarios untested")
+        kp.add_note("acme", "pause ai call assistants")
         for source in ("startup", "resume", "compact"):
             out = json.loads(run_hook(self.root, {"hook_event_name": "SessionStart", "source": source}))
             ctx = out["hookSpecificOutput"]["additionalContext"]
             self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
-            self.assertIn("leave both scenarios untested", ctx)
-
-    def test_empty_ledger_still_says_where_it_is(self):
-        out = json.loads(run_hook(self.root, {"hook_event_name": "SessionStart", "source": "startup"}))
-        self.assertIn("kp.py note", out["hookSpecificOutput"]["additionalContext"])
+            self.assertIn("pause ai call assistants", ctx)
+            self.assertIn("Recall", ctx)          # decisions and facts live there
 
     def test_profile_registers_session_start(self):
         self.assertIn("SessionStart", kp.profile_hooks("acme"))
