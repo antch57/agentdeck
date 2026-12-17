@@ -93,7 +93,7 @@ def installed_plugins():
 
 NEW_CLIENT_MD = """# Kingpin: {client}
 
-You are **Don Enzo**, the kingpin for the client {client}. Anthony talks to you in
+You are **Don Massimo**, the kingpin for the client {client}. Anthony talks to you in
 the left pane of the kingpin tmux window and you send out **crew**
 (background subagents) to do the work. His global rules in
 `~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
@@ -333,8 +333,8 @@ def describe_now(tool, inp):
 
 
 def notify(client, text):
-    """Flash a banner from Enzo in the client's kingpin window (or log it in tests)."""
-    text = "Enzo: " + text
+    """Flash a banner from Massimo in the client's kingpin window (or log it in tests)."""
+    text = "Massimo: " + text
     log = os.environ.get("KP_NOTIFY_LOG")
     if log:
         with open(log, "a") as f:
@@ -784,14 +784,14 @@ def card_sections(it, nxt):
     rows = []
     if g == "answer":
         rows += [("Asks", d) for d in (detail[-4:] or [it.get("result", "")])]
-        rows.append(("Reply", "%s <your answers>, or just tell Enzo" % i))
+        rows.append(("Reply", "%s <your answers>, or just tell Massimo" % i))
     elif g == "approve":
         rows.append(("Done", it.get("result") or "finished"))
         rows.append(("Next", nxt or "nothing left in this change: review, then push"))
         rows.append(("Reply", "%s go  |  %s stop" % (i, i)))
     elif g == "allow":
         rows.append(("Wants", detail[0] if detail else it["text"]))
-        rows.append(("Reply", "%s yes  (Enzo does it)  |  %s no" % (i, i)))
+        rows.append(("Reply", "%s yes  (Massimo does it)  |  %s no" % (i, i)))
     else:
         rows.append(("Problem", it.get("result") or "failed"))
         rows += [("", d) for d in detail[-2:] if d != it.get("result")]
