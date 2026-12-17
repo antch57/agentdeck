@@ -844,9 +844,11 @@ def settle_beef(client, which):
 def beef_lines(client, width, rows):
     """The beef book under the animation: newest open beefs first, with their last reply."""
     open_ = [b for b in load_beefs(client) if not b["settled"]][::-1]
-    if not open_ or rows < 2:
+    if rows < 2:
         return []
     out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + RESET]
+    if not open_:
+        return out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)]
     for b in open_:
         chunk = [fit(" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
                      + figure(b["against"])["color"] + b["against"] + RESET + GREY + ": " + RESET + b["text"], width)]
@@ -1608,7 +1610,7 @@ def render_stage(client, width, height, tick, now=None):
     """The fun corner: the crew at work (or the family off duty), a stare-down when a beef
     is fresh, and the beef book underneath."""
     now = now or time.time()
-    book = beef_lines(client, width, max(height - 10, 0))
+    book = beef_lines(client, width, max(height - 13, 0))   # the animation keeps its 12 lines
     room = height - (len(book) + 1 if book else 0)
     fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
     top = stare_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)

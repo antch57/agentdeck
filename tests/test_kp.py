@@ -1217,6 +1217,11 @@ class BeefTest(Base):
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
         self.assertIn("BEEF: TONY VS ROCCO", text)
 
+    def test_empty_book_still_shows(self):
+        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        self.assertIn("BEEF BOOK  0 open", text)
+        self.assertIn("no beef", text)
+
     def test_settled_beefs_leave_the_corner(self):
         kp.add_beef("acme", "tony", "rocco", "animals.")
         kp.settle_beef("acme", "all")
