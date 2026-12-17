@@ -1299,6 +1299,7 @@ class RoleRequiredTest(Base):
     def test_every_role_does_a_beef_round(self):
         for a in json.loads(kp.agents_json("acme")).values():
             self.assertIn("beef round", a["prompt"])
+            self.assertIn("fixing or reviewing another crew member's work", a["prompt"])
 
 
 class GhApiTest(unittest.TestCase):

@@ -967,7 +967,7 @@ def load_beefs(client):
 
 
 def add_beef(client, who, against, text):
-    beef_event(client, {"type": "beef", "from": who.lower(), "against": against.lower(), "text": text})
+    beef_event(client, {"type": "beef", "from": who.lower(), "against": against.lower().replace("the ", ""), "text": text})
     return len(load_beefs(client))
 
 

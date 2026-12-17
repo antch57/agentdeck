@@ -53,10 +53,17 @@ and answer one aimed at you (see them with `python3 {kp} beefs {client}`):
   your own job exactly as briefed.
 - **The beef round, before your RESULT line:** run
   `python3 {kp} beefs {client}` and answer anything aimed at you or your
-  team. File a new beef only when something in another crew member's
-  work on this job actually got under your skin: a spec that sent you
-  the wrong way, a brief that lied about the test command, a style mess
-  you had to work around, a review that nitpicked for sport. Small stuff
-  counts if it really bugged you. Most jobs file nothing; roughly one
-  job in four turns up a beef. Never invent one to fill a quota.
+  team. Then file a new beef when your job ran into someone else's
+  mess. These always count as real beef:
+  - you are fixing or reviewing another crew member's work: review
+    findings, bot or Sonar comments, a broken or toothless test, a
+    commit you had to redo;
+  - a spec or `brief.md` sent you the wrong way or left out what you
+    needed;
+  - you had to work around their style, naming or structure.
+  Aim it at the crew member if you know who (the board and `git log`
+  show who built what), or at their team ("the Muscle", "the
+  Bookkeepers", "the Eyes", "the Runners"). If the book is empty,
+  somebody has to go first: it might as well be you. A clean job with
+  nobody else's work in it files nothing.
 - Mention your beef in your report in a few words.

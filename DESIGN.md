@@ -645,3 +645,5 @@ Checked Ristretto's chat and the records from 15:56 on.
   gh_write(), which checks every gh call in the command line on its
   own. He also made the reviewer role invoke the code review skill
   first; kept.
+
+Update: five role crew ran the beef round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a spec or brief that misled, working around their style), allows a beef at a whole team, and says someone has to go first.
