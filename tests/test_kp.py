@@ -854,6 +854,18 @@ class DesktopTest(Base):
         self.card()
         self.assertFalse((self.root / "desktop.log").exists())
 
+    def test_notification_carries_ristretto_when_the_tool_is_there(self):
+        cmd = kp.desktop_cmd("ooma", "sal's done", "/opt/homebrew/bin/terminal-notifier")
+        self.assertEqual(cmd[0], "/opt/homebrew/bin/terminal-notifier")
+        self.assertEqual(cmd[cmd.index("-contentImage") + 1], str(kp.RISTRETTO_PNG))
+        self.assertEqual(cmd[cmd.index("-title") + 1], "Kingpin: ooma")
+        self.assertEqual(cmd[cmd.index("-message") + 1], "sal's done")
+        self.assertTrue(kp.RISTRETTO_PNG.exists())
+
+    def test_plain_notification_without_the_tool(self):
+        cmd = kp.desktop_cmd("ooma", "sal's done", None)
+        self.assertEqual(cmd[:2], ["osascript", "-e"])
+
     def test_quotes_are_safe_for_applescript(self):
         self.assertEqual(kp.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')
 

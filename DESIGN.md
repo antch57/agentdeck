@@ -441,3 +441,8 @@ posted as a macOS notification via `osascript`, titled "Kingpin:
 <client>", so it reaches the boss in another app. Turn off with
 "desktop_notifications": false in kingpin.json. Routine progress posts
 nothing.
+Notifications go through terminal-notifier (Homebrew) when installed,
+with Ristretto's picture (assets/ristretto.png, drawn with AppKit via
+JXA) attached; otherwise plain osascript. macOS no longer lets a tool
+change the notification's app icon, so the picture shows as an
+attachment.

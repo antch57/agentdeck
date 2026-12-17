@@ -350,11 +350,23 @@ def desktop(client, text):
         with open(log, "a") as f:
             f.write("%s | %s\n" % (title, text))
         return
-    script = "display notification %s with title %s" % (applescript_str(text), applescript_str(title))
     try:
-        subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(desktop_cmd(client, text, shutil.which("terminal-notifier")),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
+
+
+RISTRETTO_PNG = Path(__file__).resolve().parent / "assets" / "ristretto.png"
+
+
+def desktop_cmd(client, text, notifier):
+    """terminal-notifier can attach Ristretto's picture; plain osascript is the fallback."""
+    title = "Kingpin: " + client
+    if notifier:
+        return [notifier, "-title", title, "-message", text,
+                "-contentImage", str(RISTRETTO_PNG)]
+    return ["osascript", "-e", "display notification %s with title %s" % (applescript_str(text), applescript_str(title))]
 
 
 def notify(client, text):
