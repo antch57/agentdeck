@@ -516,3 +516,11 @@ unanswered question (gino's, 13 seconds after he asked). Now it clears
 only finished (done) cards; questions and failures stay until cleared.
 A crew member whose question or failure card is gone shows as settled
 in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.
+
+## Update 2026-12-17: snitches
+
+The head talks full kingpin now (KINGPIN.md "Full kingpin"). Bugs,
+errors and failing tests are "snitches"; a fixed one is "sleeping with
+the fishes"; a flaky test is a snitch who keeps changing his story; a
+clean run is "nobody's talking". The crew use the same words. Facts stay
+exact, and the fishes are for bugs only, never people.
