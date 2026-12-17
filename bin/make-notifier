@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Build ~/Applications/Kingpin.app: a copy of terminal-notifier with its own name ("Kingpin")
 # and Ristretto as its icon, so desktop notifications show him on the left.
-# Rerun after upgrading terminal-notifier. macOS asks once to allow notifications for it.
+# Rerun it to update: it fetches the latest terminal-notifier from Homebrew, builds,
+# and removes the Homebrew copy again if it was not installed before.
 set -euo pipefail
 HOME_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+fetched=""
+if ! brew list terminal-notifier >/dev/null 2>&1; then
+  brew install terminal-notifier >/dev/null && fetched=1
+else
+  brew upgrade terminal-notifier >/dev/null 2>&1 || true
+fi
 src="$(brew --prefix terminal-notifier)/terminal-notifier.app"
 dst="$HOME/Applications/Kingpin.app"
 png="$HOME_DIR/assets/ristretto.png"
@@ -30,4 +37,5 @@ plist="$dst/Contents/Info.plist"
 codesign --force --deep --sign - "$dst" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dst"
 rm -rf "$tmp"
-echo "built $dst"
+[ -n "$fetched" ] && brew uninstall terminal-notifier >/dev/null
+echo "built $dst ($("$dst/Contents/MacOS/terminal-notifier" -version 2>/dev/null | head -1))"

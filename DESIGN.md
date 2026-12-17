@@ -452,3 +452,5 @@ same notification is sent through osascript, so no card is missed.
 `bin/make-notifier` builds ~/Applications/Kingpin.app, a copy of
 terminal-notifier named "Kingpin" with Ristretto as its icon (the left side
 of a notification). Kingpin prefers it, then terminal-notifier, then osascript.
+The Homebrew terminal-notifier is not kept installed: bin/make-notifier
+fetches the latest one when rebuilding and removes it again.
