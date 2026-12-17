@@ -28,7 +28,8 @@ def make_client(root):
 
 
 def run_hook(root, payload):
-    env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"))
+    env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"),
+               KP_POPUP_LOG=str(Path(root) / "popup.log"))
     p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout
@@ -449,6 +450,31 @@ class CrewNamesTest(Base):
         body = " ".join(card)
         self.assertIn("Problem", body)
         self.assertIn("tony retry", body)
+
+
+class DispatchAnimationTest(Base):
+    def test_frames_are_fixed_size_plain_text(self):
+        frames = kp.dispatch_frames("vito", "sms-delivery . task 4: dead-letter alarm", 44)
+        self.assertGreaterEqual(len(frames), 10)
+        sizes = {(len(f), max(len(kp.strip_ansi(ln)) for ln in f)) for f in frames}
+        self.assertEqual(len(sizes), 1)
+        self.assertLessEqual(max(w for _, w in sizes), 44)
+        text = "".join(kp.strip_ansi("\n".join(f)) for f in frames)
+        self.assertIn("VITO", text)
+        self.assertIn("dead-letter alarm", text)
+        self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
+        self.assertNotEqual(frames[0], frames[1])  # it actually moves
+
+    def test_crew_start_pops_the_animation(self):
+        env_log = self.root / "popup.log"
+        os.environ["KP_POPUP_LOG"] = str(env_log)
+        try:
+            p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(
+                {"hook_event_name": "SubagentStart", "agent_id": "a1"}), capture_output=True, text=True,
+                env=dict(os.environ, KP_ROOT=str(self.root)))
+        finally:
+            os.environ.pop("KP_POPUP_LOG", None)
+        self.assertIn("sal", env_log.read_text())
 
 
 class RenderTest(Base):

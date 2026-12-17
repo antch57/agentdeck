@@ -381,6 +381,10 @@ def handle_hook(client, d):
                             **parse_label(inp.get("description"), inp.get("prompt"))})
     elif ev == "SubagentStart":
         append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
+        c = {c["id"]: c for c in fold(client)[0]}.get(aid)
+        if c:
+            what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
+            popup_dispatch(client, c["name"], what)
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
         m = re.search(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", msg, re.I)
@@ -836,6 +840,93 @@ def refresh_mcp(client):
             lock.unlink()
 
 
+# ---------- dispatch animation ----------
+
+QUOTES = ["It's handled, boss.", "Consider it done.", "Fuhgeddaboudit.", "Leave it to me.",
+          "I know a guy.", "Nobody does it cleaner.", "You got it, boss.", "On it like sauce on gabagool."]
+
+TYPIST = [" ___  ", "_|_|_ ", "(-_-)=", "{arms}[]", " / \ |_|"]
+MOVER = ["  ___  ", " _|_|_ ", " (o_o) ", " [###] ", "{legs}"]
+
+
+def dispatch_frames(name, task, width=44, count=12):
+    """Frames for the pop-up when a crew member is sent out. Plain text, fixed size."""
+    import textwrap
+    inner = width - 2
+    quote = QUOTES[sum(map(ord, name)) % len(QUOTES)]
+    head = [YELLOW + BOLD + (" %s'S ON THE JOB" % name.upper())[:inner] + RESET,
+            GREY + (' "%s"' % quote)[:inner] + RESET, ""]
+    lines = textwrap.wrap(task, inner - 2)[:2]
+    foot = [""] + [" " + ln for ln in lines] + [""] * (2 - len(lines))
+    frames = []
+    for f in range(count):
+        canvas = [[" "] * inner for _ in range(6)]
+
+        def put(row, x, text):
+            for k, ch in enumerate(text):
+                if 0 <= x + k < inner and ch != "\0":
+                    canvas[row][x + k] = ch
+
+        put(0, 7 + (f % 3), "~")                       # cigar smoke drifting
+        put(1 if f % 2 else 0, 8 + (f % 2), ".")
+        for r, part in enumerate(TYPIST):
+            put(r + 1, 1, part.replace("{arms}", "/|_|\\" if f % 2 else "\\|_|/"))
+        x = 13 + (f * 2) % max(inner - 20, 1)          # the crate walks across
+        for r, part in enumerate(MOVER):
+            put(r + 1, x, part.replace("{legs}", "  / \\  " if f % 2 else "  | |  "))
+        scene = ["".join(row) for row in canvas]
+        frames.append([ln[:inner] for ln in head + scene + foot])
+    return frames
+
+
+def play_dispatch(name, task):
+    import select
+    import termios
+    import tty
+    size = shutil.get_terminal_size((44, 14))
+    frames = dispatch_frames(name, task, min(size.columns, 60))
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd) if sys.stdin.isatty() else None
+    try:
+        if old:
+            tty.setcbreak(fd)
+        sys.stdout.write("\033[?25l")
+        for k, frame in enumerate(frames):
+            sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in frame))
+            sys.stdout.flush()
+            wait = 0.6 if k == len(frames) - 1 else 0.25
+            if old and select.select([sys.stdin], [], [], wait)[0]:
+                break
+            if not old:
+                time.sleep(wait)
+    finally:
+        if old:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\033[?25h")
+
+
+def popup_dispatch(client, name, task):
+    """Pop the animation over the kingpin window without blocking the hook."""
+    log = os.environ.get("KP_POPUP_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write("%s %s\n" % (name, task))
+        return
+    cmd = "python3 %s dispatch %s %s %s" % (Path(__file__).resolve(), client, shlex_quote(name), shlex_quote(task))
+    try:
+        subprocess.Popen(["tmux", "-L", "kingpin", "display-popup", "-t", "=%s:" % client, "-w", "48", "-h", "16",
+                          "-T", " the crew ", "-E", cmd],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
+
+
+def shlex_quote(s):
+    import shlex
+    return shlex.quote(s)
+
+
 # ---------- loops ----------
 
 
@@ -892,6 +983,8 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
+    elif cmd == "dispatch":
+        play_dispatch(argv[3], " ".join(argv[4:]))
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":

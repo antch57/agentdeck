@@ -343,3 +343,11 @@ passed with `--settings` were checked to run.
 - Exit: click the red "exit" in the status bar or press F12 (both ask
   first), or `kingpin <client> stop`. `kingpin <client> restart` reopens
   it fresh.
+
+## Update 2026-12-17: dispatch animation
+
+When a crew member starts, the hook opens a tmux pop-up (`kp.py
+dispatch`) for about three seconds: a terminal animation of a wiseguy
+at a typewriter and another hauling a crate, with the crew member's
+name, a line ("It's handled, boss.") and the job. It closes by itself
+or on any key, and never blocks the hook.
