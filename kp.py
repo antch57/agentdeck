@@ -144,6 +144,9 @@ def init_client(client):
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
             "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
+            # Lets the status bar's `claude mcp list` (run in the profile folder) see real status
+            # instead of "pending approval" for connectors added later.
+            "enableAllProjectMcpServers": True,
             "enabledPlugins": dict(sorted(plugins.items())),
             "permissions": {
                 "allow": ["Edit(%s/projects/*/worktrees/**)" % ws, "Write(%s/projects/*/worktrees/**)" % ws,

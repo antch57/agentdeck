@@ -338,6 +338,7 @@ class NewClientTest(Base):
         self.assertIn("foobar", md)
         self.assertIn("KINGPIN.md", md)
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
+        self.assertTrue(settings["enableAllProjectMcpServers"])
         self.assertEqual(kp.config("foobar")["connectors"], ["plugin:recall:recall"])
         self.assertEqual(kp.find_specs("foobar"), [])
 
