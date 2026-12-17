@@ -962,7 +962,7 @@ def load_beefs(client):
             if e["type"] == "reply":
                 b["replies"].append((e["who"], e["text"]))
             elif e["type"] == "settle":
-                b["settled"] = True
+                b["settled"] = e["ts"]
     return beefs
 
 
@@ -983,15 +983,25 @@ def settle_beef(client, which):
     return len(nums)
 
 
-def beef_lines(client, width, rows):
-    """The beef book under the animation: newest open beefs first, with their last reply."""
-    open_ = [b for b in load_beefs(client) if not b["settled"]][::-1]
+def beef_lines(client, width, rows, now=None):
+    """The beef book under the animation: open beefs first, newest first, with their last reply;
+    then the ones settled in the last day, greyed."""
+    now = now or time.time()
+    beefs = load_beefs(client)[::-1]
+    open_ = [b for b in beefs if not b["settled"]]
+    sat = [b for b in beefs if b["settled"] and now - b["settled"] < 86400]
     if rows < 2:
         return []
-    out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + RESET]
-    if not open_:
+    out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
+    if not open_ and not sat:
         return out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)]
-    for b in open_:
+    for b in open_ + sat:
+        if b["settled"]:
+            chunk = [fit(GREY + " settled #%d %s vs %s: %s" % (b["num"], b["from"], b["against"], b["text"]) + RESET, width)]
+            if len(out) + 1 > rows:
+                break
+            out += chunk
+            continue
         chunk = [fit(" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
                      + figure(b["against"])["color"] + b["against"] + RESET + GREY + ": " + RESET + b["text"], width)]
         if b["replies"]:
@@ -1754,7 +1764,7 @@ def render_stage(client, width, height, tick, now=None):
     """The fun corner: the crew at work (or the family off duty), a stare-down when a beef
     is fresh, and the beef book underneath."""
     now = now or time.time()
-    book = beef_lines(client, width, max(height - 13, 0))   # the animation keeps its 12 lines
+    book = beef_lines(client, width, max(height - 13, 0), now)   # the animation keeps its 12 lines
     room = height - (len(book) + 1 if book else 0)
     fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
     top = stare_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)

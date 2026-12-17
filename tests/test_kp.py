@@ -1353,12 +1353,17 @@ class BeefTest(Base):
         self.assertIn("BEEF BOOK  0 open", text)
         self.assertIn("no beef", text)
 
-    def test_settled_beefs_leave_the_corner(self):
+    def test_settled_beefs_stay_a_day_marked_settled(self):
         kp.add_beef("acme", "tony", "rocco", "animals.")
         kp.settle_beef("acme", "all")
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        self.assertIn("BEEF BOOK  0 open, 1 settled", text)
+        self.assertIn("tony vs rocco", text)
+        self.assertIn("settled", text)
+        self.assertNotIn("BEEF:", text)                 # no stare-down for a settled one
+        later = time.time() + 2 * 86400
+        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0, now=later))
         self.assertNotIn("tony vs rocco", text)
-        self.assertNotIn("BEEF:", text)
 
 
 class RenderTest(Base):
