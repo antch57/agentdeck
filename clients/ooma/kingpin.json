@@ -6,7 +6,7 @@
     "datadog",
     "claude.ai Ooma MCP",
     "ooma_slack",
-    "claude.ai Microsoft 365",
+    "ooma_m365",
     "plugin:recall:recall"
   ],
   "allowed_mcp_prefixes": [
@@ -15,7 +15,7 @@
     "mcp__claude_ai_Ooma_MCP__",
     "mcp__plugin_recall_recall__",
     "mcp__ooma_slack__",
-    "mcp__claude_ai_Microsoft_365__"
+    "mcp__ooma_m365__"
   ],
   "quiet_minutes": 10,
   "desktop_notifications": true
