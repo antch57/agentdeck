@@ -422,3 +422,13 @@ names stay in the panes as flavor. Banners are prefixed "Alessandro:".
   line is now ignored instead of becoming a phantom crew member.
 - Helper failures no longer flash a banner; they report to their crew
   member.
+
+## Update 2026-12-17: stuck detector
+
+A running crew member with no activity (its own or its helpers') for
+`quiet_minutes` (kingpin.json, default 10) gets one Fix card per quiet
+stretch, "gone quiet: no activity for 12m", with a banner; replies are
+retry, stop or wait. The board pane checks every second. The card clears
+itself when the crew member moves again or stops. The Crew pane shows
+"(quiet 6m)" in yellow from 5 minutes and red at the limit. Nothing is
+stopped automatically.

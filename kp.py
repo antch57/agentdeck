@@ -139,7 +139,7 @@ def init_client(client):
     plugins.setdefault("recall@recall", True)
     plugins.setdefault("superpowers@claude-plugins-official", True)
     files = {
-        "kingpin.json": {"connectors": ["plugin:recall:recall"],
+        "kingpin.json": {"quiet_minutes": 10, "connectors": ["plugin:recall:recall"],
                          "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
@@ -485,8 +485,9 @@ def fold(client):
             c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", ""),
-                 "parent": boss["id"] if boss else ""}
+                 "parent": boss["id"] if boss else "", "last": e["ts"]}
             crew[e["agent"]] = c
+            touch(crew, c, e["ts"])
             order.append(e["agent"])
             if c["repo"] and not boss:
                 for it in items:
@@ -508,6 +509,7 @@ def fold(client):
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
         elif t == "tool" and e.get("agent") in crew:
             c = crew[e["agent"]]
+            touch(crew, c, e["ts"])
             c["now"] = e["now"]
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
         elif t == "stop":
@@ -553,6 +555,14 @@ def fold(client):
                           "ts": e["ts"], "detail": [], "text": e["text"]})
         elif t == "clear":
             cleared.update(e.get("keys", []))
+        elif t == "quiet" and e.get("agent") in crew:
+            c = crew[e["agent"]]
+            it = {"key": "quiet:%s:%s" % (c["id"], e["since"]), "kind": "quiet", "agent": c["id"],
+                  "id": c["name"], "task": c["task"], "group": "fix", "repo": c["repo"], "change": c["change"],
+                  "ts": e["ts"], "since": e["since"], "detail": [],
+                  "result": "gone quiet: no activity for %s" % ago(e["ts"] - e["since"])}
+            it["text"] = "%s %s has gone quiet" % (c["repo"] or "crew", c["task"])
+            items.append(it)
         elif t == "lost":
             # The kingpin window was closed while these crew were out: they stopped with it.
             for c in crew.values():
@@ -568,8 +578,46 @@ def fold(client):
                     items.append(it)
     for k, it in enumerate(items, 1):
         it["num"] = k  # stable: a card keeps its number until it is cleared
+    for it in items:
+        # A quiet card goes away by itself once that crew member moves again or stops.
+        c = crew.get(it.get("agent"), {})
+        if it["kind"] == "quiet" and (c.get("status") != "running" or c.get("last", 0) > it["since"]):
+            cleared.add(it["key"])
     pending = [it for it in items if it["key"] not in cleared]
     return [crew[i] for i in order], pending
+
+
+def touch(crew, c, ts):
+    """Activity by a crew member or any of its helpers counts for the whole family."""
+    while c:
+        c["last"] = max(c.get("last", 0), ts)
+        c = crew.get(c.get("parent") or "")
+
+
+def quiet_limit(client):
+    return float(config(client).get("quiet_minutes", 10)) * 60
+
+
+def quiet_color(seconds, limit):
+    if seconds >= limit:
+        return RED
+    if seconds >= min(300, limit / 2):
+        return YELLOW
+    return ""
+
+
+def check_quiet(client, now=None):
+    """Put up a Fix card, once per quiet stretch, for crew with no activity past the limit."""
+    now = now or time.time()
+    limit = quiet_limit(client)
+    seen = {(e.get("agent"), e.get("since")) for e in read_events(client) if e.get("type") == "quiet"}
+    for c in fold(client)[0]:
+        if c["status"] != "running" or c.get("parent") or now - c["last"] < limit:
+            continue
+        if (c["id"], c["last"]) in seen:
+            continue
+        append(client, {"type": "quiet", "agent": c["id"], "since": c["last"], "ts": now})
+        notify(client, "%s's gone quiet, %s on %s. say retry or stop" % (c["name"], ago(now - c["last"]), c["task"]))
 
 
 def crew_out(client):
@@ -745,6 +793,7 @@ def header(title, width):
 
 def render_crew(client, width):
     now = time.time()
+    limit = quiet_limit(client)
     crew = crew_state(client)
     running = sum(1 for c in crew if c["status"] == "running")
     lines = [header("CREW  %d running" % running, width)]
@@ -765,7 +814,9 @@ def render_crew(client, width):
         lines.append(left + " " * pad + GREY + t + RESET)
         if c["status"] == "running" and c.get("feed"):
             for i, f in enumerate(c["feed"][:1] if c.get("parent") else c["feed"]):
-                age = " (%ds)" % int(now - f["ts"]) if i == 0 else ""
+                quiet = now - c.get("last", f["ts"])
+                age = (" " + quiet_color(quiet, limit) + "(quiet %s)" % ago(quiet)
+                       if i == 0 and quiet >= 60 else (" (%ds)" % int(now - f["ts"]) if i == 0 else ""))
                 color = "" if i == 0 else GREY
                 lines.append(fit(color + "    " + f["now"] + GREY + age, width))
             continue
@@ -793,6 +844,8 @@ def card_sections(it, nxt):
     if it["kind"] == "wait":
         return [("Needs", it["text"]), ("Reply", "%s yes  |  %s no" % (i, i))]
     rows = []
+    if it["kind"] == "quiet":
+        return [("Problem", it["result"]), ("Reply", "%s retry  |  %s stop  |  %s wait" % (i, i, i))]
     if g == "answer":
         rows += [("Asks", d) for d in (detail[-4:] or [it.get("result", "")])]
         rows.append(("Reply", "%s <your answers>, or just tell Alessandro" % i))
@@ -1198,7 +1251,10 @@ def main(argv):
     if cmd == "crew":
         loop(render_crew, client, "--once" in argv)
     elif cmd == "board":
-        loop(render_board, client, "--once" in argv)
+        def board(cl, w):
+            check_quiet(cl)
+            return render_board(cl, w)
+        loop(board, client, "--once" in argv)
     elif cmd == "status":
         print(render_status(client))
     elif cmd == "refresh-mcp":

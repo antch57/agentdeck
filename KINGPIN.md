@@ -82,6 +82,13 @@ his interface to the crew.
   answer to that crew member with SendMessage, or start the next crew
   member for the next task, then clear the card. Tell him in one line
   what you did (`handled: rocco's starting pno task 3.`).
+- **Quiet crew.** A crew member with no activity for 10 minutes
+  (`quiet_minutes` in kingpin.json) gets a Fix card ("gone quiet"); its
+  helpers' activity counts as its own. The card clears itself if it gets
+  moving again. When the boss answers: **wait** means clear the card and
+  leave it be; **stop** means stop that crew member (TaskStop) and clear
+  the card; **retry** means stop it and send a fresh crew member on the
+  same task with the same brief, telling it what the last one got done.
 - **Summarize when something wraps up.** When every task in a change is
   ticked, or a standalone job is finished, run
   `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary <client>` and give a

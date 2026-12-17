@@ -43,6 +43,7 @@ class Base(unittest.TestCase):
         self.repos.mkdir(parents=True)
         self.client = make_client(self.root)
         os.environ["KP_ROOT"] = str(self.root)
+        os.environ["KP_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -760,6 +761,63 @@ class HandbackTest(Base):
     def test_unknown_agent_with_result_still_counts(self):
         self.hook(hook_event_name="SubagentStop", agent_id="zz", last_assistant_message="RESULT: failed - broke")
         self.assertEqual(kp.fold("acme")[0][0]["status"], "failed")
+
+
+class QuietTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def send(self, aid, header):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+        return kp.fold("acme")[0][-1]["start"]
+
+    def test_quiet_crew_gets_a_fix_card_once(self):
+        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+        kp.check_quiet("acme", t0 + 9 * 60)
+        self.assertEqual(kp.waiting_items("acme"), [])
+        kp.check_quiet("acme", t0 + 11 * 60)
+        kp.check_quiet("acme", t0 + 12 * 60)
+        items = kp.waiting_items("acme")
+        self.assertEqual(len(items), 1)
+        it = items[0]
+        self.assertEqual((it["group"], it["id"]), ("fix", "rocco"))
+        rows = dict(kp.card_sections(it, ""))
+        self.assertIn("gone quiet", rows["Problem"])
+        self.assertIn("1 retry", rows["Reply"])
+        self.assertIn("1 stop", rows["Reply"])
+        self.assertIn("quiet", (self.root / "notify.log").read_text())
+
+    def test_card_goes_away_when_crew_gets_moving(self):
+        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+        kp.check_quiet("acme", t0 + 11 * 60)
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Read", tool_input={"file_path": "/x"})
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+    def test_busy_helpers_keep_their_crew_member_off_the_list(self):
+        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "h", "prompt": "help"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Read", tool_input={"file_path": "/x"})
+        last = max(e["ts"] for e in kp.read_events("acme"))
+        kp.check_quiet("acme", last + 9 * 60)
+        self.assertEqual(kp.waiting_items("acme"), [])
+
+    def test_limit_comes_from_kingpin_json(self):
+        cfg = self.root / "clients" / "acme" / "kingpin.json"
+        data = json.loads(cfg.read_text()) if cfg.exists() else {}
+        data["quiet_minutes"] = 3
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps(data))
+        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+        kp.check_quiet("acme", t0 + 4 * 60)
+        self.assertEqual(len(kp.waiting_items("acme")), 1)
+
+    def test_quiet_colors(self):
+        self.assertEqual(kp.quiet_color(60, 600), "")
+        self.assertEqual(kp.quiet_color(6 * 60, 600), kp.YELLOW)
+        self.assertEqual(kp.quiet_color(11 * 60, 600), kp.RED)
 
 
 class RenderTest(Base):
