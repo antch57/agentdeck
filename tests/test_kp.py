@@ -680,6 +680,15 @@ class RestartSafetyTest(Base):
         self.assertEqual(kp.crew_out("acme"), ["vito", "sal"])
         self.assertIn("vito and sal are still out", kp.exit_prompt("acme"))
 
+    def test_a_helper_still_working_counts_as_out(self):
+        self.send("a1", "crew: santino / repo: api / change: c / task: review")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "h", "prompt": "review the trims"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - reviewed")
+        self.assertEqual(kp.crew_out("acme"), ["santino II"])
+        self.assertIn("santino II is still out", kp.exit_prompt("acme"))
+
     def test_a_fresh_start_marks_crew_cut_off(self):
         self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
         self.send("a2", "crew: sal / repo: api / change: d / task 1: y")

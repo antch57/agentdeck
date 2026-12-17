@@ -698,7 +698,18 @@ def check_quiet(client, now=None):
 
 
 def crew_out(client):
-    return [c["name"] for c in fold(client)[0] if c["status"] == "running" and not c.get("parent")]
+    """Who a restart would cut off: running crew, plus running helpers whose crew member is not."""
+    crew = fold(client)[0]
+    by_id = {c["id"]: c for c in crew}
+
+    def boss_running(c):
+        while c.get("parent") in by_id:
+            c = by_id[c["parent"]]
+            if c["status"] == "running":
+                return True
+        return False
+
+    return [c["name"] for c in crew if c["status"] == "running" and not boss_running(c)]
 
 
 def exit_prompt(client):
