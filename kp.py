@@ -983,25 +983,22 @@ def settle_beef(client, which):
     return len(nums)
 
 
-def beef_lines(client, width, rows, now=None, view=None):
-    """The beef book under the animation, a running tally: open beefs first, then settled ones,
-    newest first, wrapped; scrolls when it is longer than the room (view["off"] is the position)."""
+def render_book(client, width, now=None):
+    """The beef book pane, a running tally: open beefs first, then settled ones, newest first,
+    wrapped to the pane. The pane's loop scrolls it."""
     import textwrap
     from collections import Counter
     beefs = load_beefs(client)[::-1]
     open_ = [b for b in beefs if not b["settled"]]
     sat = [b for b in beefs if b["settled"]]
-    if rows < 2:
-        return []
     out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
     if not beefs:
-        return out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)]
+        return "\n".join(out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)])
     filed = Counter(b["from"] for b in beefs).most_common()
     aimed = Counter(b["against"] for b in beefs).most_common()
     out.append(fit(GREY + " filed: " + ", ".join("%s %d" % x for x in filed) + "  |  aimed at: "
                    + ", ".join("%s %d" % x for x in aimed) + RESET, width))
     wrap = lambda text, lead: textwrap.wrap(text, max(width - len(lead), 10)) or [""]
-    body = []
     for b in open_ + sat:
         who = "#%d %s vs %s" % (b["num"], b["from"], b["against"])
         lines = wrap(("settled " if b["settled"] else "") + who + ": " + b["text"], " ")
@@ -1014,10 +1011,8 @@ def beef_lines(client, width, rows, now=None, view=None):
             chunk = [head] + ["   " + ln for ln in rest]
         for name, text in b["replies"][-1:]:
             chunk += [GREY + "    " + ln + RESET for ln in wrap(name + ": " + text, "    ")]
-        body += [fit(ln, width) for ln in chunk]
-    view = view if view is not None else {"off": 0}
-    shown, view["off"] = scroll_view(body, view.get("off", 0), rows - len(out))
-    return out + [fit(ln, width) for ln in shown]
+        out += [fit(ln, width) for ln in chunk]
+    return "\n".join(out)
 
 
 def stare_frame(beef, width, tick):
@@ -1767,16 +1762,13 @@ def idle_pick(tick):
 BEEF_STARE_SECONDS = 45
 
 
-def render_stage(client, width, height, tick, now=None, view=None):
-    """The fun corner: the crew at work (or the family off duty), a stare-down when a beef
-    is fresh, and the beef book underneath."""
+def render_stage(client, width, height, tick, now=None):
+    """The crew at work: the running crew's scenes (or the family off duty), and a stare-down
+    while a beef is fresh. The beef book has its own pane."""
     now = now or time.time()
-    book = beef_lines(client, width, max(height - 13, 0), now, view)   # the animation keeps its 12 lines
-    room = height - (len(book) + 1 if book else 0)
     fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
     top = stare_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)
-    top = [fit(ln, width) for ln in top][:room]
-    return top + ([""] * (room - len(top)) + book if book else [])
+    return [fit(ln, width) for ln in top][:height]
 
 
 def stage_frame(client, width, tick):
@@ -1799,35 +1791,19 @@ def stage_frame(client, width, tick):
 
 
 def stage_loop(client):
-    """The fun corner: animation at 4 frames a second; the mouse wheel scrolls the beef book."""
-    import select
-    import termios
-    import tty
-    fd = sys.stdin.fileno()
-    old = None
-    if os.isatty(fd):
-        old = termios.tcgetattr(fd)
-        tty.setcbreak(fd)
-        sys.stdout.write("\033[?1000h\033[?1006h")
     sys.stdout.write("\033[?25l")
-    tick, view = 0, {"off": 0}
+    tick = 0
     try:
         while True:
             size = shutil.get_terminal_size((46, 13))
-            lines = render_stage(client, size.columns, size.lines, tick, view=view)
+            lines = render_stage(client, size.columns, size.lines, tick)
             sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
             sys.stdout.flush()
             tick += 1
-            if old is not None and select.select([fd], [], [], 0.25)[0]:
-                view["off"] += mouse_wheel(os.read(fd, 4096).decode(errors="replace"))
-            elif old is None:
-                time.sleep(0.25)
+            time.sleep(0.25)
     except KeyboardInterrupt:
         pass
     finally:
-        if old is not None:
-            sys.stdout.write("\033[?1000l\033[?1006l")
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\033[?25h")
 
 
@@ -1919,6 +1895,8 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
+    elif cmd == "book":
+        loop(render_book, client, "--once" in argv)
     elif cmd == "stage":
         stage_loop(client)
     elif cmd == "out":

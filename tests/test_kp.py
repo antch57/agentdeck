@@ -1333,15 +1333,18 @@ class BeefTest(Base):
         self.assertEqual(kp.settle_beef("acme", "1"), 1)
         self.assertTrue(kp.load_beefs("acme")[0]["settled"])
 
-    def test_fun_corner_shows_open_beefs_under_the_animation(self):
+    def book(self, width=60, now=None):
+        return [kp.strip_ansi(l) for l in kp.render_book("acme", width, now).splitlines()]
+
+    def test_the_book_has_its_own_pane_and_the_corner_is_animation_only(self):
         kp.add_beef("acme", "tony", "rocco", "four-space indents in a two-space file. animals.")
         old = time.time() + 120          # past the fresh-beef glare
-        lines = [kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0, now=old)]
-        text = "\n".join(lines)
-        self.assertIn("OFF DUTY", text)                 # animation still on top
+        corner = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 46, 13, 0, now=old))
+        self.assertIn("OFF DUTY", corner)
+        self.assertNotIn("BEEF BOOK", corner)
+        text = "\n".join(self.book())
         self.assertIn("BEEF BOOK  1 open", text)
         self.assertIn("tony vs rocco", text)
-        self.assertLessEqual(len(lines), 20)
 
     def test_fresh_beef_gets_the_stare_down(self):
         kp.add_beef("acme", "tony", "rocco", "animals.")
@@ -1352,53 +1355,45 @@ class BeefTest(Base):
         long = "the spec says one thing and tasks.md says another and nobody told me " * 3
         kp.add_beef("acme", "sal", "nicky", long.strip())
         kp.reply_beef("acme", 1, "nicky", "read the design, section two, all of it, slowly " * 2)
-        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 20)]
+        lines = self.book()
         self.assertTrue(all(len(l) <= 60 for l in lines), lines)
         text = " ".join(l.strip() for l in lines)
-        self.assertIn("nobody told me the spec says", text)       # the text continues on the next line
-        self.assertTrue(text.rstrip().endswith("slowly"), text)   # the reply comes through whole
+        self.assertIn("nobody told me the spec says", text)
+        self.assertTrue(text.rstrip().endswith("slowly"), text)
         kp.settle_beef("acme", "1")
-        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 20)]
-        self.assertGreater(len(lines), 3)                          # settled ones wrap too
+        self.assertGreater(len(self.book()), 3)
 
-    def test_long_book_scrolls(self):
+    def test_long_book_scrolls_in_its_pane(self):
         for k in range(12):
             kp.add_beef("acme", "sal", "nicky", "beef number %d" % k)
-        view = {"off": 0}
-        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 8, view=view)]
-        self.assertEqual(len(lines), 8)
-        self.assertIn("more below", lines[-1])
-        self.assertIn("beef number 11", "\n".join(lines))         # newest first
-        view["off"] = 99
-        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 8, view=view)]
-        self.assertIn("beef number 0", "\n".join(lines))
-        self.assertIn("above", "\n".join(lines))
-        self.assertLess(view["off"], 99)                             # clamped
+        lines = self.book()
+        view, off = kp.scroll_view(lines, 0, 8)
+        self.assertIn("more below", view[-1])
+        self.assertIn("beef number 11", "\n".join(view))         # newest first
+        view, off = kp.scroll_view(lines, 99, 8)
+        self.assertIn("beef number 0", "\n".join(view))
 
     def test_tally(self):
         kp.add_beef("acme", "sal", "nicky", "a")
         kp.add_beef("acme", "sal", "the Muscle", "b")
         kp.add_beef("acme", "tony", "nicky", "c")
-        text = "\n".join(kp.strip_ansi(l) for l in kp.beef_lines("acme", 80, 20))
+        text = "\n".join(self.book(80))
         self.assertIn("filed: sal 2, tony 1", text)
         self.assertIn("aimed at: nicky 2, muscle 1", text)
 
     def test_empty_book_still_shows(self):
-        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        text = "\n".join(self.book())
         self.assertIn("BEEF BOOK  0 open", text)
         self.assertIn("no beef", text)
 
-    def test_settled_beefs_stay_a_day_marked_settled(self):
+    def test_settled_beefs_stay_marked_settled(self):
         kp.add_beef("acme", "tony", "rocco", "animals.")
         kp.settle_beef("acme", "all")
-        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        text = "\n".join(self.book())
         self.assertIn("BEEF BOOK  0 open, 1 settled", text)
-        self.assertIn("tony vs rocco", text)
-        self.assertIn("settled", text)
-        self.assertNotIn("BEEF:", text)                 # no stare-down for a settled one
-        later = time.time() + 30 * 86400                 # a running tally: still there a month on
-        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0, now=later))
-        self.assertIn("tony vs rocco", text)
+        self.assertIn("settled #1 tony vs rocco", text)
+        self.assertNotIn("BEEF:", "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0)))
+        self.assertIn("tony vs rocco", "\n".join(self.book(now=time.time() + 30 * 86400)))
 
 
 class RenderTest(Base):

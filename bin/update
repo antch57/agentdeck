@@ -60,6 +60,7 @@ if [ -n "$sessions" ]; then
     tmux -L kingpin respawn-pane -k -t "$c:1.2" "$KP crew $c" 2>/dev/null
     tmux -L kingpin respawn-pane -k -t "$c:1.3" "$KP board $c" 2>/dev/null
     tmux -L kingpin respawn-pane -k -t "$c:1.4" "$KP stage $c" 2>/dev/null
+    tmux -L kingpin respawn-pane -k -t "$c:1.5" "$KP book $c" 2>/dev/null
   done
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else

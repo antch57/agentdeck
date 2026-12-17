@@ -651,3 +651,5 @@ Update: five role crew ran the beef round after the restart, found the book empt
 Update: the first beef (sal vs nicky, 16:34) was settled by Ristretto 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
 
 Update: the beef book is a running tally: every beef stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
+
+Update: the beef book has its own pane (pane 5, "The beef book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-beef stare-down only.
