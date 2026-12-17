@@ -989,6 +989,22 @@ class PullRequestTest(Base):
         self.assertEqual(kp.web_url("https://github.com/o/r.git"), "https://github.com/o/r")
         self.assertIsNone(kp.web_url(""))
 
+    def test_link_spans_by_column(self):
+        ln = "  code: " + kp.link("https://b", kp.GREY + "feat/a" + kp.RESET) + "  " + kp.link("https://p", "PR #9")
+        self.assertEqual(kp.link_spans(ln), [(8, 14, "https://b"), (16, 21, "https://p")])
+
+    def test_click_finds_the_link(self):
+        spans = [[], [(8, 14, "https://b"), (16, 21, "https://p")]]
+        self.assertEqual(kp.url_at(spans, 17, 1), "https://p")
+        self.assertEqual(kp.url_at(spans, 8, 1), "https://b")
+        self.assertIsNone(kp.url_at(spans, 15, 1))
+        self.assertIsNone(kp.url_at(spans, 3, 0))
+        self.assertIsNone(kp.url_at(spans, 3, 9))
+
+    def test_mouse_clicks_are_read(self):
+        data = "\033[<0;18;2M\033[<0;18;2m\033[<64;5;5M"
+        self.assertEqual(kp.mouse_clicks(data), [(17, 1)])
+
     def test_board_shows_cached_status(self):
         kp.save_pr_cache("acme", {"repo1/c1": {"branch": "feat/a", "pushed": False, "pr": None}})
         self.assertEqual(kp.load_pr_cache("acme")["repo1/c1"]["branch"], "feat/a")

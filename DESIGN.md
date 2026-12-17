@@ -482,3 +482,6 @@ creates or changes pull requests.
 The branch and "PR #n" are terminal hyperlinks (the address stays hidden);
 tmux passes them through via terminal-features hyperlinks, which applies
 when a client attaches.
+Terminal.app ignores terminal hyperlinks, so the board pane turns on mouse
+reporting and opens the link under a left click itself (`open <url>`).
+Selecting text in that pane needs Option-drag.

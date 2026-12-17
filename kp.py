@@ -865,6 +865,44 @@ def pr_status(repo, branch, run=None):
     return st
 
 
+OSC_LINK = re.compile(r"\033\]8;[^;\033\a]*;([^\033\a]*)(?:\033\\|\a)")
+MOUSE = re.compile(r"\033\[<(\d+);(\d+);(\d+)([Mm])")
+
+
+def link_spans(line):
+    """(start column, end column, url) for each link in a rendered line."""
+    spans, vis, i, open_at, url = [], 0, 0, None, None
+    while i < len(line):
+        m = OSC_LINK.match(line, i)
+        if m:
+            if url and open_at is not None:
+                spans.append((open_at, vis, url))
+            url, open_at = (m.group(1), vis) if m.group(1) else (None, None)
+            i = m.end()
+            continue
+        m = ANSI.match(line, i)
+        if m:
+            i = m.end()
+            continue
+        vis += 1
+        i += 1
+    return spans
+
+
+def url_at(spans, x, y):
+    if 0 <= y < len(spans):
+        for a, b, url in spans[y]:
+            if a <= x < b:
+                return url
+    return None
+
+
+def mouse_clicks(data):
+    """Left-button presses as zero-based (column, row), from SGR mouse reports."""
+    return [(int(m.group(2)) - 1, int(m.group(3)) - 1) for m in MOUSE.finditer(data)
+            if m.group(1) == "0" and m.group(4) == "M"]
+
+
 def web_url(remote):
     m = re.match(r"(?:git@|ssh://git@|https://)([^:/]+)[:/](.+?)(?:\.git)?/?$", remote.strip())
     return "https://%s/%s" % (m.group(1), m.group(2)) if m else None
@@ -1396,10 +1434,21 @@ def stage_loop(client):
 # ---------- loops ----------
 
 
-def loop(render, client, once):
+def loop(render, client, once, clickable=False):
+    """Redraw every second. clickable: the pane reads mouse clicks and opens the link
+    under the pointer (Terminal.app does not support terminal hyperlinks itself)."""
     if once:
         print(render(client, shutil.get_terminal_size((60, 20)).columns))
         return
+    import select
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = None
+    if clickable and os.isatty(fd):
+        old = termios.tcgetattr(fd)
+        tty.setcbreak(fd)
+        sys.stdout.write("\033[?1000h\033[?1006h")  # report clicks, SGR coordinates
     sys.stdout.write("\033[?25l")
     try:
         while True:
@@ -1407,10 +1456,21 @@ def loop(render, client, once):
             lines = render(client, size.columns).splitlines()[: size.lines]
             sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
             sys.stdout.flush()
-            time.sleep(1)
+            if old is None:
+                time.sleep(1)
+                continue
+            spans = [link_spans(ln) for ln in lines]
+            if select.select([fd], [], [], 1.0)[0]:
+                for x, y in mouse_clicks(os.read(fd, 4096).decode(errors="replace")):
+                    url = url_at(spans, x, y)
+                    if url:
+                        subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except KeyboardInterrupt:
         pass
     finally:
+        if old is not None:
+            sys.stdout.write("\033[?1000l\033[?1006l")
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.stdout.write("\033[?25h")
 
 
@@ -1445,7 +1505,7 @@ def main(argv):
             check_quiet(cl)
             refresh_prs_soon(cl)
             return render_board(cl, w)
-        loop(board, client, "--once" in argv)
+        loop(board, client, "--once" in argv, clickable=True)
     elif cmd == "status":
         print(render_status(client))
     elif cmd == "refresh-mcp":
