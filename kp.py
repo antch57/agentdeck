@@ -681,7 +681,8 @@ def render_crew(client, width):
         if c.get("parent"):
             name = "+- " + c.get("name", "").ljust(8) + (c["task"] or c["agent_type"])
         else:
-            name = c.get("name", "").ljust(8) + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"])
+            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(8) + RESET + dim + BOLD
+                    + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))
         t = ago((c["end"] or now) - c["start"])
         left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
         pad = max(width - len(strip_ansi(left)) - len(t), 1)
@@ -879,41 +880,90 @@ def refresh_mcp(client):
 
 # ---------- dispatch animation ----------
 
-QUOTES = ["It's handled, boss.", "Consider it done.", "Fuhgeddaboudit.", "Leave it to me.",
-          "I know a guy.", "Nobody does it cleaner.", "You got it, boss.", "On it like sauce on gabagool."]
-
-FEDORA = [" ___ ", "_|_|_", "(o_o)", "/|_|\\", " / \\ "]
+def c256(n):
+    return "\033[38;5;%dm" % n
 
 
-def scene_office(f, inner, put):
-    """A wiseguy at the typewriter, cigar going, another hauls a crate across."""
-    put(0, 7 + (f % 3), "~")
-    put(1 if f % 2 else 0, 8 + (f % 2), ".")
-    for r, part in enumerate([" ___  ", "_|_|_ ", "(-_-)=", "/|_|\\[]" if f % 2 else "\\|_|/[]", " / \\ |_|"]):
-        put(r + 1, 1, part)
-    x = 13 + (f * 2) % max(inner - 20, 1)
+# Each crew member's look: rows are hat, hat, face, body, legs (7 wide each).
+CAST = {
+    "sal":     ("the Cigar",    34,  ["  ___  ", " _|_|_ ", " (o_o)=", " /|_|\\ ", "  / \\  "],
+                ["It's handled, boss.", "Light me up when it's done."]),
+    "vito":    ("the Don",      160, [" _____ ", " |___| ", " (-_-) ", " /|@|\\ ", "  / \\| "],
+                ["Respect the process.", "Like my father before me."]),
+    "vinnie":  ("Gold Chain",   220, ["       ", "  ___, ", " (^_^) ", " /|$|\\ ", "  / \\  "],
+                ["Easy money, boss.", "I got a guy for that."]),
+    "rocco":   ("the Muscle",   33,  ["       ", "  ,-,  ", " (=_=) ", "[/###\\]", "  | |  "],
+                ["Leave the heavy lifting to me.", "Nobody leans on Rocco."]),
+    "tony":    ("Shades",       170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
+                ["Smooth as Sinatra.", "Fuhgeddaboudit."]),
+    "frankie": ("Toothpick",    44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
+                ["Quick in, quick out.", "No loose ends."]),
+    "paulie":  ("Silver Wings", 250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
+                ["Consider it done.", "Back in my day we did this by hand."]),
+    "nicky":   ("Newsboy",      208, ["       ", "  ,=.  ", " (o_O) ", " /|H|\\ ", "  / \\  "],
+                ["I'll read the fine print.", "Every detail, boss."]),
+    "joey":    ("the Kid",      213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
+                ["First job, won't let you down!", "Can I drive the car?"]),
+}
+EXTRA_COLORS = [77, 167, 179, 75, 140, 80, 245, 173, 211]
+GENERIC = ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "]
+QUOTES = ["You got it, boss.", "I know a guy.", "Leave it to me.", "Nobody does it cleaner."]
+
+
+def figure(name):
+    """A crew member's look, nickname, color and lines. Helpers (sal-1) look like their boss."""
+    base = name.split("-")[0].lower()
+    if base in CAST:
+        nick, color, rows, quotes = CAST[base]
+    else:
+        k = sum(map(ord, base))
+        nick, color, rows, quotes = "", EXTRA_COLORS[k % len(EXTRA_COLORS)], GENERIC, QUOTES
+    return {"nick": nick, "color": c256(color), "rows": rows, "quotes": quotes}
+
+
+def arms(body, f):
+    """Swap the arms every other frame (typing, counting, talking)."""
+    if f % 2 and len(body) == 7 and body[1] == "/" and body[5] == "\\":
+        return body[0] + "\\" + body[2:5] + "/" + body[6]
+    return body
+
+
+def scene_office(f, inner, put, fig):
+    """The crew member at the typewriter, cigar going, an associate hauls a crate across."""
+    put(0, 6 + (f % 3), "~")
+    rows = fig["rows"]
+    for r, part in enumerate(rows):
+        put(r + 1, 0, arms(part, f) if r == 3 else part, fig["color"])
+    put(4, 7, "[]")
+    put(5, 7, "|_|")
+    x = 14 + (f * 2) % max(inner - 21, 1)
     for r, part in enumerate(["  ___  ", " _|_|_ ", " (o_o) ", " [###] ", "  / \\  " if f % 2 else "  | |  "]):
         put(r + 1, x, part)
 
 
-def scene_ride(f, inner, put):
-    """The crew rolls out in the car."""
+def scene_ride(f, inner, put, fig):
+    """The crew member drives the car across, wheels turning."""
     x = -18 + f * 5
     wheel = "(o)" if f % 2 else "(_)"
-    car = ["      _______      ", "  ___/ |o  | \\___  ", " |  _    KP    _ ) ",
-           " '-%s-------%s-' " % (wheel, wheel)]
-    for r, part in enumerate(car):
-        put(r + 1, x, part)
+    face = fig["rows"][2].strip()
+    put(0, x + 6, fig["rows"][1].strip(), fig["color"])
+    put(1, x, "     .---------.    ")
+    put(2, x, "  __/ ")
+    put(2, x + 6, face.ljust(7), fig["color"])
+    put(2, x + 13, " \\___ ")
+    put(3, x, " |  _    KP    _  ) ")
+    put(4, x, " '-%s--------%s-' " % (wheel, wheel))
     put(4, x - 2 - (f % 2), "~" if f % 2 else "~~")
-    road = "".join("=" if (k + f) % 4 else " " for k in range(inner))
-    put(5, 0, road)
+    put(5, 0, "".join("=" if (k + f) % 4 else " " for k in range(inner)))
 
 
-def scene_count(f, inner, put):
-    """Counting the take: bills move from one stack to the other."""
+def scene_count(f, inner, put, fig):
+    """Counting the take: bills hop from one stack to the other."""
     put(0, 1, "count: %s,000" % (f + 1))
-    for r, part in enumerate(FEDORA):
-        put(r + 1, 1, part.replace("(o_o)", "($_$)" if f % 2 else "(o_o)"))
+    for r, part in enumerate(fig["rows"]):
+        if r == 2 and f % 2 and "o_o" in part:
+            part = part.replace("o_o", "$_$")
+        put(r + 1, 0, arms(part, f) if r == 3 else part, fig["color"])
     left, right = max(4 - f // 3, 0), min(f // 3 + 1, 4)
     for k in range(4):
         put(4 - k, 10, "[$$]" if k < left else "    ")
@@ -923,14 +973,15 @@ def scene_count(f, inner, put):
     put(5, 8, "=" * min(22, inner - 8))
 
 
-def scene_espresso(f, inner, put):
-    """A sit-down over espresso."""
-    for r, part in enumerate(FEDORA):
-        put(r + 1, 2, part)
+def scene_espresso(f, inner, put, fig):
+    """A sit-down over espresso with an associate."""
+    for r, part in enumerate(fig["rows"]):
+        put(r + 1, 1, arms(part, f) if r == 3 else part, fig["color"])
+    for r, part in enumerate(GENERIC):
         put(r + 1, 22, part)
-    talk = ["capisce?", "...", "it's handled.", "...", "fuhgeddaboudit", "..."][f % 6]
-    put(0, 2 if f % 2 == 0 else 15, talk)
-    put(3, 10, "~" if f % 2 else " ~")
+    talk = [fig["quotes"][0], "...", "capisce?", "...", fig["quotes"][-1], "..."][f % 6]
+    put(0, 1 if f % 2 == 0 else 20, talk[: inner - 1])
+    put(3, 11, "~" if f % 2 else " ~")
     put(4, 9, " c[_]  c[_]")
     put(5, 8, "_" * 13)
 
@@ -939,26 +990,39 @@ SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "esp
 
 
 def dispatch_frames(name, task, width=44, count=12, scene="office"):
-    """Frames for the pop-up when a crew member is sent out. Plain text, fixed size."""
+    """Frames for a crew member at work. Plain text plus color, fixed size."""
     import textwrap
     inner = width - 2
-    quote = QUOTES[sum(map(ord, name)) % len(QUOTES)]
-    head = [YELLOW + BOLD + (" %s'S ON THE JOB" % name.upper())[:inner] + RESET,
-            GREY + (' "%s"' % quote)[:inner] + RESET, ""]
+    fig = figure(name)
+    quote = fig["quotes"][sum(map(ord, name)) % len(fig["quotes"])]
+    title = (" %s '%s' IS ON THE JOB" % (name.upper(), fig["nick"].upper()) if fig["nick"]
+             else " %s'S ON THE JOB" % name.upper())
+    head = [fig["color"] + BOLD + title[:inner] + RESET, GREY + (' "%s"' % quote)[:inner] + RESET, ""]
     lines = textwrap.wrap(task, inner - 2)[:2]
     foot = [""] + [" " + ln for ln in lines] + [""] * (2 - len(lines))
     draw = SCENES.get(scene, scene_office)
     frames = []
     for f in range(count):
-        canvas = [[" "] * inner for _ in range(6)]
+        chars = [[" "] * inner for _ in range(6)]
+        colors = [[""] * inner for _ in range(6)]
 
-        def put(row, x, text):
+        def put(row, x, text, color=""):
             for k, ch in enumerate(text):
                 if 0 <= row < 6 and 0 <= x + k < inner:
-                    canvas[row][x + k] = ch
+                    chars[row][x + k] = ch
+                    colors[row][x + k] = color
 
-        draw(f, inner, put)
-        frames.append([ln[:inner] for ln in head + ["".join(row) for row in canvas] + foot])
+        draw(f, inner, put, fig)
+        scene_lines = []
+        for r in range(6):
+            out, cur = [], ""
+            for ch, col in zip(chars[r], colors[r]):
+                if col != cur:
+                    out.append(RESET + col if col else RESET)
+                    cur = col
+                out.append(ch)
+            scene_lines.append("".join(out) + (RESET if cur else ""))
+        frames.append(head + scene_lines + foot)
     return frames
 
 

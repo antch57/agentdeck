@@ -377,3 +377,13 @@ applies to helpers exactly as to crew.
 Black background in every pane. Pane borders green, the pane you are in
 red, each pane title led by a small green, white and red flag. Status
 bar black with a tricolore KINGPIN badge; messages red.
+
+## Update 2026-12-17: the cast
+
+Each named crew member has their own look, color, nickname and lines:
+sal the Cigar, vito the Don (rose, cane), vinnie Gold Chain, rocco the
+Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
+Newsboy, joey the Kid. Others get a plain fedora in a rotating color.
+They appear, in their color, in every scene of the corner pane, and
+their name is colored to match in the Crew pane. Helpers (sal-1) look
+like their boss.

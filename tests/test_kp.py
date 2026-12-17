@@ -481,6 +481,27 @@ class DispatchAnimationTest(Base):
                              "tool_input": {"description": "d", "prompt": header}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
 
+    def test_each_named_crew_member_looks_different(self):
+        named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
+        figs = [tuple(kp.figure(n)["rows"]) for n in named]
+        self.assertEqual(len(set(figs)), len(named))
+        faces = [kp.figure(n)["rows"][2].strip() for n in named]
+        self.assertEqual(len(set(faces)), len(named))
+        self.assertEqual(len({kp.figure(n)["color"] for n in named}), len(named))
+        for n in named + ["santino"]:
+            f = kp.figure(n)
+            self.assertEqual({len(r) for r in f["rows"]}, {7}, n)
+            self.assertTrue(f["quotes"], n)
+
+    def test_scenes_show_that_crew_members_face_in_color(self):
+        for scene in kp.SCENES:
+            frames = kp.dispatch_frames("tony", "api . task 1: x", 46, scene=scene)
+            plain = "\n".join(kp.strip_ansi("\n".join(f)) for f in frames)
+            self.assertIn("B_B", plain, scene)
+            raw = "".join("".join(f) for f in frames)
+            self.assertIn(kp.figure("tony")["color"], raw, scene)
+            self.assertIn("SHADES", plain.upper(), scene)
+
     def test_stage_idles_when_nobody_is_out(self):
         text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, 0)))
         self.assertIn("nobody's out", text)
