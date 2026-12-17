@@ -603,3 +603,12 @@ profile) returns the open notes as additionalContext on startup, resume
 and compact, so the head keeps decisions across restarts, `fresh` chats
 and condensing. Checked that --settings SessionStart context reaches
 the chat.
+
+## Update 2026-12-17: ledger is open threads; decisions go to Recall
+
+Decisions and facts go to Recall (shared team memory, searched at the
+start of work). The ledger keeps only open threads (paused, waiting,
+promised): `kp.py note <c> "<line>"`, `kp.py close <c> L4`. The board
+shows an OPEN THREADS section between Waiting on you and the specs:
+"[ ]" per open thread with its age, "[✓]" for one closed in the last day.
+The SessionStart hook still hands the open threads to the head.
