@@ -26,7 +26,6 @@ which client he is working for.
   change folder lives only in the repo's main checkout. Never stage
   `openspec/`.
 - Connectors: Atlassian (Jira, Confluence), Datadog, the Ooma MCP, and
-  two Slack workspaces: `fluentstream_slack` (FluentStream) and
-  `ooma_slack` (Ooma). If it is unclear which one a request means, ask.
+  Slack (`ooma_slack`, the Ooma workspace).
 
 @/Users/cwise/da_lab/tooling/kingpin/KINGPIN.md

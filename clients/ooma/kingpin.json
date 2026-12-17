@@ -5,7 +5,6 @@
     "atlassian",
     "datadog",
     "claude.ai Ooma MCP",
-    "fluentstream_slack",
     "ooma_slack",
     "plugin:recall:recall"
   ],
@@ -14,7 +13,6 @@
     "mcp__datadog__",
     "mcp__claude_ai_Ooma_MCP__",
     "mcp__plugin_recall_recall__",
-    "mcp__fluentstream_slack__",
     "mcp__ooma_slack__"
   ]
 }
