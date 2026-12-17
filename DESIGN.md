@@ -410,3 +410,15 @@ the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
 others clear; replies read `3 go`, and `clear` takes the number. Crew
 names stay in the panes as flavor. Banners are prefixed "Alessandro:".
+
+## Update 2026-12-17: fixes from the first real run
+
+- Crew hand their final report back through the SubagentHandback tool,
+  so their last message can be empty. The hook now records that report
+  and reads the RESULT line from it; before, questions and failures
+  showed as "done" and made no card.
+- Claude Code's own background helpers (third-person progress summaries)
+  fire SubagentStop with no start. A stop with no start and no RESULT
+  line is now ignored instead of becoming a phantom crew member.
+- Helper failures no longer flash a banner; they report to their crew
+  member.

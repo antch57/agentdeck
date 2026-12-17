@@ -723,6 +723,45 @@ class HeadTest(Base):
         self.assertIn("Alessandro", log)
 
 
+class HandbackTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def send(self, aid, header):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+
+    def test_report_handed_back_by_tool_is_read(self):
+        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="SubagentHandback",
+                  tool_input={"report": "two things, boss:\n1. retries?\n2. which queue?\n"
+                                        "RESULT: questions - 2 about the queue"})
+        self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="")
+        c = kp.fold("acme")[0][0]
+        self.assertEqual((c["status"], c["now"]), ("questions", "2 about the queue"))
+        it = kp.waiting_items("acme")[0]
+        self.assertEqual(it["group"], "answer")
+        self.assertIn("2. which queue?", " ".join(it["detail"]))
+
+    def test_unknown_agent_without_result_is_not_crew(self):
+        self.hook(hook_event_name="SubagentStop", agent_id="zz",
+                  last_assistant_message="Vito finished the read-only review of open changes.")
+        self.assertEqual(kp.fold("acme")[0], [])
+
+    def test_helper_failure_does_not_flash_a_banner(self):
+        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "h", "prompt": "help"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.hook(hook_event_name="SubagentStop", agent_id="h1", last_assistant_message="RESULT: failed - nope")
+        log = self.root / "notify.log"
+        self.assertFalse(log.exists() and "problem" in log.read_text())
+
+    def test_unknown_agent_with_result_still_counts(self):
+        self.hook(hook_event_name="SubagentStop", agent_id="zz", last_assistant_message="RESULT: failed - broke")
+        self.assertEqual(kp.fold("acme")[0][0]["status"], "failed")
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

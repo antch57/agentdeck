@@ -332,6 +332,9 @@ def describe_now(tool, inp):
     return "using " + tool
 
 
+RESULT_LINE = re.compile(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", re.I)
+
+
 def notify(client, text):
     """Flash a banner from Alessandro in the client's kingpin window (or log it in tests)."""
     text = "Alessandro: " + text
@@ -373,6 +376,10 @@ def handle_hook(client, d):
                                            "permissionDecisionReason": msg}}
         if aid:
             append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
+            if tool == "SubagentHandback":
+                # Crew hand their final report back through this tool, not as their last message.
+                text = "\n".join(v for v in inp.values() if isinstance(v, str))
+                append(client, {"type": "report", "agent": aid, "text": text})
             if tool in ("Agent", "Task"):
                 lab = parse_label(inp.get("description"), inp.get("prompt"))
                 if not HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]):
@@ -392,19 +399,23 @@ def handle_hook(client, d):
         append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
-        m = re.search(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", msg, re.I)
+        if not RESULT_LINE.search(msg):
+            reports = [e["text"] for e in read_events(client) if e.get("type") == "report" and e.get("agent") == aid]
+            if reports:
+                msg = reports[-1]
+        m = RESULT_LINE.search(msg)
         lines = [ln.rstrip() for ln in (msg[:m.start()] if m else msg).splitlines() if ln.strip()]
         if m:
             kind, result = m.group(1).lower(), m.group(2).strip()
         else:
             kind, result = "done", (lines[-1].strip() if lines else "finished")
         detail = [ln.strip()[:200] for ln in lines[-6:]]
-        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind,
+        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
                         "result": result, "detail": detail})
         crew = {c["id"]: c for c in fold(client)[0]}
         c = crew.get(aid, {})
-        if kind == "done" and not (c.get("repo") and c.get("change")):
-            return None
+        if c.get("parent") or (kind == "done" and not (c.get("repo") and c.get("change"))):
+            return None  # helpers report to their crew member; finished lookups need no banner
         line = {"done": "%s says it's handled: %s", "failed": "%s hit a problem: %s",
                 "questions": "%s's got questions on %s"}[kind]
         notify(client, line % (c.get("name") or "crew", c.get("task", "")))
@@ -501,8 +512,8 @@ def fold(client):
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
         elif t == "stop":
             c = crew.get(e["agent"])
-            if not c and not e.get("kind"):
-                continue  # not one of ours (no start seen, no RESULT line)
+            if not c and (e.get("inferred") or not e.get("kind")):
+                continue  # not one of ours: no start seen and no RESULT line (Claude Code's own helpers)
             if not c:
                 used = taken()
                 c = {"id": e["agent"], "name": next((n for n in CREW_NAMES if n not in used), "crew"),
