@@ -366,7 +366,7 @@ few seconds, and shows an idle social-club frame when nobody is out.
 
 Crew members may start helpers (Claude Code allows three levels below
 the main session) for parallel pieces of their own task or research.
-Helpers are named after their crew member (`sal-1`, `sal-2`), shown
+Helpers are named after their crew member (`sal jr`, `sal III`; their helpers `lil sal`, `lil sal II`), shown
 indented under it in the Crew pane, counted in the corner pane, and
 make no cards: they report to their crew member. A helper's blocked
 outside action becomes a card under its crew member's name. The guard
@@ -385,10 +385,10 @@ sal the Cigar, vito the Don (rose, cane), vinnie Gold Chain, rocco the
 Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
 Newsboy, joey the Kid. Others get a plain fedora in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
-their name is colored to match in the Crew pane. Helpers (sal-1) look
+their name is colored to match in the Crew pane. Helpers (sal jr, lil sal) look
 like their boss.
 
-Helpers of helpers (third level) show nested under their helper (sal-1-1),
+Helpers of helpers (third level) show nested under their helper (lil sal),
 and their blocked actions file under the top crew member.
 
 Helper depth is pinned to 3 (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH) in each client profile.

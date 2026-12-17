@@ -416,6 +416,33 @@ def handle_hook(client, d):
 GROUP_OF = {"questions": "answer", "done": "approve", "failed": "fix"}
 
 
+def roman(n):
+    out = ""
+    for v, r in ((10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        while n >= v:
+            out, n = out + r, n - v
+    return out
+
+
+def helper_name(crew, boss):
+    """Sons and grandsons: sal's helpers are sal jr, sal III, sal IV; theirs are lil sal, lil sal II."""
+    top = boss
+    while top.get("parent") in crew:
+        top = crew[top["parent"]]
+    depth = 1 if top is boss else 2
+
+    def family(c):
+        n, x = 0, c
+        while x.get("parent") in crew:
+            x, n = crew[x["parent"]], n + 1
+        return x is top and n == depth
+
+    k = sum(1 for x in crew.values() if family(x)) + 1
+    if depth == 1:
+        return top["name"] + (" jr" if k == 1 else " " + roman(k + 1))
+    return "lil " + top["name"] + ("" if k == 1 else " " + roman(k))
+
+
 def fold(client):
     crew, order, launches, items, cleared, early = {}, [], [], [], set(), {}
     sublaunches = []
@@ -440,7 +467,7 @@ def fold(client):
                 lab = q.pop(0) if q else {}
             boss = crew.get(lab.get("parent") or "")
             if boss:
-                name = "%s-%d" % (boss["name"], sum(1 for x in crew.values() if x.get("parent") == boss["id"]) + 1)
+                name = helper_name(crew, boss)
             else:
                 used = taken()
                 want = lab.get("crew", "")
@@ -685,7 +712,7 @@ def render_crew(client, width):
                "questions": YELLOW + "?"}[c["status"]]
         dim = DIM if c.get("dim") else ""
         if c.get("parent"):
-            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(8) + (c["task"] or c["agent_type"])
+            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(11) + (c["task"] or c["agent_type"])
         else:
             name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(8) + RESET + dim + BOLD
                     + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))
@@ -918,7 +945,7 @@ QUOTES = ["You got it, boss.", "I know a guy.", "Leave it to me.", "Nobody does 
 
 def figure(name):
     """A crew member's look, nickname, color and lines. Helpers (sal-1) look like their boss."""
-    base = name.split("-")[0].lower()
+    base = re.sub(r"^lil ", "", name.lower()).split(" ")[0].split("-")[0]
     if base in CAST:
         nick, color, rows, quotes = CAST[base]
     else:
