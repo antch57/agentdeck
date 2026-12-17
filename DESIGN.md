@@ -403,10 +403,10 @@ When a window starts fresh, anyone still marked out is marked "lost"
 
 ## Update 2026-12-17: the head of the family, and talking only to him
 
-The kingpin is now a character, Don Massimo "the Velvet Hammer" Ferrante
+The kingpin is now a character, Don Alessandro "the Velvet Hammer" Salvatori
 (KINGPIN.md).
-Anthony talks only to him, in plain words; Massimo matches what he says to
+Anthony talks only to him, in plain words; Alessandro matches what he says to
 the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
 others clear; replies read `3 go`, and `clear` takes the number. Crew
-names stay in the panes as flavor. Banners are prefixed "Massimo:".
+names stay in the panes as flavor. Banners are prefixed "Alessandro:".

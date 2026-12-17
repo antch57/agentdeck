@@ -720,7 +720,7 @@ class HeadTest(Base):
     def test_banner_comes_from_the_head(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
         log = (self.root / "notify.log").read_text()
-        self.assertIn("Massimo", log)
+        self.assertIn("Alessandro", log)
 
 
 class RenderTest(Base):
