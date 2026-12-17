@@ -15,5 +15,6 @@
     "mcp__plugin_recall_recall__",
     "mcp__ooma_slack__"
   ],
-  "quiet_minutes": 10
+  "quiet_minutes": 10,
+  "desktop_notifications": true
 }

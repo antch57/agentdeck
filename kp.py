@@ -139,7 +139,7 @@ def init_client(client):
     plugins.setdefault("recall@recall", True)
     plugins.setdefault("superpowers@claude-plugins-official", True)
     files = {
-        "kingpin.json": {"quiet_minutes": 10, "connectors": ["plugin:recall:recall"],
+        "kingpin.json": {"quiet_minutes": 10, "desktop_notifications": True, "connectors": ["plugin:recall:recall"],
                          "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
@@ -335,9 +335,33 @@ def describe_now(tool, inp):
 RESULT_LINE = re.compile(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", re.I)
 
 
+def applescript_str(text):
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def desktop(client, text):
+    """A macOS notification, so a card reaches the boss even in another app. Off with
+    "desktop_notifications": false in kingpin.json."""
+    if config(client).get("desktop_notifications", True) is False:
+        return
+    title = "Kingpin: " + client
+    log = os.environ.get("KP_DESKTOP_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write("%s | %s\n" % (title, text))
+        return
+    script = "display notification %s with title %s" % (applescript_str(text), applescript_str(title))
+    try:
+        subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
 def notify(client, text):
-    """Flash a banner from Alessandro in the client's kingpin window (or log it in tests)."""
+    """Flash a banner from Alessandro in the client's kingpin window (or log it in tests),
+    and post the same line as a desktop notification. Only cards call this."""
     text = "Alessandro: " + text
+    desktop(client, text)
     log = os.environ.get("KP_NOTIFY_LOG")
     if log:
         with open(log, "a") as f:

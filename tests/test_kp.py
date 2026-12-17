@@ -29,6 +29,7 @@ def make_client(root):
 
 def run_hook(root, payload):
     env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"),
+               KP_DESKTOP_LOG=str(Path(root) / "desktop.log"),
                KP_POPUP_LOG=str(Path(root) / "popup.log"))
     p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
@@ -44,6 +45,7 @@ class Base(unittest.TestCase):
         self.client = make_client(self.root)
         os.environ["KP_ROOT"] = str(self.root)
         os.environ["KP_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
+        os.environ["KP_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -818,6 +820,42 @@ class QuietTest(Base):
         self.assertEqual(kp.quiet_color(60, 600), "")
         self.assertEqual(kp.quiet_color(6 * 60, 600), kp.YELLOW)
         self.assertEqual(kp.quiet_color(11 * 60, 600), kp.RED)
+
+
+class DesktopTest(Base):
+    def card(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "d", "prompt": "crew: sal / repo: sms / change: c / task 4: alarm"}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "last_assistant_message": "RESULT: done - alarm's handled"})
+
+    def set_cfg(self, **kw):
+        f = self.root / "clients" / "acme" / "kingpin.json"
+        data = json.loads(f.read_text())
+        data.update(kw)
+        f.write_text(json.dumps(data))
+
+    def test_a_card_posts_a_desktop_notification(self):
+        self.card()
+        log = (self.root / "desktop.log").read_text()
+        self.assertIn("Kingpin: acme", log)
+        self.assertIn("sal", log)
+
+    def test_routine_progress_posts_nothing(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "d", "prompt": "crew: sal / repo: - / change: - / task: lookup"}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1", "last_assistant_message": "RESULT: done - ok"})
+        self.assertFalse((self.root / "desktop.log").exists())
+
+    def test_can_be_turned_off(self):
+        self.set_cfg(desktop_notifications=False)
+        self.card()
+        self.assertFalse((self.root / "desktop.log").exists())
+
+    def test_quotes_are_safe_for_applescript(self):
+        self.assertEqual(kp.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')
 
 
 class RenderTest(Base):

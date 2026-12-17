@@ -432,3 +432,12 @@ retry, stop or wait. The board pane checks every second. The card clears
 itself when the crew member moves again or stops. The Crew pane shows
 "(quiet 6m)" in yellow from 5 minutes and red at the limit. Nothing is
 stopped automatically.
+
+## Update 2026-12-17: desktop notifications
+
+Every banner (only cards make one: finished build tasks, failures,
+questions, blocked actions, quiet crew, Alessandro's own items) is also
+posted as a macOS notification via `osascript`, titled "Kingpin:
+<client>", so it reaches the boss in another app. Turn off with
+"desktop_notifications": false in kingpin.json. Routine progress posts
+nothing.
