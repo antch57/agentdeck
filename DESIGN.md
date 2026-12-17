@@ -354,3 +354,10 @@ or on any key, and never blocks the hook.
 
 Scenes rotate one per dispatch: office (typewriter and crate), ride (the
 car rolls across), count (counting the take) and espresso (a sit-down).
+
+## Update 2026-12-17: animation moves to a corner pane
+
+The pop-up got in the way (it took the keyboard). The animation now
+lives in a fourth pane, bottom right, "The crew at work" (`kp.py stage`):
+it loops the running crew's scenes, rotating between crew members every
+few seconds, and shows an idle social-club frame when nobody is out.

@@ -381,10 +381,6 @@ def handle_hook(client, d):
                             **parse_label(inp.get("description"), inp.get("prompt"))})
     elif ev == "SubagentStart":
         append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
-        c = {c["id"]: c for c in fold(client)[0]}.get(aid)
-        if c:
-            what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
-            popup_dispatch(client, c["name"], what)
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
         m = re.search(r"RESULT:\s*(done|failed|questions)\s*[-:]?\s*(.*)", msg, re.I)
@@ -901,17 +897,6 @@ def scene_espresso(f, inner, put):
 SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "espresso": scene_espresso}
 
 
-def next_scene(client):
-    """Rotate through the scenes, one per dispatch."""
-    f = state_dir(client) / "anim-next"
-    try:
-        k = int(f.read_text())
-    except (OSError, ValueError):
-        k = 0
-    f.write_text(str(k + 1))
-    return list(SCENES)[k % len(SCENES)]
-
-
 def dispatch_frames(name, task, width=44, count=12, scene="office"):
     """Frames for the pop-up when a crew member is sent out. Plain text, fixed size."""
     import textwrap
@@ -936,53 +921,44 @@ def dispatch_frames(name, task, width=44, count=12, scene="office"):
     return frames
 
 
-def play_dispatch(name, task, scene="office"):
-    import select
-    import termios
-    import tty
-    size = shutil.get_terminal_size((44, 14))
-    frames = dispatch_frames(name, task, min(size.columns, 60), scene=scene)
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd) if sys.stdin.isatty() else None
+# ---------- stage (bottom-right animation pane) ----------
+
+IDLE = ["   ___                 ___   ", "  _|_|_               _|_|_  ", "  (-_-)    z          (-_-)  ",
+        "  /|_|\\   c[_]  c[_]  /|_|\\  ", "   / \\  _____________  / \\   "]
+
+
+def render_stage(client, width, height, tick):
+    """The crew at work: loops the running crew's scenes, rotating every few seconds."""
+    crew = fold(client)[0]
+    running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running"]
+    if not running:
+        lines = [GREY + BOLD + " THE SOCIAL CLUB" + RESET, GREY + " nobody's out, boss." + RESET, ""]
+        lines += [GREY + ln[: width - 1] + RESET for ln in IDLE]
+        return lines[:height]
+    k, c = running[(tick // 12) % len(running)]
+    scene = list(SCENES)[k % len(SCENES)]
+    what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
+    frame = dispatch_frames(c["name"], what, width, scene=scene)[tick % 12]
+    if len(running) > 1:
+        frame[0] += GREY + "  (%d out)" % len(running) + RESET
+    return [fit(ln, width) for ln in frame][:height]
+
+
+def stage_loop(client):
+    sys.stdout.write("\033[?25l")
+    tick = 0
     try:
-        if old:
-            tty.setcbreak(fd)
-        sys.stdout.write("\033[?25l")
-        for k, frame in enumerate(frames):
-            sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in frame))
+        while True:
+            size = shutil.get_terminal_size((46, 13))
+            lines = render_stage(client, size.columns, size.lines, tick)
+            sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
             sys.stdout.flush()
-            wait = 0.6 if k == len(frames) - 1 else 0.25
-            if old and select.select([sys.stdin], [], [], wait)[0]:
-                break
-            if not old:
-                time.sleep(wait)
-    finally:
-        if old:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        sys.stdout.write("\033[?25h")
-
-
-def popup_dispatch(client, name, task):
-    """Pop the animation over the kingpin window without blocking the hook."""
-    log = os.environ.get("KP_POPUP_LOG")
-    if log:
-        with open(log, "a") as f:
-            f.write("%s %s\n" % (name, task))
-        return
-    cmd = "KP_SCENE=%s python3 %s dispatch %s %s %s" % (next_scene(client), Path(__file__).resolve(), client,
-                                                          shlex_quote(name), shlex_quote(task))
-    try:
-        subprocess.Popen(["tmux", "-L", "kingpin", "display-popup", "-t", "=%s:" % client, "-w", "48", "-h", "16",
-                          "-T", " the crew ", "-E", cmd],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                         start_new_session=True)
-    except OSError:
+            tick += 1
+            time.sleep(0.25)
+    except KeyboardInterrupt:
         pass
-
-
-def shlex_quote(s):
-    import shlex
-    return shlex.quote(s)
+    finally:
+        sys.stdout.write("\033[?25h")
 
 
 # ---------- loops ----------
@@ -1041,8 +1017,8 @@ def main(argv):
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
         notify(client, " ".join(argv[3:]))
-    elif cmd == "dispatch":
-        play_dispatch(argv[3], " ".join(argv[4:]), os.environ.get("KP_SCENE", "office"))
+    elif cmd == "stage":
+        stage_loop(client)
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":

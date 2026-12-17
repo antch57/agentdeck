@@ -476,21 +476,35 @@ class DispatchAnimationTest(Base):
             text = "".join("".join(f) for f in frames)
             self.assertFalse(any(ord(ch) > 0x1F000 for ch in text), scene)
 
-    def test_scenes_rotate(self):
-        picks = [kp.next_scene("acme") for _ in range(len(kp.SCENES) + 1)]
-        self.assertEqual(len(set(picks[:-1])), len(kp.SCENES))
-        self.assertEqual(picks[-1], picks[0])
+    def start(self, aid, header):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "d", "prompt": header}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
 
-    def test_crew_start_pops_the_animation(self):
-        env_log = self.root / "popup.log"
-        os.environ["KP_POPUP_LOG"] = str(env_log)
-        try:
-            p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(
-                {"hook_event_name": "SubagentStart", "agent_id": "a1"}), capture_output=True, text=True,
-                env=dict(os.environ, KP_ROOT=str(self.root)))
-        finally:
-            os.environ.pop("KP_POPUP_LOG", None)
-        self.assertIn("sal", env_log.read_text())
+    def test_stage_idles_when_nobody_is_out(self):
+        text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, 0)))
+        self.assertIn("nobody's out", text)
+
+    def test_stage_plays_running_crew_and_fits(self):
+        self.start("a1", "crew: vito / repo: sms / change: c / task 4: alarm")
+        frames = [kp.render_stage("acme", 46, 13, t) for t in range(4)]
+        self.assertIn("VITO", kp.strip_ansi("\n".join(frames[0])))
+        self.assertNotEqual(frames[0], frames[1])
+        for f in frames:
+            self.assertLessEqual(len(f), 13)
+            self.assertLessEqual(max(len(kp.strip_ansi(ln)) for ln in f), 46)
+
+    def test_stage_rotates_between_running_crew(self):
+        self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
+        self.start("a2", "crew: sal / repo: api / change: c / task 1: y")
+        seen = {n for t in range(0, 60, 4) for n in ("VITO", "SAL")
+                if n in kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, t)))}
+        self.assertEqual(seen, {"VITO", "SAL"})
+
+    def test_crew_start_no_longer_pops_up(self):
+        log = self.root / "popup.log"
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        self.assertFalse(log.exists())
 
 
 class RenderTest(Base):
