@@ -485,3 +485,14 @@ when a client attaches.
 Terminal.app ignores terminal hyperlinks, so the board pane turns on mouse
 reporting and opens the link under a left click itself (`open <url>`).
 Selecting text in that pane needs Option-drag.
+
+## Update 2026-12-17: resumed crew, the head's name pick, tab title
+
+- When the head relays an answer with SendMessage, the same agent starts
+  again with no launch. It used to show as a new, unlabeled crew member
+  with a different name, and its answered question card stayed up. Now a
+  repeat start keeps the crew member's name and job and clears its
+  earlier stop cards; each stop gets its own card key.
+- The head picks free names with `kp.py names`; that pick is honored
+  unless the name is out on a job right now (old cards no longer block it).
+- The terminal tab is titled "KingPin: <client>" (tmux set-titles).

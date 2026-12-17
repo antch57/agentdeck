@@ -1010,6 +1010,46 @@ class PullRequestTest(Base):
         self.assertEqual(kp.load_pr_cache("acme")["repo1/c1"]["branch"], "feat/a")
 
 
+class ResumeTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def test_resumed_crew_member_keeps_who_they_are(self):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "d", "prompt": "crew: rocco / repo: api / change: refactor / task: update spec"})
+        self.hook(hook_event_name="SubagentStart", agent_id="a1")
+        self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 3 naming")
+        self.assertEqual(kp.waiting_items("acme")[0]["group"], "answer")
+        # The head relays the answer with SendMessage: the same agent starts again, with no launch.
+        self.hook(hook_event_name="SubagentStart", agent_id="a1")
+        crew = kp.fold("acme")[0]
+        self.assertEqual(len(crew), 1)
+        c = crew[0]
+        self.assertEqual((c["name"], c["repo"], c["task"], c["status"]), ("rocco", "api", "update spec", "running"))
+        self.assertEqual(kp.waiting_items("acme"), [])  # the answered question card is gone
+        self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 1 more")
+        items = kp.waiting_items("acme")
+        self.assertEqual([(it["id"], it["group"]) for it in items], [("rocco", "answer")])  # a new card shows
+
+
+class NamePickTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def send(self, aid, header):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+
+    def test_the_heads_pick_wins_unless_that_name_is_out(self):
+        self.send("a1", "crew: sal / repo: api / change: c / task 1: x")
+        self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - ok")
+        self.send("a2", "crew: sal / repo: api / change: d / task 1: y")   # sal has a card, but is not out
+        self.send("a3", "crew: sal / repo: api / change: e / task 1: z")   # sal is out now: pick another
+        names = {c["id"]: c["name"] for c in kp.fold("acme")[0]}
+        self.assertEqual(names["a2"], "sal")
+        self.assertNotEqual(names["a3"], "sal")
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

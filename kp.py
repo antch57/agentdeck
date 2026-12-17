@@ -527,6 +527,15 @@ def fold(client):
             launches.append(e)
         elif t == "sublaunch":
             sublaunches.append(e)
+        elif t == "start" and e["agent"] in crew:
+            # Resumed: the head sent this crew member an answer (SendMessage). Same name and job;
+            # its earlier cards were answered.
+            c = crew[e["agent"]]
+            c.update(status="running", end=None, now="back on the job")
+            touch(crew, c, e["ts"])
+            order.remove(c["id"])
+            order.append(c["id"])
+            cleared.update(it["key"] for it in items if it.get("agent") == c["id"] and it["kind"] == "stop")
         elif t == "start":
             lab = early.pop(e["agent"], None)
             if lab is None:
@@ -540,7 +549,8 @@ def fold(client):
             else:
                 used = taken()
                 want = lab.get("crew", "")
-                name = want if want and want not in used else next(
+                out_now = {x["name"] for x in crew.values() if x["status"] == "running"}
+                name = want if want and want not in out_now else next(
                     (n for n in CREW_NAMES if n not in used), "crew%d" % (len(order) + 1))
             c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
@@ -586,7 +596,7 @@ def fold(client):
             c.update(end=e["ts"], status=status, now=e.get("result", ""))
             if c.get("parent"):
                 continue  # helpers report to their crew member, not to the boss
-            it = {"key": "stop:" + e["agent"], "kind": "stop", "agent": c["id"], "id": c["name"], "task": c["task"],
+            it = {"key": "stop:%s:%s" % (e["agent"], e["ts"]), "kind": "stop", "agent": c["id"], "id": c["name"], "task": c["task"],
                   "group": GROUP_OF[status], "repo": c["repo"], "change": c["change"], "ok": e.get("ok"),
                   "status": status, "ts": e["ts"], "result": e.get("result", ""), "detail": e.get("detail", [])}
             it["text"] = item_text(c, it)
