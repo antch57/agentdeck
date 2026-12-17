@@ -48,7 +48,7 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   prompt="$($KP prompt "$client")"
   start="claude --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
-  "${TM[@]}" select-pane -t "$client:1.1" -T "Kingpin: $client"
+  "${TM[@]}" select-pane -t "$client:1.1" -T "Don Enzo: $client"
   "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$KP crew $client"
   "${TM[@]}" select-pane -t "$client:1.2" -T "Crew"
   "${TM[@]}" split-window -v -l 70% -t "$client:1.2" -c "$ws" "$KP board $client"

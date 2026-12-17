@@ -400,3 +400,12 @@ and F12 now ask with their names ("vito and sal are still out and will
 be cut off. Exit anyway?"), and so do `kingpin <c> stop` and `restart`.
 When a window starts fresh, anyone still marked out is marked "lost"
 (red "!" in the Crew pane) and gets a Fix card: `vito retry`.
+
+## Update 2026-12-17: Don Enzo, and talking only to the head
+
+The kingpin is now a character, Don Enzo "the Accountant" (KINGPIN.md).
+Anthony talks only to him, in plain words; Enzo matches what he says to
+the right job using the board, and asks one short question when it is
+ambiguous. Cards carry stable numbers (#1, #2) that never shift when
+others clear; replies read `3 go`, and `clear` takes the number. Crew
+names stay in the panes as flavor. Banners are prefixed "Enzo:".

@@ -437,7 +437,7 @@ class CrewNamesTest(Base):
         self.assertLess(text.index("ANSWER"), text.index("APPROVE"))
         self.assertIn("vinnie", text)
         self.assertIn("a) retries?", text)
-        self.assertIn("rocco go", text)
+        self.assertIn("1 go", text)
         self.assertIn("Next", text)
         self.assertIn("3 dead-letter alarm", text)
         self.assertIn("+", text.replace("\u250c", "+"))  # boxed card corner
@@ -455,7 +455,7 @@ class CrewNamesTest(Base):
         self.assertTrue(all(ln.endswith(("\u2510", "\u2502", "\u2518")) for ln in card))
         body = " ".join(card)
         self.assertIn("Problem", body)
-        self.assertIn("tony retry", body)
+        self.assertIn("1 retry", body)
 
 
 class DispatchAnimationTest(Base):
@@ -682,6 +682,45 @@ class RestartSafetyTest(Base):
     def test_lost_marker_is_harmless_with_nobody_out(self):
         kp.mark_lost("acme")
         self.assertEqual(kp.waiting_items("acme"), [])
+
+
+class HeadTest(Base):
+    def hook(self, **kw):
+        return run_hook(self.root, kw)
+
+    def finish(self, aid, header, msg="RESULT: done - ok"):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
+        self.hook(hook_event_name="SubagentStart", agent_id=aid)
+        self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=msg)
+
+    def test_items_get_stable_numbers(self):
+        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.finish("a2", "crew: sal / repo: api / change: d / task 1: y", "RESULT: questions - 2 questions")
+        kp.add_wait("acme", "approve the proposal")
+        nums = {it["id"]: it["num"] for it in kp.waiting_items("acme")}
+        self.assertEqual(nums, {"vito": 1, "sal": 2, "k1": 3})
+        kp.clear_items("acme", ["1"])
+        nums = {it["id"]: it["num"] for it in kp.waiting_items("acme")}
+        self.assertEqual(nums, {"sal": 2, "k1": 3})  # numbers never shift
+
+    def test_cards_are_answered_to_the_head_by_number(self):
+        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        it = kp.waiting_items("acme")[0]
+        rows = dict(kp.card_sections(it, ""))
+        self.assertIn("1 go", rows["Reply"])
+        self.assertNotIn("vito go", rows["Reply"])
+        card = kp.strip_ansi("\n".join(kp.render_card(it, 60, "", it["ts"])))
+        self.assertIn("#1", card)
+        self.assertIn("vito", card)  # who is on it still shows, as flavor
+
+    def test_crew_names_still_clear(self):
+        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.assertEqual(kp.clear_items("acme", ["vito"]), 1)
+
+    def test_banner_comes_from_the_head(self):
+        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
+        log = (self.root / "notify.log").read_text()
+        self.assertIn("Enzo", log)
 
 
 class RenderTest(Base):

@@ -93,7 +93,7 @@ def installed_plugins():
 
 NEW_CLIENT_MD = """# Kingpin: {client}
 
-You are the **kingpin** for the client {client}. Anthony talks to you in
+You are **Don Enzo**, the kingpin for the client {client}. Anthony talks to you in
 the left pane of the kingpin tmux window and you send out **crew**
 (background subagents) to do the work. His global rules in
 `~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
@@ -333,7 +333,8 @@ def describe_now(tool, inp):
 
 
 def notify(client, text):
-    """Flash a banner in the client's kingpin window (or log it in tests)."""
+    """Flash a banner from Enzo in the client's kingpin window (or log it in tests)."""
+    text = "Enzo: " + text
     log = os.environ.get("KP_NOTIFY_LOG")
     if log:
         with open(log, "a") as f:
@@ -341,7 +342,7 @@ def notify(client, text):
         return
     try:
         subprocess.run(["tmux", "-L", "kingpin", "display-message", "-d", "6000", "-t", "=%s:" % client,
-                        "#[bold] WAITING ON YOU #[nobold] " + text.replace("#", "##")],
+                        "#[bold] " + text.replace("#", "##")],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -554,6 +555,8 @@ def fold(client):
                           "result": "cut off: the kingpin window closed while this was running"}
                     it["text"] = item_text(c, it)
                     items.append(it)
+    for k, it in enumerate(items, 1):
+        it["num"] = k  # stable: a card keeps its number until it is cleared
     pending = [it for it in items if it["key"] not in cleared]
     return [crew[i] for i in order], pending
 
@@ -632,10 +635,11 @@ def add_wait(client, text):
 
 
 def clear_items(client, which):
-    """Clear items by crew name or kingpin id (k1, k2...), or "all"."""
+    """Clear items by card number (2 or #2), crew name, kingpin id (k1), or "all"."""
     items = waiting_items(client)
     want = {w.lower() for w in which}
-    keys = [it["key"] for it in items if "all" in want or it["id"].lower() in want]
+    keys = [it["key"] for it in items if "all" in want or it["id"].lower() in want
+            or str(it.get("num")) in want or "#%s" % it.get("num") in want]
     append(client, {"type": "clear", "keys": keys})
     return len(keys)
 
@@ -773,21 +777,21 @@ def age_color(seconds):
 
 def card_sections(it, nxt):
     """(label, text) rows for a card: what happened, what is next, what to reply."""
-    i, g = it["id"], it["group"]
+    i, g = str(it.get("num", it["id"])), it["group"]
     detail = [d for d in it.get("detail", []) if d]
     if it["kind"] == "wait":
         return [("Needs", it["text"]), ("Reply", "%s yes  |  %s no" % (i, i))]
     rows = []
     if g == "answer":
         rows += [("Asks", d) for d in (detail[-4:] or [it.get("result", "")])]
-        rows.append(("Reply", "%s <your answers>" % i))
+        rows.append(("Reply", "%s <your answers>, or just tell Enzo" % i))
     elif g == "approve":
         rows.append(("Done", it.get("result") or "finished"))
         rows.append(("Next", nxt or "nothing left in this change: review, then push"))
         rows.append(("Reply", "%s go  |  %s stop" % (i, i)))
     elif g == "allow":
         rows.append(("Wants", detail[0] if detail else it["text"]))
-        rows.append(("Reply", "%s yes  (the kingpin does it)  |  %s no" % (i, i)))
+        rows.append(("Reply", "%s yes  (Enzo does it)  |  %s no" % (i, i)))
     else:
         rows.append(("Problem", it.get("result") or "failed"))
         rows += [("", d) for d in detail[-2:] if d != it.get("result")]
@@ -801,7 +805,7 @@ def render_card(it, width, nxt, now):
     width = max(width, 24)
     inner = width - 4
     age = ago(now - it["ts"])
-    title = " %s . %s " % (it["group"].upper(), it["id"])
+    title = " #%s %s . %s " % (it.get("num", "?"), it["group"].upper(), it["id"])
     fill = max(width - 2 - len(title) - len(age) - 2, 1)
     out = [color + "\u250c" + BOLD + title + RESET + color + "\u2500" * fill + " "
            + age_color(now - it["ts"]) + age + color + " \u2510" + RESET]
