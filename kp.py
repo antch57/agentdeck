@@ -380,6 +380,19 @@ def desktop_cmd(client, text, notifier):
             + " ".join(map(shlex.quote, plain))]
 
 
+def update_stamp():
+    return Path(os.environ.get("KP_UPDATE_STAMP") or Path(__file__).resolve().parent / ".last-update")
+
+
+def update_due(days=7):
+    f = update_stamp()
+    return not f.exists() or time.time() - f.stat().st_mtime > days * 86400
+
+
+def mark_updated():
+    update_stamp().write_text(time.ctime() + "\n")
+
+
 def notify(client, text):
     """Flash a banner from Alessandro in the client's kingpin window (or log it in tests),
     and post the same line as a desktop notification. Only cards call this."""
@@ -1321,6 +1334,12 @@ def main(argv):
                         "kill-session -t =" + client])
     elif cmd == "mark-lost":
         mark_lost(client)
+    elif cmd == "desktop":
+        desktop(client, " ".join(argv[3:]))
+    elif cmd == "update-due":
+        return 0 if update_due() else 1
+    elif cmd == "mark-updated":
+        mark_updated()
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":

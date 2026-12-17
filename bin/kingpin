@@ -4,6 +4,7 @@
 # kingpin <client> clear X  clear items by crew name, kingpin id (k1) or "all"
 # kingpin <client> stop     close that client's kingpin window
 # kingpin <client> restart  close it and open it fresh
+# kingpin update            update Kingpin's parts (also runs by itself once a week)
 # kingpin                   list clients
 set -euo pipefail
 HOME_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -15,6 +16,7 @@ if [ $# -eq 0 ]; then
   echo; echo "Start one with: kingpin <client>"
   exit 0
 fi
+if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
 client="$1"; shift
 cdir="$HOME_DIR/clients/$client"
 if [ ! -f "$cdir/kingpin.json" ]; then
@@ -59,6 +61,10 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   "${TM[@]}" set -t "$client" status-left "#[bg=colour28,fg=colour255,bold] KIN#[bg=colour255,fg=colour16]GP#[bg=colour160,fg=colour255]IN #[bg=colour16,fg=colour255,bold] $client #[default] "
   "${TM[@]}" set -t "$client" status-right "#($KP status $client) #[fg=colour240]|#[default] %H:%M #[range=user|kpexit]#[bg=colour167,fg=colour255,bold] exit #[norange default]"
   "${TM[@]}" select-pane -t "$client:1.1"
+fi
+# Once a week, update quietly in the background; a problem shows up as a desktop notification.
+if $KP update-due x; then
+  nohup "$HOME_DIR/bin/update" --auto >> "$HOME_DIR/update.log" 2>&1 &
 fi
 if [ -n "${TMUX:-}" ]; then
   echo "You are inside another tmux. Detach first, or run: TMUX= kingpin $client"; exit 1

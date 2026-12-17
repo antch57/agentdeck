@@ -1,4 +1,5 @@
 import json
+import time
 import os
 import subprocess
 import sys
@@ -891,6 +892,27 @@ class DesktopTest(Base):
 
     def test_quotes_are_safe_for_applescript(self):
         self.assertEqual(kp.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')
+
+
+class UpdateTest(Base):
+    def test_update_is_due_weekly(self):
+        stamp = self.root / ".last-update"
+        os.environ["KP_UPDATE_STAMP"] = str(stamp)
+        try:
+            self.assertTrue(kp.update_due())
+            kp.mark_updated()
+            self.assertFalse(kp.update_due())
+            old = time.time() - 8 * 86400
+            os.utime(stamp, (old, old))
+            self.assertTrue(kp.update_due())
+        finally:
+            del os.environ["KP_UPDATE_STAMP"]
+
+    def test_desktop_command_from_the_shell(self):
+        p = subprocess.run([sys.executable, str(KP), "desktop", "update", "update failed: tests"],
+                           env=dict(os.environ, KP_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("Kingpin: update | update failed: tests", (self.root / "d.log").read_text())
 
 
 class RenderTest(Base):

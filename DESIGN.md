@@ -454,3 +454,15 @@ terminal-notifier named "Kingpin" with Ristretto as its icon (the left side
 of a notification). Kingpin prefers it, then terminal-notifier, then osascript.
 The Homebrew terminal-notifier is not kept installed: bin/make-notifier
 fetches the latest one when rebuilding and removes it again.
+
+## Update 2026-12-17: kingpin update
+
+`kingpin update` (bin/update) upgrades tmux (only while no Kingpin window
+is open, since a newer tmux client can break a running server's
+controls), rebuilds Kingpin.app when terminal-notifier has a new release,
+runs the tests and stops if any fail, then reloads the theme and the
+right-hand panes of open windows (the chat pane is left alone). The
+launcher runs it in the background with --auto once a week (stamp in
+.last-update, output in update.log); a problem in an automatic run
+becomes a desktop notification. Claude Code is left out: it updates
+itself.

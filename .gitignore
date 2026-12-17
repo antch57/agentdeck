@@ -1,2 +1,4 @@
 clients/*/state/
 __pycache__/
+.last-update
+update.log
