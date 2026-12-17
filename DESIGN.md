@@ -649,3 +649,5 @@ Checked Ristretto's chat and the records from 15:56 on.
 Update: five role crew ran the beef round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a spec or brief that misled, working around their style), allows a beef at a whole team, and says someone has to go first.
 
 Update: the first beef (sal vs nicky, 16:34) was settled by Ristretto 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
+
+Update: the beef book is a running tally: every beef stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.

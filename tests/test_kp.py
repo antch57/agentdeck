@@ -1361,11 +1361,27 @@ class BeefTest(Base):
         lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 20)]
         self.assertGreater(len(lines), 3)                          # settled ones wrap too
 
-    def test_wrapped_beef_trims_to_the_room_left(self):
-        kp.add_beef("acme", "sal", "nicky", "word " * 200)
-        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 4)]
-        self.assertEqual(len(lines), 4)
-        self.assertTrue(lines[-1].endswith("..."), lines[-1])
+    def test_long_book_scrolls(self):
+        for k in range(12):
+            kp.add_beef("acme", "sal", "nicky", "beef number %d" % k)
+        view = {"off": 0}
+        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 8, view=view)]
+        self.assertEqual(len(lines), 8)
+        self.assertIn("more below", lines[-1])
+        self.assertIn("beef number 11", "\n".join(lines))         # newest first
+        view["off"] = 99
+        lines = [kp.strip_ansi(l) for l in kp.beef_lines("acme", 60, 8, view=view)]
+        self.assertIn("beef number 0", "\n".join(lines))
+        self.assertIn("above", "\n".join(lines))
+        self.assertLess(view["off"], 99)                             # clamped
+
+    def test_tally(self):
+        kp.add_beef("acme", "sal", "nicky", "a")
+        kp.add_beef("acme", "sal", "the Muscle", "b")
+        kp.add_beef("acme", "tony", "nicky", "c")
+        text = "\n".join(kp.strip_ansi(l) for l in kp.beef_lines("acme", 80, 20))
+        self.assertIn("filed: sal 2, tony 1", text)
+        self.assertIn("aimed at: nicky 2, muscle 1", text)
 
     def test_empty_book_still_shows(self):
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
@@ -1380,9 +1396,9 @@ class BeefTest(Base):
         self.assertIn("tony vs rocco", text)
         self.assertIn("settled", text)
         self.assertNotIn("BEEF:", text)                 # no stare-down for a settled one
-        later = time.time() + 2 * 86400
+        later = time.time() + 30 * 86400                 # a running tally: still there a month on
         text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0, now=later))
-        self.assertNotIn("tony vs rocco", text)
+        self.assertIn("tony vs rocco", text)
 
 
 class RenderTest(Base):
