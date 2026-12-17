@@ -989,7 +989,7 @@ def scene_espresso(f, inner, put, fig):
 SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "espresso": scene_espresso}
 
 
-def dispatch_frames(name, task, width=44, count=12, scene="office"):
+def dispatch_frames(name, task, width=44, count=12, scene="office", off_duty=False):
     """Frames for a crew member at work. Plain text plus color, fixed size."""
     import textwrap
     inner = width - 2
@@ -997,6 +997,8 @@ def dispatch_frames(name, task, width=44, count=12, scene="office"):
     quote = fig["quotes"][sum(map(ord, name)) % len(fig["quotes"])]
     title = (" %s '%s' IS ON THE JOB" % (name.upper(), fig["nick"].upper()) if fig["nick"]
              else " %s'S ON THE JOB" % name.upper())
+    if off_duty:
+        title = " %s '%s', OFF DUTY" % (name.upper(), fig["nick"].upper())
     head = [fig["color"] + BOLD + title[:inner] + RESET, GREY + (' "%s"' % quote)[:inner] + RESET, ""]
     lines = textwrap.wrap(task, inner - 2)[:2]
     foot = [""] + [" " + ln for ln in lines] + [""] * (2 - len(lines))
@@ -1028,8 +1030,10 @@ def dispatch_frames(name, task, width=44, count=12, scene="office"):
 
 # ---------- stage (bottom-right animation pane) ----------
 
-IDLE = ["   ___                 ___   ", "  _|_|_               _|_|_  ", "  (-_-)    z          (-_-)  ",
-        "  /|_|\\   c[_]  c[_]  /|_|\\  ", "   / \\  _____________  / \\   "]
+def idle_pick(tick):
+    """Who is on screen, and in which scene, while nobody is out: the whole cast takes turns."""
+    k = tick // 12
+    return list(CAST)[k % len(CAST)], list(SCENES)[k % len(SCENES)]
 
 
 def render_stage(client, width, height, tick):
@@ -1038,9 +1042,10 @@ def render_stage(client, width, height, tick):
     running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running" and not c.get("parent")]
     helpers = sum(1 for c in crew if c["status"] == "running" and c.get("parent"))
     if not running:
-        lines = [GREY + BOLD + " THE SOCIAL CLUB" + RESET, GREY + " nobody's out, boss." + RESET, ""]
-        lines += [GREY + ln[: width - 1] + RESET for ln in IDLE]
-        return lines[:height]
+        name, scene = idle_pick(tick)
+        frame = dispatch_frames(name, "nobody's out, boss. meet the family.", width, scene=scene,
+                                off_duty=True)[tick % 12]
+        return [fit(ln, width) for ln in frame][:height]
     k, c = running[(tick // 12) % len(running)]
     scene = list(SCENES)[k % len(SCENES)]
     what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")

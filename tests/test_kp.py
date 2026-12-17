@@ -505,6 +505,20 @@ class DispatchAnimationTest(Base):
     def test_stage_idles_when_nobody_is_out(self):
         text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, 0)))
         self.assertIn("nobody's out", text)
+        self.assertIn("OFF DUTY", text.upper())
+
+    def test_idle_stage_shows_the_whole_cast_in_different_scenes(self):
+        named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
+        seen, scenes = set(), set()
+        for t in range(0, 12 * 9, 12):
+            text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, t)))
+            seen |= {n for n in named if n.upper() + " '" in text}
+            scenes.add(kp.idle_pick(t)[1])
+        self.assertEqual(seen, set(named))
+        self.assertEqual(scenes, set(kp.SCENES))
+        a = kp.render_stage("acme", 46, 13, 0)
+        b = kp.render_stage("acme", 46, 13, 1)
+        self.assertNotEqual(a, b)  # idle scenes move too
 
     def test_stage_plays_running_crew_and_fits(self):
         self.start("a1", "crew: vito / repo: sms / change: c / task 4: alarm")
