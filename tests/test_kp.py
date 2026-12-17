@@ -601,6 +601,23 @@ class HelpersTest(Base):
         self.assertEqual(c["h1"]["name"], "sal-1")
         self.assertEqual((c["a2"]["name"], c["a2"]["repo"]), ("vito", "api"))
 
+    def test_helpers_of_helpers_show_and_report_to_the_top(self):
+        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
+        self.crew_sends("a1", "h1", "write the tests")
+        self.crew_sends("h1", "g1", "find the fixtures")
+        c = self.by_id()
+        self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "sal-1-1"))
+        order = [x["id"] for x in kp.crew_state("acme")]
+        self.assertEqual(order[:3], ["a1", "h1", "g1"])
+        self.assertIn("sal-1-1", kp.strip_ansi(kp.render_crew("acme", 70)))
+        self.hook(hook_event_name="PreToolUse", agent_id="g1", tool_name="Bash",
+                  tool_input={"command": "git push"})
+        items = kp.waiting_items("acme")
+        self.assertEqual(items[0]["id"], "sal")
+        self.assertIn("sal-1-1", " ".join(items[0]["detail"]))
+        self.hook(hook_event_name="SubagentStop", agent_id="g1", last_assistant_message="RESULT: failed - x")
+        self.assertEqual(len(kp.waiting_items("acme")), 1)
+
     def test_stage_counts_helpers_but_shows_crew(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
         self.crew_sends("a1", "h1")

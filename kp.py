@@ -502,7 +502,9 @@ def fold(client):
             c = crew.get(e["agent"], {})
             who = ""
             if c.get("parent") in crew:
-                who, c = c["name"] + " ", crew[c["parent"]]
+                who = c["name"] + " "
+                while c.get("parent") in crew:
+                    c = crew[c["parent"]]
             what = e.get("what", e.get("tool"))
             items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
                           "id": c.get("name", "crew"), "group": "allow", "ts": e["ts"],
@@ -553,12 +555,16 @@ def crew_state(client):
     for c in rest:
         c["dim"] = True
     out = []
-    for c in running + list(reversed(waiting)) + list(reversed(rest))[:3]:
+    def add(c, depth):
+        c["depth"] = depth
         out.append(c)
         for h in crew:
             if h.get("parent") == c["id"]:
                 h["dim"] = h["status"] != "running"
-                out.append(h)
+                add(h, depth + 1)
+
+    for c in running + list(reversed(waiting)) + list(reversed(rest))[:3]:
+        add(c, 0)
     return out
 
 
@@ -679,7 +685,7 @@ def render_crew(client, width):
                "questions": YELLOW + "?"}[c["status"]]
         dim = DIM if c.get("dim") else ""
         if c.get("parent"):
-            name = "+- " + c.get("name", "").ljust(8) + (c["task"] or c["agent_type"])
+            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(8) + (c["task"] or c["agent_type"])
         else:
             name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(8) + RESET + dim + BOLD
                     + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))

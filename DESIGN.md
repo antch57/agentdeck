@@ -387,3 +387,6 @@ Newsboy, joey the Kid. Others get a plain fedora in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
 their name is colored to match in the Crew pane. Helpers (sal-1) look
 like their boss.
+
+Helpers of helpers (third level) show nested under their helper (sal-1-1),
+and their blocked actions file under the top crew member.
