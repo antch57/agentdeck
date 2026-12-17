@@ -944,7 +944,7 @@ QUOTES = ["You got it, boss.", "I know a guy.", "Leave it to me.", "Nobody does 
 
 
 def figure(name):
-    """A crew member's look, nickname, color and lines. Helpers (sal-1) look like their boss."""
+    """A crew member's look, nickname, color and lines. Helpers (sal jr, lil sal) look like their boss."""
     base = re.sub(r"^lil ", "", name.lower()).split(" ")[0].split("-")[0]
     if base in CAST:
         nick, color, rows, quotes = CAST[base]
