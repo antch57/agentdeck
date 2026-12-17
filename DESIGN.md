@@ -625,3 +625,23 @@ book, answer what is aimed at you, file one new beef about someone
 else's work (style counts), pass only if you saw none.
 
 Update: the beef round now files a new beef only when something really bugged the crew member (about one job in four), not every job; answering beefs aimed at you is still every job.
+
+## Update 2026-12-17: first review after the roles restart
+
+Checked Ristretto's chat and the records from 15:56 on.
+- Working: every crew launch used a role (reviewer, builder, scout);
+  briefs 2.3 to 2.6k characters (down from about 3.4k); helper cap held
+  (the 4 and 5 helper jobs were before it); the scout ran on
+  claude-sonnet-5-5, everyone else on the default; the SessionStart
+  handoff reached him.
+- Not yet: no beefs, no ledger notes, no Recall saves, no change briefs
+  (no new spec since), and only 1 of 10 messages in the voice.
+- Fixed: the handoff now opens with a voice reminder and, when the
+  ledger is empty, tells him to fill it and save decisions to Recall
+  now (a continued chat follows its own plain history over KINGPIN.md).
+- Ristretto edited the guard himself at the boss's request to allow
+  read-only `gh api`. It had two holes (a chained `gh pr merge` after a
+  `gh api` read passed; `-ftitle=x` without a space passed). Replaced by
+  gh_write(), which checks every gh call in the command line on its
+  own. He also made the reviewer role invoke the code review skill
+  first; kept.

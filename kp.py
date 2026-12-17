@@ -259,6 +259,23 @@ BASH_BLOCKS = [
     (r"\bfcli\s+sudo\b(?!.*-r\s+ReadOnlySafe)", "AWS role other than ReadOnlySafe"),
 ]
 GH_READ = re.compile(r"\bgh\s+(\w+\s+(view|list|status|diff|checks)\b|auth\s+status\b)")
+# gh api is a read only with no method other than GET and no fields or input (which make it a POST).
+GH_API_WRITE = re.compile(r"(^|\s)(-X|--method)(\s+|=)?(?!GET\b)[A-Za-z]|(^|\s)(-f|-F|--field|--raw-field|--input)")
+
+
+def gh_write(cmd):
+    """Is any gh call in this command line a write? Each call is checked on its own."""
+    for part in re.split(r"&&|\|\||[;|\n]|\$\(|`", cmd):
+        m = re.search(r"\bgh\s+(.*)", part)
+        if not m:
+            continue
+        rest = m.group(1)
+        if re.match(r"api\b", rest):
+            if GH_API_WRITE.search(rest[3:]):
+                return True
+        elif not GH_READ.search("gh " + rest):
+            return True
+    return False
 AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
 AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
 TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
@@ -300,7 +317,7 @@ def guard(tool, inp, is_crew, allowed_prefixes, ws):
         for pat, why in BASH_BLOCKS:
             if re.search(pat, cmd):
                 return why
-        if re.search(r"\bgh\s", cmd) and not GH_READ.search(cmd):
+        if gh_write(cmd):
             return "GitHub write"
         for svc, op in AWS_OP.findall(cmd):
             if not (AWS_READ.match(op) or (svc == "sts" and op == "get-caller-identity")):
@@ -899,12 +916,21 @@ def ledger_lines(client, width, now=None):
     return out
 
 
+VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every message to the boss, full kingpin "
+                  "voice (KINGPIN.md): the family, the boys, a job, handled, capisce; bugs are snitches, a fixed "
+                  "one sleeps with the fishes, a clean run is nobody's talking. Flavor around exact facts, never "
+                  "instead of them. Your earlier messages in this chat may be plain; from here on, use the voice.")
+
+
 def ledger_context(client):
     kp = Path(__file__).resolve()
-    return (render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
+    empty = not any(not n["closed"] for n in load_ledger(client))
+    fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now, and save "
+            "the boss's decisions and lasting facts from this chat to Recall." if empty else "")
+    return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
             "promised, carried across chats. Decisions and facts live in Recall (search it for this client's work). "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
-            "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client))
+            "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client) + fill)
 
 
 # ---------- the beef book ----------

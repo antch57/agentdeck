@@ -1265,6 +1265,13 @@ class LedgerTest(Base):
             self.assertIn("pause ai call assistants", ctx)
             self.assertIn("Recall", ctx)          # decisions and facts live there
 
+    def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
+        ctx = kp.ledger_context("acme")
+        self.assertIn("snitch", ctx)
+        self.assertIn("empty", ctx)
+        kp.add_note("acme", "x")
+        self.assertNotIn("empty", kp.ledger_context("acme"))
+
     def test_profile_registers_session_start(self):
         self.assertIn("SessionStart", kp.profile_hooks("acme"))
 
@@ -1292,6 +1299,26 @@ class RoleRequiredTest(Base):
     def test_every_role_does_a_beef_round(self):
         for a in json.loads(kp.agents_json("acme")).values():
             self.assertIn("beef round", a["prompt"])
+
+
+class GhApiTest(unittest.TestCase):
+    def check(self, cmd):
+        return kp.guard("Bash", {"command": cmd}, True, [], "/ws")
+
+    def test_reads_allowed(self):
+        for c in ["gh api repos/a/b/pulls/1/comments --paginate --jq '.[]'", "gh api -X GET repos/a/b/issues",
+                  "gh api --method=GET repos/a/b", "gh pr view 1 --comments", "gh pr checks 1",
+                  "gh api repos/a/b/pulls/1/comments | jq .", "gh api repos/a/b -H 'Accept: x'"]:
+            self.assertIsNone(self.check(c), c)
+
+    def test_writes_blocked(self):
+        for c in ["gh api repos/a/b/pulls/1/comments && gh pr merge 1", "gh api repos/a/b; gh pr comment 1 -b hi",
+                  "gh api repos/a/b/issues -ftitle=x", "gh api repos/a/b/issues -Ftitle=x",
+                  "gh api repos/a/b/issues -f title=x", "gh api repos/a/b/issues --field=title=x",
+                  "gh api repos/a/b/issues --raw-field title=x", "gh api repos/a/b --input body.json",
+                  "gh api -XPOST repos/a/b/issues", "gh api --method PATCH repos/a/b/pulls/1",
+                  "gh api -X DELETE repos/a/b/x", "gh pr merge 1"]:
+            self.assertEqual(self.check(c), "GitHub write", c)
 
 
 class BeefTest(Base):
