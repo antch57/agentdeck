@@ -104,6 +104,17 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "enableAllProjectMcpServers": true

@@ -592,3 +592,14 @@ no longer sits between the changes still moving.
   merge, migrations, deleting data, real external systems, a task that
   asks for a go-ahead), and at the end. "one at a time" turns it off for
   a change; "stop" or "pause" any time.
+
+## Update 2026-12-17: the ledger
+
+Per-client state/ledger.jsonl (gitignored, it holds client decisions):
+notes of kind decision, open or fact, numbered L1.., closed by number.
+`kp.py note <c> <kind> "<line>"`, `kp.py close <c> L4`, `kp.py ledger
+<c>`. A SessionStart hook (new in profile_hooks, added to the Ooma
+profile) returns the open notes as additionalContext on startup, resume
+and compact, so the head keeps decisions across restarts, `fresh` chats
+and condensing. Checked that --settings SessionStart context reaches
+the chat.

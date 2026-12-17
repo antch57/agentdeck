@@ -1229,6 +1229,41 @@ class SetupTest(Base):
         self.assertIn("at most 3 helpers", agents["builder"]["prompt"])
 
 
+class LedgerTest(Base):
+    def test_note_close_and_render(self):
+        self.assertEqual(kp.add_note("acme", "decision", "leave both scenarios untested"), "L1")
+        kp.add_note("acme", "open", "pause ai call assistants until the refactor lands")
+        kp.add_note("acme", "fact", "Ooma alpha is down until Monday")
+        text = kp.render_ledger("acme")
+        self.assertIn("## Decisions", text)
+        self.assertIn("L1", text)
+        self.assertIn("leave both scenarios untested", text)
+        self.assertIn("## Open threads", text)
+        self.assertEqual(kp.close_note("acme", "L2"), 1)
+        text = kp.render_ledger("acme")
+        self.assertNotIn("pause ai call assistants", text)     # closed ones drop off
+        self.assertIn("leave both", text)
+
+    def test_unknown_kind_is_refused(self):
+        with self.assertRaises(SystemExit):
+            kp.add_note("acme", "gossip", "x")
+
+    def test_session_start_hands_the_ledger_to_the_head(self):
+        kp.add_note("acme", "decision", "leave both scenarios untested")
+        for source in ("startup", "resume", "compact"):
+            out = json.loads(run_hook(self.root, {"hook_event_name": "SessionStart", "source": source}))
+            ctx = out["hookSpecificOutput"]["additionalContext"]
+            self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
+            self.assertIn("leave both scenarios untested", ctx)
+
+    def test_empty_ledger_still_says_where_it_is(self):
+        out = json.loads(run_hook(self.root, {"hook_event_name": "SessionStart", "source": "startup"}))
+        self.assertIn("kp.py note", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_profile_registers_session_start(self):
+        self.assertIn("SessionStart", kp.profile_hooks("acme"))
+
+
 class BeefTest(Base):
     def test_file_reply_settle(self):
         n = kp.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")

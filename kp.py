@@ -128,6 +128,15 @@ def role_prompt(client):
     return "\n".join(out) + "\n"
 
 
+def profile_hooks(client):
+    """The hooks every client profile registers, all calling `kp.py hook <client>`."""
+    hook = {"type": "command", "command": "python3 %s hook %s" % (Path(__file__).resolve(), client), "timeout": 10}
+    return {"PreToolUse": [{"matcher": "*", "hooks": [hook]}],
+            "PostToolUse": [{"matcher": "Agent|Task", "hooks": [hook]}],
+            "SubagentStart": [{"hooks": [hook]}], "SubagentStop": [{"hooks": [hook]}],
+            "SessionStart": [{"hooks": [hook]}]}
+
+
 def init_client(client):
     """Create a default profile for a client. Never overwrites existing files."""
     c = client_dir(client)
@@ -156,9 +165,7 @@ def init_client(client):
                           "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
                           "Bash(python3 %s *)" % kp],
                 "additionalDirectories": [ws]},
-            "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}],
-                      "PostToolUse": [{"matcher": "Agent|Task", "hooks": [hook]}],
-                      "SubagentStart": [{"hooks": [hook]}], "SubagentStop": [{"hooks": [hook]}]}},
+            "hooks": profile_hooks(client)},
     }
     for name, data in files.items():
         f = c / name
@@ -433,6 +440,9 @@ def handle_hook(client, d):
     tool = d.get("tool_name", "")
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
+    if ev == "SessionStart":
+        return {"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                       "additionalContext": ledger_context(client)}}
     if ev == "PreToolUse":
         if aid and tool in ("Agent", "Task"):
             used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
@@ -816,6 +826,67 @@ def setup_worktree(client, project, repo, branch, base="HEAD"):
     if p.returncode:
         raise SystemExit(p.stderr.strip())
     return str(wt)
+
+
+# ---------- the ledger ----------
+
+LEDGER_KINDS = {"decision": "Decisions", "open": "Open threads", "fact": "Facts"}
+
+
+def ledger_file(client):
+    return state_dir(client) / "ledger.jsonl"
+
+
+def load_ledger(client):
+    f = ledger_file(client)
+    notes, closed = [], set()
+    for line in (f.read_text().splitlines() if f.exists() else []):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e["type"] == "note":
+            notes.append(dict(e, id="L%d" % (len(notes) + 1)))
+        elif e["type"] == "close":
+            closed.add(e["id"])
+    for n in notes:
+        n["closed"] = n["id"] in closed
+    return notes
+
+
+def add_note(client, kind, text):
+    if kind not in LEDGER_KINDS:
+        raise SystemExit("kind must be one of: " + ", ".join(LEDGER_KINDS))
+    with open(ledger_file(client), "a") as f:
+        f.write(json.dumps({"type": "note", "kind": kind, "text": text, "ts": time.time()}) + "\n")
+    return "L%d" % len(load_ledger(client))
+
+
+def close_note(client, *ids):
+    want = {i.upper() if i.upper().startswith("L") else "L" + i for i in ids}
+    hit = [n["id"] for n in load_ledger(client) if n["id"] in want and not n["closed"]]
+    with open(ledger_file(client), "a") as f:
+        for i in hit:
+            f.write(json.dumps({"type": "close", "id": i, "ts": time.time()}) + "\n")
+    return len(hit)
+
+
+def render_ledger(client):
+    notes = [n for n in load_ledger(client) if not n["closed"]]
+    out = ["# The books: %s" % client]
+    for kind, title in LEDGER_KINDS.items():
+        rows = [n for n in notes if n["kind"] == kind]
+        out += ["", "## " + title] + (["- %s (%s) %s" % (n["id"], time.strftime("%m-%d", time.localtime(n["ts"])),
+                                                       n["text"]) for n in rows] or ["- none"])
+    return "\n".join(out)
+
+
+def ledger_context(client):
+    kp = Path(__file__).resolve()
+    return (render_ledger(client) + "\n\nThis is your ledger, Ristretto: what the boss decided, what is still open, "
+            "and facts worth keeping, carried across chats. Trust it over a fuzzy memory. Keep it current: "
+            "`python3 %s note %s <decision|open|fact> \"<one line>\"` and `python3 %s close %s <L number>`. "
+            "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client))
 
 
 # ---------- the beef book ----------
@@ -1795,6 +1866,12 @@ def main(argv):
         print(" ".join(free_names(client, argv[3] if len(argv) > 3 else None)))
     elif cmd == "setup":
         print(setup_worktree(client, argv[3], argv[4], argv[5], argv[6] if len(argv) > 6 else "HEAD"))
+    elif cmd == "ledger":
+        print(render_ledger(client))
+    elif cmd == "note":
+        print("on the books as %s" % add_note(client, argv[3], " ".join(argv[4:])))
+    elif cmd == "close":
+        print("closed %d" % close_note(client, *argv[3:]))
     elif cmd == "beef":
         n = add_beef(client, argv[3], argv[4], " ".join(argv[5:]))
         print("beef #%d is on the books" % n)

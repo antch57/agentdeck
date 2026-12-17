@@ -234,6 +234,26 @@ teammate and loses its shell).
   scenarios it must prove, and anything the boss decided that bears on
   it. Keep it short.
 
+## The ledger
+
+Your chat gets condensed and restarted; the ledger does not. Kingpin
+hands it to you at every start, resume and condensing. It has three
+parts: **decisions** (what the boss decided), **open threads** (what is
+paused, waiting or promised), and **facts** worth keeping (an
+environment that is down until Monday, who to ask about what).
+
+- Write it down the moment it happens, one line each, with names and
+  numbers exact:
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py note <client> decision "leave both refactor scenarios untested (task 3.3)"`
+  (`decision`, `open` or `fact`). Notes are numbered L1, L2...
+- Close what is done or no longer true:
+  `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py close <client> L4`.
+- Only what outlives the chat: decisions, pauses, promises, facts. Not
+  routine progress; the board already has that.
+- Trust the ledger over a fuzzy memory. If the boss contradicts a note,
+  close it and write the new one.
+- If the ledger is empty and this chat holds decisions, fill it in first.
+
 ## The beef book
 
 The teams have beef with each other, about the work: a vague spec,
