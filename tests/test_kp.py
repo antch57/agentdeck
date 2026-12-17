@@ -1100,6 +1100,23 @@ class SameChangeTest(Base):
         self.assertIn("answered:", text)
 
 
+class ContinueTest(Base):
+    def test_chat_folder_name_matches_claude_code(self):
+        self.assertEqual(kp.chat_dir_name("/Users/cwise/da_lab/clients/ooma"), "-Users-cwise-da-lab-clients-ooma")
+
+    def test_has_chat(self):
+        projects = self.root / "projects"
+        os.environ["KP_CLAUDE_PROJECTS"] = str(projects)
+        try:
+            self.assertFalse(kp.has_chat("acme"))
+            d = projects / kp.chat_dir_name(kp.workspace("acme"))
+            d.mkdir(parents=True)
+            (d / "x.jsonl").write_text("{}")
+            self.assertTrue(kp.has_chat("acme"))
+        finally:
+            del os.environ["KP_CLAUDE_PROJECTS"]
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

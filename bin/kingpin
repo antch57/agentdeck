@@ -3,7 +3,8 @@
 # kingpin <client> wait ... add a "Waiting on you" item
 # kingpin <client> clear X  clear items by crew name, kingpin id (k1) or "all"
 # kingpin <client> stop     close that client's kingpin window
-# kingpin <client> restart  close it and open it fresh
+# kingpin <client> restart  close it and open it again (Ristretto picks up his last chat)
+# kingpin <client> fresh    close it and open it with a brand-new chat
 # kingpin update            update Kingpin's parts (also runs by itself once a week)
 # kingpin                   list clients
 set -euo pipefail
@@ -39,6 +40,7 @@ confirm_close() {
 case "${1:-}" in
   stop) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "kingpin $client stopped" || echo "kingpin $client was not running"; exit 0 ;;
   restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
+  fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift; fresh=1 ;;
 esac
 if [ $# -gt 0 ]; then exec $KP "$1" "$client" "${@:2}"; fi
 
@@ -48,7 +50,10 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   $KP mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$($KP workspace "$client")"
   prompt="$($KP prompt "$client")"
-  start="claude --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
+  # Pick up Ristretto's last conversation unless asked for a fresh one (or there is none yet).
+  cont=""
+  if [ -z "${fresh:-}" ] && $KP has-chat "$client"; then cont="--continue "; fi
+  start="claude $cont--settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T "Don Alessandro: $client"
   "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$KP crew $client"

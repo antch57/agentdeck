@@ -380,6 +380,17 @@ def desktop_cmd(client, text, notifier):
             + " ".join(map(shlex.quote, plain))]
 
 
+def chat_dir_name(path):
+    """How Claude Code names a folder's chat history: every non-alphanumeric becomes '-'."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def has_chat(client):
+    """Is there an earlier kingpin conversation to continue for this client?"""
+    root = Path(os.environ.get("KP_CLAUDE_PROJECTS") or "~/.claude/projects").expanduser()
+    return any((root / chat_dir_name(workspace(client))).glob("*.jsonl"))
+
+
 def update_stamp():
     return Path(os.environ.get("KP_UPDATE_STAMP") or Path(__file__).resolve().parent / ".last-update")
 
@@ -1562,6 +1573,8 @@ def main(argv):
         mark_lost(client)
     elif cmd == "desktop":
         desktop(client, " ".join(argv[3:]))
+    elif cmd == "has-chat":
+        return 0 if has_chat(client) else 1
     elif cmd == "update-due":
         return 0 if update_due() else 1
     elif cmd == "mark-updated":

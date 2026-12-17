@@ -524,3 +524,12 @@ errors and failing tests are "snitches"; a fixed one is "sleeping with
 the fishes"; a flaky test is a snitch who keeps changing his story; a
 clean run is "nobody's talking". The crew use the same words. Facts stay
 exact, and the fishes are for bugs only, never people.
+
+## Update 2026-12-17: continue the last chat
+
+`kingpin <c>` and `restart` start the head with `claude --continue` when
+the client's workspace already has a chat (Claude Code keeps it under
+~/.claude/projects/<workspace path with non-alphanumerics as '-'>), so he
+keeps the conversation, reports included, while loading the current
+role and profile. `kingpin <c> fresh` starts a brand-new chat. Crew who
+were out are still cut off by a restart; the warning covers that.
