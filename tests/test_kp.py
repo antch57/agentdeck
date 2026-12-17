@@ -1117,6 +1117,34 @@ class ContinueTest(Base):
             del os.environ["KP_CLAUDE_PROJECTS"]
 
 
+class ScrollTest(unittest.TestCase):
+    def test_fits_without_scrolling(self):
+        lines = ["a", "b", "c"]
+        self.assertEqual(kp.scroll_view(lines, 0, 5), (lines, 0))
+
+    def test_long_list_shows_a_window_and_says_there_is_more(self):
+        lines = ["l%d" % i for i in range(30)]
+        view, off = kp.scroll_view(lines, 0, 10)
+        self.assertEqual(len(view), 10)
+        self.assertEqual(view[0], "l0")
+        self.assertIn("21 more", kp.strip_ansi(view[-1]))
+        view, off = kp.scroll_view(lines, 5, 10)
+        self.assertIn("5 above", kp.strip_ansi(view[0]))
+        self.assertEqual(view[1], "l5")
+        self.assertEqual(len(view), 10)
+        view, off = kp.scroll_view(lines, 99, 10)   # clamped to the end
+        self.assertEqual(off, 21)
+        self.assertEqual(view[-1], "l29")
+        self.assertIn("top", kp.strip_ansi(view[0]))  # says there is more above
+        view, off = kp.scroll_view(lines, -4, 10)
+        self.assertEqual(off, 0)
+
+    def test_wheel(self):
+        data = "\033[<65;5;5M\033[<65;5;5M\033[<64;5;5M\033[<0;3;3M"
+        self.assertEqual(kp.mouse_wheel(data), 3)   # two down, one up, 3 lines a notch
+        self.assertEqual(kp.mouse_clicks(data), [(2, 2)])
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

@@ -936,6 +936,27 @@ def url_at(spans, x, y):
     return None
 
 
+def mouse_wheel(data, step=3):
+    """Lines to scroll from wheel reports: down is positive."""
+    return sum(step if m.group(1) == "65" else -step for m in MOUSE.finditer(data)
+               if m.group(1) in ("64", "65") and m.group(4) == "M")
+
+
+def scroll_view(lines, off, height):
+    """The part of a long pane that fits, from line `off`, with a grey note above and below
+    when there is more. Returns (lines to show, the offset actually used)."""
+    if len(lines) <= height:
+        return lines, 0
+    note = lambda text: GREY + "  -- %s --" % text + RESET
+    off = max(0, min(off, len(lines) - (height - 1)))
+    top = [note("%d above, scroll up for the top" % off)] if off else []
+    room = height - len(top)
+    if off + room < len(lines):
+        room -= 1
+        return top + lines[off:off + room] + [note("%d more below, scroll down" % (len(lines) - off - room))], off
+    return top + lines[off:off + room], off
+
+
 def mouse_clicks(data):
     """Left-button presses as zero-based (column, row), from SGR mouse reports."""
     return [(int(m.group(2)) - 1, int(m.group(3)) - 1) for m in MOUSE.finditer(data)
@@ -1481,8 +1502,8 @@ def stage_loop(client):
 
 
 def loop(render, client, once, clickable=False):
-    """Redraw every second. clickable: the pane reads mouse clicks and opens the link
-    under the pointer (Terminal.app does not support terminal hyperlinks itself)."""
+    """Redraw every second. The mouse wheel scrolls the pane; with clickable, a click
+    opens the link under the pointer (Terminal.app does not support terminal hyperlinks)."""
     if once:
         print(render(client, shutil.get_terminal_size((60, 20)).columns))
         return
@@ -1491,15 +1512,16 @@ def loop(render, client, once, clickable=False):
     import tty
     fd = sys.stdin.fileno()
     old = None
-    if clickable and os.isatty(fd):
+    if os.isatty(fd):
         old = termios.tcgetattr(fd)
         tty.setcbreak(fd)
-        sys.stdout.write("\033[?1000h\033[?1006h")  # report clicks, SGR coordinates
+        sys.stdout.write("\033[?1000h\033[?1006h")  # report clicks and the wheel, SGR coordinates
     sys.stdout.write("\033[?25l")
+    off = 0
     try:
         while True:
             size = shutil.get_terminal_size((60, 20))
-            lines = render(client, size.columns).splitlines()[: size.lines]
+            lines, off = scroll_view(render(client, size.columns).splitlines(), off, size.lines)
             sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
             sys.stdout.flush()
             if old is None:
@@ -1507,7 +1529,9 @@ def loop(render, client, once, clickable=False):
                 continue
             spans = [link_spans(ln) for ln in lines]
             if select.select([fd], [], [], 1.0)[0]:
-                for x, y in mouse_clicks(os.read(fd, 4096).decode(errors="replace")):
+                data = os.read(fd, 4096).decode(errors="replace")
+                off += mouse_wheel(data)
+                for x, y in mouse_clicks(data) if clickable else []:
                     url = url_at(spans, x, y)
                     if url:
                         subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

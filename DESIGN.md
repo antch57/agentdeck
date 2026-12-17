@@ -533,3 +533,12 @@ the client's workspace already has a chat (Claude Code keeps it under
 keeps the conversation, reports included, while loading the current
 role and profile. `kingpin <c> fresh` starts a brand-new chat. Crew who
 were out are still cut off by a restart; the warning covers that.
+
+## Update 2026-12-17: scrolling
+
+The Crew and board panes redraw every second, so terminal scrollback
+cannot help. Both panes now turn on mouse reporting and scroll with the
+wheel (3 lines a notch). When the content is longer than the pane, a
+grey line at the bottom says how many lines are below, and one at the
+top says how many are above. Scroll position is kept between redraws.
+Clicking a PR link on the board still opens it.
