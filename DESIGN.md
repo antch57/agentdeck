@@ -542,3 +542,10 @@ wheel (3 lines a notch). When the content is longer than the pane, a
 grey line at the bottom says how many lines are below, and one at the
 top says how many are above. Scroll position is kept between redraws.
 Clicking a PR link on the board still opens it.
+
+## Update 2026-12-17: specs split
+
+The board's Specs section is two: SPECS IN PROGRESS (changes with
+unticked tasks, with next task and code line) first, then SPECS DONE
+(every task ticked; one line each plus its code line), so finished work
+no longer sits between the changes still moving.

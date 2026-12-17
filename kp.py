@@ -1188,6 +1188,13 @@ def render_card(it, width, nxt, now):
     return out
 
 
+def spec_title(s, width):
+    count = "%d/%d" % (s["done"], s["total"])
+    name = "%s / %s" % (s["repo"], s["change"])
+    room = max(width - len(count) - 13, 4)
+    return fit(BOLD + name[:room].ljust(room) + RESET + " " + bar(s["done"], s["total"]) + " " + count, width)
+
+
 def render_board(client, width):
     now = time.time()
     lines = []
@@ -1206,27 +1213,31 @@ def render_board(client, width):
     lines.append("")
     specs = find_specs(client)
     prs = load_pr_cache(client)
-    lines.append(header("SPECS  %d open" % len(specs), width))
-    if not specs:
-        lines.append(GREY + "  no changes in progress" + RESET)
-    for s in specs:
-        count = "%d/%d" % (s["done"], s["total"])
-        name = "%s / %s" % (s["repo"], s["change"])
-        room = max(width - len(count) - 13, 4)
-        lines.append(fit(BOLD + name[:room].ljust(room) + RESET + " " + bar(s["done"], s["total"]) + " " + count, width))
-        if s["next"]:
-            import textwrap
-            wrapped = textwrap.wrap(s["next"], max(width - 8, 10))
-            if len(wrapped) > 2:
-                wrapped = wrapped[:2]
-                wrapped[-1] = wrapped[-1][: max(width - 11, 1)] + "..."
-            for k, ln in enumerate(wrapped):
-                lines.append(fit(GREY + ("  next: " if k == 0 else "        ") + RESET + ln, width))
-        else:
-            lines.append(fit(GREY + "  next: " + RESET + GREEN + "all ticked, ready to finish", width))
+    going = [x for x in specs if x["done"] < x["total"] or not x["total"]]
+    done = [x for x in specs if x not in going]
+    lines.append(header("SPECS IN PROGRESS  %d" % len(going), width))
+    if not going:
+        lines.append(GREY + "  nothing in progress" + RESET)
+    import textwrap
+    for s in going:
+        lines.append(spec_title(s, width))
+        wrapped = textwrap.wrap(s["next"] or "", max(width - 8, 10))
+        if len(wrapped) > 2:
+            wrapped = wrapped[:2]
+            wrapped[-1] = wrapped[-1][: max(width - 11, 1)] + "..."
+        for k, ln in enumerate(wrapped):
+            lines.append(fit(GREY + ("  next: " if k == 0 else "        ") + RESET + ln, width))
         st = prs.get("%s/%s" % (s["repo"], s["change"]))
         if st:
             lines.append(fit(GREY + "  code: " + RESET + pr_line(st), width))
+    if done:
+        lines.append("")
+        lines.append(header("SPECS DONE  %d  (all ticked: review, push or archive)" % len(done), width))
+        for s in done:
+            lines.append(spec_title(s, width))
+            st = prs.get("%s/%s" % (s["repo"], s["change"]))
+            if st:
+                lines.append(fit(GREY + "  code: " + RESET + pr_line(st), width))
     return "\n".join(fit(ln, width) for ln in lines)
 
 

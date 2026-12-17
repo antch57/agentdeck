@@ -60,6 +60,17 @@ class SpecsTest(Base):
         d.mkdir(parents=True)
         (d / "tasks.md").write_text(body)
 
+    def test_board_splits_in_progress_from_done(self):
+        self.write_tasks("api", "finished-one", "- [x] 1 a\n- [x] 2 b\n")
+        self.write_tasks("api", "working-one", "- [x] 1 a\n- [ ] 2 next thing\n")
+        text = kp.strip_ansi(kp.render_board("acme", 100))
+        prog, done = text.index("IN PROGRESS  1"), text.index("DONE  1")
+        self.assertLess(prog, done)
+        self.assertLess(prog, text.index("working-one"))
+        self.assertLess(text.index("working-one"), done)
+        self.assertLess(done, text.index("finished-one"))
+        self.assertIn("next thing", text)
+
     def test_counts_done_and_next_and_skips_archive(self):
         self.write_tasks("sms", "add-retry", "## 1\n- [x] 1.1 one\n- [X] 1.2 two\n- [ ] 1.3 three\n- [ ] 1.4 four\n")
         self.write_tasks("sms", "old", "- [ ] x\n", archived=True)
