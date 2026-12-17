@@ -371,3 +371,9 @@ indented under it in the Crew pane, counted in the corner pane, and
 make no cards: they report to their crew member. A helper's blocked
 outside action becomes a card under its crew member's name. The guard
 applies to helpers exactly as to crew.
+
+## Update 2026-12-17: Italian theme
+
+Black background in every pane. Pane borders green, the pane you are in
+red, each pane title led by a small green, white and red flag. Status
+bar black with a tricolore KINGPIN badge; messages red.
