@@ -915,6 +915,65 @@ class UpdateTest(Base):
         self.assertIn("Kingpin: update | update failed: tests", (self.root / "d.log").read_text())
 
 
+class PullRequestTest(Base):
+    def repo(self):
+        r = self.root / "r"
+        r.mkdir()
+        g = lambda *a: subprocess.run(["git", "-C", str(r)] + list(a), check=True, capture_output=True)
+        g("init", "-q", "-b", "main")
+        g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+        g("branch", "feat/base")
+        g("branch", "feat/fsmech-1-ooma-business-info")
+        ch = r / "openspec" / "changes" / "ooma-business-info"
+        ch.mkdir(parents=True)
+        (ch / "tasks.md").write_text("- [ ] 1.1 work on `feat/fsmech-1-ooma-business-info` off `feat/base`,"
+                                     " see `docs/api.md`\n")
+        return r, ch
+
+    def test_branch_is_the_closest_named_one_mentioned(self):
+        r, ch = self.repo()
+        self.assertEqual(kp.branch_for(r, ch), "feat/fsmech-1-ooma-business-info")
+
+    def test_no_branch_mentioned(self):
+        r, ch = self.repo()
+        (ch / "tasks.md").write_text("- [ ] 1.1 see `docs/api.md`\n")
+        self.assertIsNone(kp.branch_for(r, ch))
+
+    def test_status_from_gh(self):
+        calls = []
+
+        def run(args, cwd):
+            calls.append(args)
+            if args[:3] == ["gh", "pr", "list"]:
+                return json.dumps([{"number": 412, "state": "OPEN", "isDraft": False, "url": "u"}])
+            if args[:3] == ["gh", "pr", "checks"]:
+                return json.dumps([{"bucket": "pass"}, {"bucket": "pass"}, {"bucket": "fail"}, {"bucket": "pending"}])
+            return ""
+        st = kp.pr_status(Path("/x"), "feat/a", run)
+        self.assertEqual(st["pr"]["number"], 412)
+        self.assertEqual(st["checks"], {"pass": 2, "fail": 1, "pending": 1})
+        read_only = lambda a: (a[:2] == ["gh", "pr"] and a[2] in ("list", "checks")) or a[:2] == ["git", "rev-parse"]
+        self.assertTrue(all(read_only(a) for a in calls), calls)
+
+    def test_lines(self):
+        self.assertIn("not pushed", kp.strip_ansi(kp.pr_line({"branch": "feat/a", "pushed": False, "pr": None})))
+        self.assertIn("pushed, no pull request",
+                      kp.strip_ansi(kp.pr_line({"branch": "feat/a", "pushed": True, "pr": None})))
+        line = kp.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 412, "state": "OPEN", "isDraft": False},
+                           "checks": {"pass": 2, "fail": 1, "pending": 0}})
+        self.assertIn("PR #412 open", kp.strip_ansi(line))
+        self.assertIn("1 failing", kp.strip_ansi(line))
+        self.assertIn(kp.RED, line)
+        ok = kp.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 9, "state": "MERGED", "isDraft": False},
+                         "checks": {"pass": 3, "fail": 0, "pending": 0}})
+        self.assertIn("merged", kp.strip_ansi(ok))
+        self.assertIn("3 passed", kp.strip_ansi(ok))
+
+    def test_board_shows_cached_status(self):
+        kp.save_pr_cache("acme", {"repo1/c1": {"branch": "feat/a", "pushed": False, "pr": None}})
+        self.assertEqual(kp.load_pr_cache("acme")["repo1/c1"]["branch"], "feat/a")
+
+
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})

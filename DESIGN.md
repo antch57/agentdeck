@@ -466,3 +466,15 @@ launcher runs it in the background with --auto once a week (stamp in
 .last-update, output in update.log); a problem in an automatic run
 becomes a desktop notification. Claude Code is left out: it updates
 itself.
+
+## Update 2026-12-17: pull request and build status
+
+Each spec in the board gets a `code:` line: its branch, then "not
+pushed", "pushed, no pull request", or "PR #n open/draft/merged/closed"
+with its checks (passed green, running yellow, failing red). The branch
+is the one tasks.md (then design.md) mentions that shares most words
+with the change name; file paths are skipped. Status comes from
+read-only calls only (`git rev-parse`, `gh pr list`, `gh pr checks`),
+run in the background at most once a minute and cached in
+state/prs.json, so the board never waits on the network. Kingpin never
+creates or changes pull requests.

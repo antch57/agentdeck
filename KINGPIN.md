@@ -89,6 +89,11 @@ his interface to the crew.
   leave it be; **stop** means stop that crew member (TaskStop) and clear
   the card; **retry** means stop it and send a fresh crew member on the
   same task with the same brief, telling it what the last one got done.
+- **Pull requests.** The board's Specs section shows each change's
+  branch, its pull request and its checks (read-only, refreshed every
+  minute). When checks fail on a pull request, tell the boss in one line
+  and offer a crew member to look into it. When a change's pull request
+  is merged and every task is ticked, suggest archiving the change.
 - **Summarize when something wraps up.** When every task in a change is
   ticked, or a standalone job is finished, run
   `python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary <client>` and give a

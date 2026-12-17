@@ -806,8 +806,121 @@ def find_specs(client):
                     elif nxt is None:
                         nxt = m.group(2).strip()
             out.append({"repo": change.parents[2].name, "change": change.name, "done": done,
-                        "total": total, "next": nxt})
+                        "total": total, "next": nxt, "path": str(change.parents[2]), "dir": str(change)})
     return out
+
+
+# ---------- pull requests (read-only) ----------
+
+BRANCH_REF = re.compile(r"`((?:feat|fix|refactor|chore|docs|style|test|perf|build|ci|revert)/[A-Za-z0-9._/-]+)`")
+
+
+def git_out(args, cwd):
+    try:
+        return subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def branch_for(repo, change_dir):
+    """The change's branch: of the branch names its tasks.md (then design.md) mentions,
+    the one sharing most words with the change name; real branches win ties."""
+    words = set(Path(change_dir).name.split("-"))
+    local = set(git_out(["git", "branch", "--format=%(refname:short)"], repo).split())
+    for doc in ("tasks.md", "design.md"):
+        f = Path(change_dir) / doc
+        if not f.exists():
+            continue
+        names = [n for n in dict.fromkeys(BRANCH_REF.findall(f.read_text(errors="replace")))
+                 if not re.search(r"\.[a-z]+$", n)]  # file paths like docs/api.md are not branches
+        if names:
+            return max(names, key=lambda n: (len(words & set(re.split(r"[-/]", n))), n in local,
+                                             -names.index(n)))
+    return None
+
+
+def pr_status(repo, branch, run=None):
+    """Read-only: is the branch pushed, its pull request, and how its checks stand."""
+    run = run or (lambda args, cwd: git_out(args, cwd))
+    pushed = bool(run(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch], repo).strip())
+    st = {"branch": branch, "pushed": pushed, "pr": None, "checks": None}
+    try:
+        prs = json.loads(run(["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "1",
+                              "--json", "number,state,isDraft,url"], repo) or "[]")
+    except ValueError:
+        prs = []
+    if prs:
+        st["pr"] = prs[0]
+        st["pushed"] = True
+        try:
+            checks = json.loads(run(["gh", "pr", "checks", str(prs[0]["number"]), "--json", "bucket"], repo) or "[]")
+        except ValueError:
+            checks = []
+        st["checks"] = {"pass": 0, "fail": 0, "pending": 0}
+        for c in checks:
+            b = c.get("bucket")
+            key = "fail" if b in ("fail", "cancel") else "pass" if b in ("pass", "skipping") else "pending"
+            st["checks"][key] += 1
+    return st
+
+
+def pr_line(st):
+    br = GREY + st["branch"] + RESET
+    pr = st.get("pr")
+    if not pr:
+        return br + "  " + (YELLOW + "pushed, no pull request" if st.get("pushed") else GREY + "not pushed") + RESET
+    state = {"OPEN": "draft" if pr.get("isDraft") else "open", "MERGED": "merged", "CLOSED": "closed"}.get(
+        pr.get("state"), pr.get("state", "").lower())
+    out = br + "  " + BOLD + "PR #%s %s" % (pr["number"], state) + RESET
+    ch = st.get("checks") or {}
+    if ch.get("fail"):
+        out += "  " + RED + "%d failing" % ch["fail"] + RESET
+    elif ch.get("pending"):
+        out += "  " + YELLOW + "%d running" % ch["pending"] + RESET
+    elif ch.get("pass"):
+        out += "  " + GREEN + "%d passed" % ch["pass"] + RESET
+    return out
+
+
+def pr_cache_file(client):
+    return state_dir(client) / "prs.json"
+
+
+def load_pr_cache(client):
+    try:
+        return json.loads(pr_cache_file(client).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_pr_cache(client, data):
+    tmp = pr_cache_file(client).with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(pr_cache_file(client))
+
+
+def refresh_prs(client):
+    data = {}
+    for sp in find_specs(client):
+        br = branch_for(sp["path"], sp["dir"])
+        if br:
+            data["%s/%s" % (sp["repo"], sp["change"])] = pr_status(sp["path"], br)
+    save_pr_cache(client, data)
+
+
+def refresh_prs_soon(client, every=60):
+    """Refresh the cache in the background at most once a minute, so the board never waits."""
+    f = pr_cache_file(client)
+    stamp = state_dir(client) / "prs.started"
+    newest = max([p.stat().st_mtime for p in (f, stamp) if p.exists()] or [0])
+    if time.time() - newest < every:
+        return
+    stamp.write_text("")
+    try:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "refresh-prs", client],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
 
 
 # ---------- rendering ----------
@@ -974,6 +1087,7 @@ def render_board(client, width):
             lines += render_card(it, width, nexts.get((it.get("repo"), it.get("change"))), now)
     lines.append("")
     specs = find_specs(client)
+    prs = load_pr_cache(client)
     lines.append(header("SPECS  %d open" % len(specs), width))
     if not specs:
         lines.append(GREY + "  no changes in progress" + RESET)
@@ -992,6 +1106,9 @@ def render_board(client, width):
                 lines.append(fit(GREY + ("  next: " if k == 0 else "        ") + RESET + ln, width))
         else:
             lines.append(fit(GREY + "  next: " + RESET + GREEN + "all ticked, ready to finish", width))
+        st = prs.get("%s/%s" % (s["repo"], s["change"]))
+        if st:
+            lines.append(fit(GREY + "  code: " + RESET + pr_line(st), width))
     return "\n".join(fit(ln, width) for ln in lines)
 
 
@@ -1313,6 +1430,7 @@ def main(argv):
     elif cmd == "board":
         def board(cl, w):
             check_quiet(cl)
+            refresh_prs_soon(cl)
             return render_board(cl, w)
         loop(board, client, "--once" in argv)
     elif cmd == "status":
@@ -1340,6 +1458,8 @@ def main(argv):
         return 0 if update_due() else 1
     elif cmd == "mark-updated":
         mark_updated()
+    elif cmd == "refresh-prs":
+        refresh_prs(client)
     elif cmd == "names":
         print(" ".join(free_names(client)))
     elif cmd == "workspace":
