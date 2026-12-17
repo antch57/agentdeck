@@ -381,7 +381,7 @@ bar black with a tricolore KINGPIN badge; messages red.
 ## Update 2026-12-17: the cast
 
 Each named crew member has their own look, color, nickname and lines:
-sal the Cigar, vito the Don (rose, cane), vinnie Gold Chain, rocco the
+sal the Cigar, vito the Gentleman (rose, cane), vinnie Gold Chain, rocco the
 Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
 Newsboy, joey the Kid. Others get a plain fedora in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
@@ -496,3 +496,14 @@ Selecting text in that pane needs Option-drag.
 - The head picks free names with `kp.py names`; that pick is honored
   unless the name is out on a job right now (old cards no longer block it).
 - The terminal tab is titled "KingPin: <client>" (tmux set-titles).
+
+## Update 2026-12-17: crew personalities
+
+KINGPIN.md has a crew table: each named crew member's nickname and
+personality (sal the Cigar, vito the Gentleman, vinnie Gold Chain, rocco
+the Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
+Newsboy, joey the Kid). The head puts it on the second line of each
+brief; crew report in character with facts plain; the head passes
+reports on in his own voice with a few words of their flavor. vito's
+nickname changed from "the Don" to "the Gentleman" so it does not clash
+with the head.

@@ -1255,8 +1255,8 @@ def c256(n):
 CAST = {
     "sal":     ("the Cigar",    34,  ["  ___  ", " _|_|_ ", " (o_o)=", " /|_|\\ ", "  / \\  "],
                 ["It's handled, boss.", "Light me up when it's done."]),
-    "vito":    ("the Don",      160, [" _____ ", " |___| ", " (-_-) ", " /|@|\\ ", "  / \\| "],
-                ["Respect the process.", "Like my father before me."]),
+    "vito":    ("the Gentleman", 160, [" _____ ", " |___| ", " (-_-) ", " /|@|\\ ", "  / \\| "],
+                ["Respect the process.", "By the book, always."]),
     "vinnie":  ("Gold Chain",   220, ["       ", "  ___, ", " (^_^) ", " /|$|\\ ", "  / \\  "],
                 ["Easy money, boss.", "I got a guy for that."]),
     "rocco":   ("the Muscle",   33,  ["       ", "  ,-,  ", " (=_=) ", "[/###\\]", "  | |  "],
