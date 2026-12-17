@@ -391,4 +391,4 @@ like their boss.
 Helpers of helpers (third level) show nested under their helper (sal IV),
 and their blocked actions file under the top crew member.
 
-Helper depth is pinned to 3 (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH) in each client profile.
+Helper limits follow Claude Code's defaults (3 levels deep, at least 20 at once); profiles set neither.

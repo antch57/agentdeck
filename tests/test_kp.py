@@ -317,10 +317,11 @@ class NewClientTest(Base):
         os.environ.pop("KP_WORKSPACES", None)
         super().tearDown()
 
-    def test_new_client_pins_helper_depth_to_three(self):
+    def test_new_client_follows_claudes_helper_limits(self):
         kp.init_client("acme2")
         cfg = json.loads((self.root / "clients" / "acme2" / ".claude" / "settings.json").read_text())
-        self.assertEqual(cfg["env"]["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"], "3")
+        self.assertNotIn("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", cfg["env"])
+        self.assertNotIn("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", cfg["env"])
 
     def test_workspace_follows_client_name(self):
         self.assertEqual(kp.workspace("foobar"), str(self.ws_home / "foobar"))

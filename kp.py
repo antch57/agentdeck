@@ -143,7 +143,7 @@ def init_client(client):
                          "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
-            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "3"},
+            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
             # Lets the status bar's `claude mcp list` (run in the profile folder) see real status
             # instead of "pending approval" for connectors added later.
             "enableAllProjectMcpServers": True,
