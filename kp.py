@@ -856,7 +856,7 @@ def mark_lost(client):
         append(client, {"type": "lost"})
 
 
-# The four crew roles (crew/<role>.md) and the team that does each.
+# The four crew roles (sub_agents/<role>.md) and the team that does each.
 TEAMS = {
     "spec": ("Specification", ["vito", "nicky"],
              "Clarify requirements and document decisions precisely."),
@@ -886,9 +886,9 @@ def free_names(client, role=None):
 
 
 def agents_json(client):
-    """The four crew roles for `claude --agents`: each crew/<role>.md (frontmatter plus body)
-    followed by the shared crew/RULES.md and the team table."""
-    d = Path(__file__).resolve().parent / "crew"
+    """The four crew roles for `claude --agents`: each sub_agents/<role>.md (frontmatter plus body)
+    followed by the shared sub_agents/RULES.md and the team table."""
+    d = Path(__file__).resolve().parent / "sub_agents"
     rules = (d / "RULES.md").read_text()
     teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
                       for role, (t, names, att) in TEAMS.items())

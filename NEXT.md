@@ -9,7 +9,7 @@ first for how everything works today.
   to crew; you only talk to him.
 - Crew go out as four roles, one team each: spec (Specification),
   builder (Implementation), reviewer (Review), scout (Research, on
-  Sonnet). Rules live in `crew/`, loaded with `claude --agents`.
+  Sonnet). Rules live in `sub_agents/`, loaded with `claude --agents`.
 - Go mode: an approved change's tasks run back to back; AgentDeck stops
   for failures, questions, outward or hard-to-undo steps, and the end.
 - Memory: open threads go to the ledger (board section OPEN THREADS), handed

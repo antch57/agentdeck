@@ -543,8 +543,8 @@ no longer sits between the changes still moving.
 
 - Crew roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(kp.py agents-json <client>)"`. Each is
-  crew/<role>.md (frontmatter: description, disallowedTools) plus the
-  shared crew/RULES.md and the team table. Roles: spec (Specification:
+  sub_agents/<role>.md (frontmatter: description, disallowedTools) plus the
+  shared sub_agents/RULES.md and the team table. Roles: spec (Specification:
   vito, nicky), builder (Implementation: rocco, frankie, sal, gino, benny, dom,
   luca), reviewer (Review: tony, paulie; no edit tools), scout (Research:
   vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
@@ -573,7 +573,7 @@ no longer sits between the changes still moving.
   covers what and why, not these.
 - `kp.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending crew.
-- Scouts run on sonnet (`model:` in crew/scout.md); everyone else on
+- Scouts run on sonnet (`model:` in sub_agents/scout.md); everyone else on
   Claude's default.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
   to back. AgentDeck stops and asks on failure, questions, blocks, red
@@ -606,7 +606,7 @@ After the restart the head (continuing his long chat) still sent 7 of 8
 crew as general-purpose, so they never got the role rules or the feedback
 book. The hook now refuses a head launch whose first line is a crew
 header unless subagent_type is a role, and names the role to use.
-Helpers and non-crew agents are unaffected. crew/RULES.md replaces "keep
+Helpers and non-crew agents are unaffected. sub_agents/RULES.md replaces "keep
 it occasional" with a feedback round before every RESULT line: read the
 book, answer what is aimed at you, file one new feedback about someone
 else's work (style counts), pass only if you saw none.

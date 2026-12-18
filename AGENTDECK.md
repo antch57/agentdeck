@@ -245,7 +245,7 @@ the team gets better.
     task against a spec scenario"). Do not change it yourself: put it
     on the board for the user with
     `python3 /path/to/agentdeck/kp.py wait <client> "rule change for <role>: <the one line>"`,
-    and edit `crew/<role>.md` or `crew/RULES.md` only after he says go.
+    and edit `sub_agents/<role>.md` or `sub_agents/RULES.md` only after he says go.
   - `nothing`: style or ego, no lesson.
 
   `python3 /path/to/agentdeck/kp.py settle <client> <number> <note|brief|rule|nothing> "<the lesson in one line>"`.
@@ -256,7 +256,7 @@ the team gets better.
   (the same team, the same kind of miss), and bring the user one or two
   proposed fixes as rule-change cards. Then mark it done:
   `python3 /path/to/agentdeck/kp.py sitdown <client>`.
-- **AgentDeck's own files** (AGENTDECK.md, `crew/`, `kp.py`, the profiles)
+- **AgentDeck's own files** (AGENTDECK.md, `sub_agents/`, `kp.py`, the profiles)
   change only with the user's yes; AgentDeck asks him before any edit to
   them goes through.
 

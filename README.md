@@ -160,7 +160,7 @@ bin/update
 | `bin/agentdeck` | Main launcher and tmux layout |
 | `bin/update` | Dependency, notifier, and pane updater |
 | `clients/` | Default client profiles and local configuration |
-| `crew/` | Crew roles and operating rules |
+| `sub_agents/` | Crew roles and operating rules |
 | `tests/` | Python test suite |
 | `DESIGN.md` | Architecture and behavior |
 | `NEXT.md` | Current handoff and priorities |

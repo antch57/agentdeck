@@ -1373,7 +1373,7 @@ class LearningTest(Base):
     def test_head_editing_agentdeck_files_asks_the_boss(self):
         root = str(Path(kp.__file__).resolve().parent)
         ask = lambda **kw: json.loads(run_hook(self.root, dict(hook_event_name="PreToolUse", **kw)) or "{}")
-        d = ask(tool_name="Edit", tool_input={"file_path": root + "/crew/spec.md"})
+        d = ask(tool_name="Edit", tool_input={"file_path": root + "/sub_agents/spec.md"})
         self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
         d = ask(tool_name="Bash", tool_input={"command": "cd %s && python3 - <<'EOF'\nopen('kp.py','w')\nEOF" % root})
         self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
