@@ -11,6 +11,9 @@ Usage:
   agentdeck.py clear <client> <id|all>. Clear items by crew name or agentdeck id (k1)
   agentdeck.py names <client>           Crew names free to use
   agentdeck.py summary <client>         Finished work grouped by repo and change
+  agentdeck.py launch-head <client> <prompt-file> [--fresh]
+                                      Start the configured AI harness
+  agentdeck.py install-hooks           Install the global Copilot hook
   agentdeck.py init <client>            Create a default profile for a client
   agentdeck.py clients                  List clients
   agentdeck.py profile-home             Print the configured profile directory
@@ -164,7 +167,8 @@ def config(client):
 
 def workspaces_home():
     return expand(os.environ.get("AGENTDECK_WORKSPACES") or
-                  settings().get("workspaces") or "~/da_lab/clients")
+                  settings().get("workspaces") or settings().get("workspaces_dir") or
+                  "~/da_lab/clients")
 
 
 def expand(p):
@@ -213,7 +217,8 @@ NEW_CLIENT_MD = """# AgentDeck: {client}
 You are **AgentDeck**, the orchestration assistant for the client {client}. The user talks to you in
 the left pane of the agentdeck tmux window and you send out **crew**
 (background subagents) to do the work. His global rules in
-`~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
+the configured harness and AgentDeck profile apply in full, to you and to
+every crew member.
 
 Starting `agentdeck {client}` counts as Anthony naming the client: do not
 ask which client he is working for.
@@ -235,9 +240,12 @@ specs in progress. Then ask what he wants to work on.
 
 
 def role_prompt(client):
-    """The client's CLAUDE.md with its @imports inlined, for --append-system-prompt."""
+    """The client's profile prompt with its @imports inlined."""
+    profile = client_dir(client) / "AGENT.md"
+    if not profile.exists():
+        profile = client_dir(client) / "CLAUDE.md"
     out = []
-    for line in (client_dir(client) / "CLAUDE.md").read_text().splitlines():
+    for line in profile.read_text().splitlines():
         if line.startswith("@") and Path(os.path.expanduser(line[1:].strip())).is_file():
             out.append(Path(os.path.expanduser(line[1:].strip())).read_text())
         else:
@@ -245,51 +253,144 @@ def role_prompt(client):
     return "\n".join(out) + "\n\n## Active personality\n\n" + personality_text() + "\n"
 
 
+def harness_name(client):
+    """Return the configured AI harness name for this client."""
+    return config(client).get("harness") or settings().get("harness") or "claude"
+
+
+def harness_command(client, prompt_file, fresh=False):
+    """Build a harness command without assuming every harness is Claude Code."""
+    name = harness_name(client)
+    if name == "claude":
+        args = ["claude"]
+        if not fresh and has_chat(client):
+            args.append("--continue")
+        args += ["--agents", agents_json(client),
+                 "--settings", str(client_dir(client) / ".claude" / "settings.json"),
+                 "--mcp-config", str(client_dir(client) / ".mcp.json"),
+                 "--append-system-prompt", Path(prompt_file).read_text()]
+        return args
+    if name == "copilot" and not (config(client).get("harness_command") or
+                                  settings().get("harness_command")):
+        return ["copilot", "--add-dir", workspace(client)]
+    command = config(client).get("harness_command") or settings().get("harness_command")
+    if not command:
+        raise RuntimeError("harness %r needs a harness_command in AgentDeck config" % name)
+    import shlex
+    parts = shlex.split(command) if isinstance(command, str) else list(command)
+    prompt_text = Path(prompt_file).read_text()
+    values = {"client": client, "workspace": workspace(client), "prompt": str(prompt_file),
+              "prompt_text": prompt_text, "personality": personality_name()}
+    return [str(part).format(**values) for part in parts]
+
+
+def launch_head(client, prompt_file, fresh=False):
+    command = harness_command(client, prompt_file, fresh=fresh)
+    os.chdir(workspace(client))
+    os.execvp(command[0], command)
+
+
 def profile_hooks(client):
-    """The hooks every client profile registers, all calling `agentdeck.py hook <client>`."""
-    hook = {"type": "command", "command": "python3 %s hook %s" % (Path(__file__).resolve(), client), "timeout": 10}
-    return {"PreToolUse": [{"matcher": "*", "hooks": [hook]}],
-            "PostToolUse": [{"matcher": "Agent|Task", "hooks": [hook]}],
-            "SubagentStart": [{"hooks": [hook]}], "SubagentStop": [{"hooks": [hook]}],
-            "SessionStart": [{"hooks": [hook]}]}
+    """Return Copilot-compatible repository hooks for this client."""
+    command = "python3 %s hook %s" % (Path(__file__).resolve(), client)
+    return {
+        "PreToolUse": [{"type": "command", "command": command, "matcher": ".*", "timeoutSec": 10}],
+        "PostToolUse": [{"type": "command", "command": command, "matcher": "Agent|Task", "timeoutSec": 10}],
+        "SubagentStart": [{"type": "command", "command": command, "timeoutSec": 10}],
+        "SubagentStop": [{"type": "command", "command": command, "timeoutSec": 10}],
+        "SessionStart": [{"type": "command", "command": command, "timeoutSec": 10}],
+    }
+
+
+def copilot_home():
+    return Path(os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot"))
+
+
+def install_copilot_hooks():
+    """Install one global hook that routes events to the matching AgentDeck client."""
+    destination = copilot_home() / "hooks" / "agentdeck.json"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    command = "python3 %s hook-auto" % str(Path(__file__).resolve())
+    hooks = {event: [{"type": "command", "command": command,
+                      **({"matcher": ".*"} if event == "PreToolUse" else {}),
+                      "timeoutSec": 10}]
+             for event in ("PreToolUse", "PostToolUse", "SubagentStart",
+                           "SubagentStop", "SessionStart")}
+    destination.write_text(json.dumps({"version": 1, "hooks": hooks}, indent=2) + "\n")
+    return destination
+
+
+def client_for_path(path):
+    """Find the AgentDeck client whose workspace contains path."""
+    target = Path(path).expanduser().resolve()
+    matches = []
+    for name in clients():
+        try:
+            workspace_path = Path(workspace(name)).expanduser().resolve()
+            target.relative_to(workspace_path)
+            matches.append((len(workspace_path.parts), name))
+        except ValueError:
+            continue
+    return max(matches)[1] if matches else None
+
+
+def handle_auto_hook(raw):
+    data = json.loads(raw)
+    client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
+    if not client:
+        return None
+    return handle_hook(client, data)
 
 
 def init_client(client):
     """Create a default profile for a client. Never overwrites existing files."""
     c = client_dir(client)
-    (c / ".claude").mkdir(parents=True, exist_ok=True)
+    c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(Path(__file__).resolve())
     ws = workspace(client)
-    hook = {"type": "command", "command": "python3 %s hook %s" % (agentdeck, client), "timeout": 10}
-    plugins = {k: k.startswith("superpowers@") for k in installed_plugins()}
-    plugins.setdefault("superpowers@claude-plugins-official", True)
+    harness = settings().get("harness") or "claude"
     files = {
-        "agentdeck.json": {"quiet_minutes": 10, "desktop_notifications": True,
+        "agentdeck.json": {"harness": harness,
+                           "quiet_minutes": 10, "desktop_notifications": True,
                            "connectors": [], "allowed_mcp_prefixes": []},
         ".mcp.json": {"mcpServers": {}},
-        ".claude/settings.json": {
-            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
-            # Lets the status bar's `claude mcp list` (run in the profile folder) see real status
-            # instead of "pending approval" for connectors added later.
-            "enableAllProjectMcpServers": True,
-            "enabledPlugins": dict(sorted(plugins.items())),
-            "permissions": {
-                "allow": ["Edit(%s/projects/*/worktrees/**)" % ws, "Write(%s/projects/*/worktrees/**)" % ws,
-                          "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
-                          "Write(%s/projects/*/repos/*/openspec/**)" % ws,
-                          "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
-                          "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
-                          "Bash(python3 %s *)" % agentdeck],
-                "additionalDirectories": [ws]},
-            "hooks": profile_hooks(client)},
     }
     for name, data in files.items():
         f = c / name
         if not f.exists():
             f.write_text(json.dumps(data, indent=2) + "\n")
-    md = c / "CLAUDE.md"
+    if harness == "copilot":
+        Path(ws).mkdir(parents=True, exist_ok=True)
+        workspace_mcp = Path(ws) / ".mcp.json"
+        if not workspace_mcp.exists():
+            workspace_mcp.write_text(json.dumps({"mcpServers": {}}, indent=2) + "\n")
+    elif harness == "claude":
+        plugins = {k: k.startswith("superpowers@") for k in installed_plugins()}
+        plugins.setdefault("superpowers@claude-plugins-official", True)
+        claude_settings = c / ".claude" / "settings.json"
+        claude_settings.parent.mkdir(parents=True, exist_ok=True)
+        if not claude_settings.exists():
+            claude_settings.write_text(json.dumps({
+                "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
+                "enableAllProjectMcpServers": True,
+                "enabledPlugins": dict(sorted(plugins.items())),
+                "permissions": {
+                    "allow": ["Edit(%s/projects/*/worktrees/**)" % ws, "Write(%s/projects/*/worktrees/**)" % ws,
+                              "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
+                              "Write(%s/projects/*/repos/*/openspec/**)" % ws,
+                              "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
+                              "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
+                              "Bash(python3 %s *)" % agentdeck],
+                    "additionalDirectories": [ws]},
+                "hooks": profile_hooks(client)
+            }, indent=2) + "\n")
+    md = c / "AGENT.md"
     if not md.exists():
         md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, agentdeck=Path(agentdeck).parent))
+    if harness == "copilot":
+        instructions = Path(ws) / "AGENTS.md"
+        if not instructions.exists():
+            instructions.write_text(role_prompt(client))
     return c
 
 
@@ -1751,10 +1852,14 @@ def render_status(client):
         color = {"ok": "green", "auth": "yellow", "pending": "yellow"}.get(st, "red" if st != "?" else "colour244")
         word = {"ok": "ok", "auth": "login", "pending": "approve", "off": "off"}.get(st, "down" if st != "?" else "...")
         parts.append("%s #[fg=%s]%s#[fg=default]" % (short_name(name), color, word))
+    settings = {}
+    settings_file = (client_dir(client) / ".claude" / "settings.json"
+                     if harness_name(client) == "claude"
+                     else Path(workspace(client)) / ".github" / "copilot" / "settings.json")
     try:
-        settings = json.loads((client_dir(client) / ".claude" / "settings.json").read_text())
+        settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
-        settings = {}
+        pass
     plugins = [k.split("@")[0] for k, v in settings.get("enabledPlugins", {}).items() if v]
     n = len(waiting_items(client))
     wait = "#[fg=colour214,bold]%d waiting#[default]" % n if n else "#[fg=colour244]0 waiting#[default]"
@@ -2094,6 +2199,25 @@ def main(argv):
             return 0
         print("usage: agentdeck.py personality [list|use <name>|create <name>|install <file.md>]")
         return 1
+    if cmd == "launch-head":
+        if len(argv) < 4:
+            print("usage: agentdeck.py launch-head <client> <prompt-file> [--fresh]")
+            return 1
+        launch_head(argv[2], argv[3], fresh="--fresh" in argv)
+        return 0
+    if cmd == "install-hooks":
+        print(install_copilot_hooks())
+        return 0
+    if cmd == "hook-auto":
+        raw = sys.stdin.read()
+        try:
+            out = handle_auto_hook(raw)
+            if out:
+                print(json.dumps(out))
+        except Exception as exc:
+            print("agentdeck hook-auto: %s" % exc, file=sys.stderr)
+            return 1
+        return 0
     client = argv[2]
     if cmd == "hook":
         raw = sys.stdin.read()

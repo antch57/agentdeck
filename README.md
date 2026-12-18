@@ -1,15 +1,17 @@
 # AgentDeck
 
-AgentDeck is a macOS workspace for coordinating Claude Code work. You talk
+AgentDeck is a macOS workspace for coordinating AI harnesses. You talk
 to one head agent; it delegates work to focused sub-agent groups, combines
 their reports, and gives you a concise readout. The tmux layout shows the
 head agent, active groups, board, waiting items, and feedback log.
 
 ## Quick start
 
-### 1. Install Claude Code
+### 1. Install an AI harness
 
-Install Claude Code using its [official instructions](https://docs.anthropic.com/en/docs/claude-code/quickstart).
+AgentDeck uses Claude Code by default, but can launch another CLI harness
+through a configured command template. Install the harness you want to use
+before launching a client.
 
 ### 2. Clone and install AgentDeck
 
@@ -21,10 +23,10 @@ cd ~/da_lab/tooling/agentdeck
 
 The installer:
 
-- checks for Python 3, Git, tmux, GitHub CLI (`gh`), and Claude Code;
+- checks for Python 3, Git, tmux, and GitHub CLI (`gh`);
 - installs missing Homebrew-managed tools;
 - links the `agentdeck` command into `~/bin`; and
-- never changes client state, workspaces, credentials, or Claude state.
+- never changes client state, workspaces, credentials, or harness state.
 
 It is safe to run again. Check an existing installation without changing
 anything:
@@ -63,17 +65,28 @@ mkdir -p ~/.agentdeck
 cat > ~/.agentdeck/config.json <<'JSON'
 {
   "home": "~/.agentdeck/profiles",
-  "workspaces": "~/agentdeck-workspaces"
+  "workspaces": "~/agentdeck-workspaces",
+  "harness": "claude"
 }
 JSON
 ```
 
 `home` contains each client's profile, connector settings, and local state.
 `workspaces` contains the client workspaces. A checkout-local
-`.agentdeck/config.json` is also supported. Environment variables
-`AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override the JSON settings, which
-override the backward-compatible defaults: profiles in `clients/` in the
-checkout and workspaces in `~/da_lab/clients/`.
+`.agentdeck/config.json` is also supported.
+
+Configuration precedence, from strongest to weakest, is:
+
+1. Per-client values in `<home>/<client>/agentdeck.json`.
+2. Environment variables such as `AGENTDECK_HOME` and
+   `AGENTDECK_WORKSPACES`.
+3. The selected global JSON file.
+4. Built-in defaults.
+
+The global JSON file is selected by `AGENTDECK_CONFIG`, then
+`~/.agentdeck/config.json`, then `.agentdeck/config.json` in the checkout.
+The legacy global key `workspaces_dir` is accepted as an alias for
+`workspaces`.
 
 ### Global config options
 
@@ -82,12 +95,17 @@ checkout and workspaces in `~/da_lab/clients/`.
 | `home` | Directory containing client profiles and state | `<checkout>/clients` |
 | `workspaces` | Directory containing client workspaces | `~/da_lab/clients` |
 | `personality` | Built-in name or path to a Markdown personality file | `default` |
+| `harness` | Default harness adapter name | `claude` |
+| `harness_command` | Command template for non-Claude harnesses | unset |
 
-Paths may use `~`. Environment variables take precedence:
+Paths may use `~`. These environment variables override the corresponding
+global JSON values:
 
 ```sh
+AGENTDECK_CONFIG=/another/config.json
 AGENTDECK_HOME=/another/profile/root
 AGENTDECK_WORKSPACES=/another/workspace/root
+AGENTDECK_PERSONALITY=focused
 ```
 
 ## Choose a personality
@@ -133,7 +151,7 @@ Create a client workspace, then launch the client:
 mkdir -p "$HOME/agentdeck-workspaces/<client>/projects"
 agentdeck                  # list clients
 agentdeck <client>         # open or reattach the client
-agentdeck <client> fresh   # start a new Claude conversation
+agentdeck <client> fresh   # start a new conversation with the configured harness
 agentdeck <client> stop    # stop the client session
 ```
 
@@ -144,10 +162,12 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 
 ### Per-client config
 
-Each client has an `agentdeck.json` inside the configured `home` directory:
+Each client has an `agentdeck.json` inside the configured `home` directory.
+Create or edit it after the client has been initialized:
 
 ```json
 {
+  "harness": "claude",
   "workspace": "~/workspaces/special-client",
   "quiet_minutes": 10,
   "desktop_notifications": true,
@@ -161,15 +181,109 @@ Each client has an `agentdeck.json` inside the configured `home` directory:
 | Key | Purpose | Default |
 | --- | --- | --- |
 | `workspace` | Override this client's workspace path | `<workspaces>/<client>` |
+| `harness` | Harness adapter used to launch the head agent | global `harness` |
+| `harness_command` | List or shell-like command template for a custom harness | global `harness_command` |
 | `quiet_minutes` | Minutes before inactive crew creates a waiting card | `10` |
 | `desktop_notifications` | Enable desktop notifications for waiting cards | `true` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
 
-The generated client directory also contains `.mcp.json` for MCP server
-definitions and `.claude/settings.json` for Claude Code permissions and hooks.
+The generated client directory contains the generic `AGENT.md` profile.
+For Copilot, the workspace receives `.mcp.json`, and AgentDeck's lifecycle
+hooks are installed globally under `~/.copilot/hooks/`. Install or refresh
+that hook with:
+
+```sh
+python3 agentdeck.py install-hooks
+```
+
+The installer runs this registration automatically when Copilot is installed.
+The hook is global to Copilot, then routes events to the matching AgentDeck
+client by workspace path. This keeps hook behavior out of individual
+repositories while still allowing each client to have separate state and
+rules.
+
+Copilot also supports native `AGENTS.md` instructions if you add them to a
+project. Claude-specific
+`.claude/settings.json` is generated only when a client explicitly selects
+the Claude adapter.
 Keep credentials in environment variables or the MCP configuration mechanism;
 do not commit secrets.
+
+### Harness adapters
+
+Claude Code is the built-in adapter and remains the default. A custom CLI can
+be launched without changing the orchestration model by setting a command
+template. Templates are executed directly (not through a shell) and support
+`{client}`, `{workspace}`, `{prompt}` (the generated prompt file),
+`{prompt_text}` (the prompt contents), and `{personality}`:
+
+```json
+{
+  "harness": "custom",
+  "harness_command": [
+    "my-agent",
+    "--system-prompt-file", "{prompt}",
+    "--workspace", "{workspace}"
+  ]
+}
+```
+
+Use `{prompt}` when the harness accepts a prompt file, or `{prompt_text}` when
+it accepts the prompt as an argument. Templates are argument lists (or a
+shell-like string split with `shlex`); shell operators, pipes, and command
+substitution are not evaluated. The executable must be installed and available
+on `PATH`.
+
+The harness must provide its own agent/tool capabilities. AgentDeck supplies
+the head-agent prompt and workspace context while retaining the same group
+structure, personality, approvals, and reporting rules. Claude-specific hooks,
+MCP status, and native agent definitions are only active for the Claude
+adapter.
+
+For Copilot, omit `harness_command`. AgentDeck starts Copilot in persistent
+interactive mode with `--add-dir` and writes the client-specific prompt to
+the workspace's native `AGENTS.md`. Do not use Copilot's `--prompt` option for
+the head launcher; that mode is one-shot and exits after answering.
+
+### Harness adapter model
+
+Harness integration is intentionally split from the orchestration core:
+
+| Adapter responsibility | AgentDeck core responsibility |
+| --- | --- |
+| Launch command and prompt injection | Client/workspace resolution |
+| Global or project hook registration | Safety guards and event state |
+| Harness-specific agents and permissions | Groups, personalities, and reporting |
+| MCP/status integration | Board, waiting items, and notifications |
+
+Copilot currently uses the global hook at `~/.copilot/hooks/agentdeck.json`.
+Future harness adapters can register the same `hook-auto` endpoint through
+their own plugin or global configuration mechanism without changing the
+orchestration rules.
+
+### Install as a harness plugin
+
+The repository includes a Copilot marketplace catalog and a Claude plugin
+manifest. Once this repository is published, Copilot users can install it
+without cloning the project:
+
+```sh
+copilot plugin marketplace add antch57/agentdeck
+copilot plugin install agentdeck@agentdeck
+```
+
+For local development, load the repository directly:
+
+```sh
+copilot --plugin-dir .
+```
+
+The same repository includes Claude's plugin metadata under
+`.claude-plugin/`. The shared agent, skill, and hook behavior lives at the
+plugin root; each harness reads its own manifest and hook format. The
+standalone `install.sh` remains available for the tmux launcher and local
+runtime, while plugin installation supplies harness-native integration.
 
 ## How the agent structure works
 
@@ -234,9 +348,10 @@ Add `~/bin` to `PATH`, then start a new shell:
 export PATH="$HOME/bin:$PATH"
 ```
 
-**The installer reports that Claude Code is missing**
+**A configured harness cannot be started**
 
-Install Claude Code using the official instructions, then rerun:
+Check the command in `harness_command` (or install the selected harness), then
+rerun:
 
 ```sh
 ./install.sh --check

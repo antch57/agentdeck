@@ -1,0 +1,26 @@
+{
+  "name": "agentdeck",
+  "metadata": {
+    "description": "AgentDeck orchestration for Copilot CLI and compatible agent clients.",
+    "version": "0.1.0"
+  },
+  "owner": {
+    "name": "antch57"
+  },
+  "plugins": [
+    {
+      "name": "agentdeck",
+      "description": "A calm head agent that coordinates research, design, build, review, QA, security, documentation, release, integrations, and triage groups.",
+      "version": "0.1.0",
+      "repository": "https://github.com/antch57/agentdeck",
+      "license": "MIT",
+      "keywords": [
+        "agent-orchestration",
+        "multi-agent",
+        "sub-agents",
+        "workflow"
+      ],
+      "source": "."
+    }
+  ]
+}

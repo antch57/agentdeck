@@ -10,7 +10,9 @@ first for how everything works today.
 - Sub-agents go out as ten groups, one type of work each: design (Design),
   build (Build), review (Review), research (Research), QA, security,
   documentation, release, integrations, and triage. Research may use Sonnet.
-  Group rules live in `sub_agents/`, loaded with `claude --agents`.
+  Group rules live in `sub_agents/`; the Claude adapter loads them with
+  `claude --agents`, while other harnesses receive the shared head prompt
+  through their configured command template.
 - Go mode: an approved change's tasks run back to back; AgentDeck stops
   for failures, questions, outward or hard-to-undo steps, and the end.
 - Memory: open threads go to the ledger (board section OPEN THREADS), handed
@@ -23,7 +25,7 @@ first for how everything works today.
 - Safety: crew are blocked from anything outward. AgentDeck's outward
   or destructive actions, repo code edits and AgentDeck file edits make
   Claude Code ask the user, even in auto mode.
-- 142 tests, all passing: `python3 -m unittest tests.test_kp`.
+- 147 tests, all passing: `python3 -m unittest tests.test_agentdeck`.
 
 ## Next, in order
 
@@ -73,10 +75,10 @@ where the time goes.
 
 ## On a new laptop
 
-AgentDeck runs on macOS and expects Python 3, Git, tmux, GitHub CLI (`gh`)
-and Claude Code. Homebrew is used for missing command-line tools and the
-optional `terminal-notifier`. Install Claude Code separately using its current
-official instructions.
+AgentDeck runs on macOS and expects Python 3, Git, tmux, and GitHub CLI (`gh`).
+Homebrew is used for missing command-line tools and the optional
+`terminal-notifier`. Install the AI harness selected in AgentDeck config; Claude
+Code remains the default adapter.
 
 Client profiles do not have to live in the checkout. Put `home` and
 `workspaces` in `~/.agentdeck/config.json` (or a checkout-local

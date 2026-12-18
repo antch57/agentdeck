@@ -16,13 +16,13 @@ import agentdeck  # noqa: E402
 def make_client(root):
     c = Path(root) / "clients" / "acme"
     (c / "state").mkdir(parents=True)
-    (c / ".claude").mkdir()
+    (c / ".github" / "copilot").mkdir(parents=True)
     (c / "agentdeck.json").write_text(json.dumps({
         "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
         "allowed_mcp_prefixes": ["mcp__atlassian__"],
     }))
-    (c / ".claude" / "settings.json").write_text(json.dumps({
+    (c / ".github" / "copilot" / "settings.json").write_text(json.dumps({
         "enabledPlugins": {"superpowers@x": True, "datadog@x": False}
     }))
     return c
@@ -50,6 +50,9 @@ class Base(unittest.TestCase):
         self.repos.mkdir(parents=True)
         self.client = make_client(self.root)
         os.environ["AGENTDECK_ROOT"] = str(self.root)
+        self.global_config = self.root / "config.json"
+        self.global_config.write_text("{}")
+        os.environ["AGENTDECK_CONFIG"] = str(self.global_config)
         os.environ["AGENTDECK_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
         os.environ["AGENTDECK_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
 
@@ -332,6 +335,7 @@ class StackingTest(Base):
 class NewClientTest(Base):
     def setUp(self):
         super().setUp()
+        self.global_config.write_text(json.dumps({"harness": "copilot"}))
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
         os.environ["AGENTDECK_WORKSPACES"] = str(self.ws_home)
@@ -340,11 +344,10 @@ class NewClientTest(Base):
         os.environ.pop("AGENTDECK_WORKSPACES", None)
         super().tearDown()
 
-    def test_new_client_follows_claudes_helper_limits(self):
+    def test_new_client_creates_workspace_mcp_config(self):
         agentdeck.init_client("acme2")
-        cfg = json.loads((self.root / "clients" / "acme2" / ".claude" / "settings.json").read_text())
-        self.assertNotIn("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", cfg["env"])
-        self.assertNotIn("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", cfg["env"])
+        cfg = json.loads((self.root / "da_lab_clients" / "acme2" / ".mcp.json").read_text())
+        self.assertEqual(cfg, {"mcpServers": {}})
 
     def test_workspace_follows_client_name(self):
         self.assertEqual(agentdeck.workspace("foobar"), str(self.ws_home / "foobar"))
@@ -376,19 +379,13 @@ class NewClientTest(Base):
     def test_init_creates_a_working_profile(self):
         agentdeck.init_client("foobar")
         c = self.root / "clients" / "foobar"
-        settings = json.loads((c / ".claude" / "settings.json").read_text())
-        hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertTrue(hook.endswith("agentdeck.py hook foobar"))
-        plugins = settings["enabledPlugins"]
-        self.assertTrue(any(k.startswith("superpowers@") and v for k, v in plugins.items()))
-        self.assertTrue(all(not v for k, v in plugins.items()
-                            if not k.startswith("superpowers@")))
-        self.assertIn(str(self.ws_home / "foobar"), " ".join(settings["permissions"]["additionalDirectories"]))
-        md = (c / "CLAUDE.md").read_text()
+        md = (c / "AGENT.md").read_text()
         self.assertIn("foobar", md)
         self.assertIn("AGENTDECK.md", md)
+        self.assertTrue((self.ws_home / "foobar" / "AGENTS.md").exists())
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
-        self.assertTrue(settings["enableAllProjectMcpServers"])
+        self.assertEqual(json.loads((self.ws_home / "foobar" / ".mcp.json").read_text()),
+                         {"mcpServers": {}})
         self.assertEqual(agentdeck.config("foobar")["connectors"], [])
         self.assertEqual(agentdeck.find_specs("foobar"), [])
 
@@ -411,9 +408,59 @@ class NewClientTest(Base):
         finally:
             os.environ.pop("AGENTDECK_PERSONALITY", None)
 
+    def test_custom_harness_command_uses_safe_template_arguments(self):
+        (self.client / "agentdeck.json").write_text(json.dumps({
+            "harness": "custom",
+            "workspace": str(self.root / "ws"),
+            "harness_command": [
+                "my-agent", "--prompt-file", "{prompt}",
+                "--workspace", "{workspace}", "--client", "{client}"
+            ],
+        }))
+        prompt = self.root / "prompt.md"
+        prompt.write_text("head prompt")
+        self.assertEqual(agentdeck.harness_name("acme"), "custom")
+        self.assertEqual(agentdeck.harness_command("acme", prompt), [
+            "my-agent", "--prompt-file", str(prompt),
+            "--workspace", str(self.root / "ws"),
+            "--client", "acme",
+        ])
+
+    def test_custom_harness_command_can_inline_prompt_text(self):
+        (self.client / "agentdeck.json").write_text(json.dumps({
+            "harness": "opencode",
+            "harness_command": ["opencode", "--prompt", "{prompt_text}"],
+        }))
+        prompt = self.root / "prompt.md"
+        prompt.write_text("head prompt")
+        self.assertEqual(agentdeck.harness_command("acme", prompt),
+                         ["opencode", "--prompt", "head prompt"])
+
+    def test_copilot_uses_persistent_interactive_mode(self):
+        (self.client / "agentdeck.json").write_text(json.dumps({"harness": "copilot"}))
+        self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md"),
+                         ["copilot", "--add-dir", agentdeck.workspace("acme")])
+
+    def test_legacy_workspaces_dir_is_supported(self):
+        config = self.root / "settings.json"
+        config.write_text(json.dumps({"workspaces_dir": str(self.root / "legacy-workspaces")}))
+        os.environ["AGENTDECK_CONFIG"] = str(config)
+        os.environ.pop("AGENTDECK_WORKSPACES", None)
+        self.assertEqual(agentdeck.workspaces_home(), str(self.root / "legacy-workspaces"))
+
+    def test_claude_remains_the_default_harness_command(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        prompt = self.root / "prompt.md"
+        prompt.write_text("head prompt")
+        command = agentdeck.harness_command("acme", prompt, fresh=True)
+        self.assertEqual(command[0], "claude")
+        self.assertIn("--agents", command)
+        self.assertIn("--append-system-prompt", command)
+        self.assertEqual(command[-1], "head prompt")
+
     def test_init_never_overwrites(self):
         agentdeck.init_client("foobar")
-        md = self.root / "clients" / "foobar" / "CLAUDE.md"
+        md = self.root / "clients" / "foobar" / "AGENT.md"
         md.write_text("mine")
         agentdeck.init_client("foobar")
         self.assertEqual(md.read_text(), "mine")
@@ -1539,7 +1586,7 @@ class RenderTest(Base):
         s = agentdeck.strip_tmux(agentdeck.render_status("acme"))
         self.assertIn("atlassian ok", s)
         self.assertIn("slack down", s)
-        self.assertIn("superpowers", s)
+        self.assertNotIn("superpowers", s)
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
         self.assertEqual(agentdeck.short_name("plugin:slack:slack"), "slack")

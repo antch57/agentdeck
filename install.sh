@@ -2,7 +2,7 @@
 # Install AgentDeck's local launcher and its command-line prerequisites.
 #
 # This script only changes tools and the launcher link. It never creates or
-# modifies a client profile, workspace, Claude state, or client state.
+# modifies a client profile, workspace, harness state, or client state.
 set -euo pipefail
 
 usage() {
@@ -77,13 +77,24 @@ if have brew; then
   [ "$install_notifier" -eq 1 ] && brew_install terminal-notifier
 fi
 
-for tool in python3 git tmux gh claude; do
+for tool in python3 git tmux gh; do
   if have "$tool"; then
     say "$tool: $(command -v "$tool")"
   else
     missing+=("$tool")
   fi
 done
+
+if have claude; then
+  say "claude: $(command -v claude) (optional default harness)"
+else
+  say "claude: not installed (install the harness selected in AgentDeck config)"
+fi
+if have copilot; then
+  say "copilot: $(command -v copilot) (global hook adapter available)"
+else
+  say "copilot: not installed (optional harness)"
+fi
 
 if [ "$check_only" -eq 1 ]; then
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$launcher" ]; then
@@ -123,6 +134,10 @@ echo
 if [ "$check_only" -eq 1 ]; then
   echo "AgentDeck prerequisite check passed."
 else
+  if have copilot; then
+    python3 "$repo_dir/agentdeck.py" install-hooks >/dev/null
+    echo "Copilot global hooks: installed"
+  fi
   echo "AgentDeck is installed."
   echo "Run: agentdeck              # list clients"
   echo "     agentdeck <client>     # open a client workspace"

@@ -59,10 +59,8 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   $AGENTDECK mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$($AGENTDECK workspace "$client")"
   prompt="$($AGENTDECK prompt "$client")"
-  # Pick up AgentDeck's last conversation unless asked for a fresh one (or there is none yet).
-  cont=""
-  if [ -z "${fresh:-}" ] && $AGENTDECK has-chat "$client"; then cont="--continue "; fi
-  start="claude $cont--agents \"\$($AGENTDECK agents-json $client)\" --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
+  # The adapter starts the configured AI harness; Claude Code is the default.
+  start="$AGENTDECK launch-head $client '$prompt'${fresh:+ --fresh}"
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T ": $client"
   "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$AGENTDECK crew $client"

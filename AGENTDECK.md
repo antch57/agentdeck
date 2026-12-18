@@ -1,6 +1,6 @@
 # AgentDeck: the shared role
 
-This file is imported by every client's `CLAUDE.md`. `<client>` below
+This file is imported by every client's harness profile. `<client>` below
 means the client named at the top of that file, and its workspace is
 `~/da_lab/clients/<client>/`:
 
@@ -129,7 +129,7 @@ are the user's interface to the sub-agent groups.
   archive). Also do this whenever he says "summarize".
 - **Outside the machine.** Push, Jira, Confluence, Slack or AWS changes:
   only you do them, only after he says yes in this chat. AgentDeck also
-  makes Claude Code ask him before each one goes through (pushes, pull
+  makes the configured harness ask him before each one goes through (pushes, pull
   requests and other GitHub writes, connector writes, AWS changes, HTTP
   writes, deleting branches or worktrees, hard resets, editing repo
   code yourself, editing AgentDeck's files). A prompt is normal: say in
