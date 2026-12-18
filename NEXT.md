@@ -7,8 +7,8 @@ first for how everything works today.
 
 - One coordinator per client ( "AgentDeck") hands work
   to crew; you only talk to him.
-- Crew go out as four roles, one team each: spec (Specification),
-  builder (Implementation), reviewer (Review), scout (Research, on
+- Sub-agents go out as four groups, one type of work each: design (Design),
+  build (Build), review (Review), research (Research, on
   Sonnet). Rules live in `sub_agents/`, loaded with `claude --agents`.
 - Go mode: an approved change's tasks run back to back; AgentDeck stops
   for failures, questions, outward or hard-to-undo steps, and the end.
@@ -29,7 +29,7 @@ first for how everything works today.
 ### 1. Pull request watcher
 The board already polls each change's pull request every minute
 (read-only `gh`). Also count new review comments and failed checks
-(Bugbot, Sonar, people). When one shows up, AgentDeck sends a builder to
+(Bugbot, Sonar, people). When one shows up, AgentDeck sends a build to
 fix it in go mode and asks the user only for judgment calls. Pushes
 still need a yes. Today frankie was sent by hand for Bugbot and Sonar on
 the refactor pull request.
@@ -52,7 +52,7 @@ user answers once. Seen: #56 and #59 both pointed at the crud change's
 task 4.1.
 
 ### 5. Parallel tasks inside a change (bigger, later)
-When `tasks.md` marks tasks as independent, send two builders at once
+When `tasks.md` marks tasks as independent, send two build sub-agents at once
 in separate worktrees and merge after. Do this once the stats show
 where the time goes.
 

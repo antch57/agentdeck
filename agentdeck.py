@@ -533,7 +533,7 @@ def handle_hook(client, d):
                     "the user's confirmation."}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and inp.get("subagent_type", "general-purpose") not in TEAMS:
-            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "builder"
+            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "build"
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                     "permissionDecisionReason": "AgentDeck rule: crew go out as a role. Send this again with "
                     "subagent_type set to one of %s (for this crew member: %s), and drop the pasted crew rules "
@@ -855,15 +855,15 @@ def mark_lost(client):
         append(client, {"type": "lost"})
 
 
-# The four crew roles (sub_agents/<role>.md) and the team that does each.
+# The four sub-agent groups (sub_agents/<role>.md) and the group that does each.
 TEAMS = {
-    "spec": ("Specification", ["vito", "nicky"],
-             "Clarify requirements and document decisions precisely."),
-    "builder": ("Implementation", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
+    "design": ("Design", ["vito", "nicky"],
+             "Turn goals into a clear plan, acceptance criteria, and implementation notes."),
+    "build": ("Build", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
                 "Implement the assigned work and report verification results."),
-    "reviewer": ("Review", ["tony", "paulie"],
+    "review": ("Review", ["tony", "paulie"],
                  "Check correctness, safety, maintainability, and edge cases."),
-    "scout": ("Research", ["vinnie", "joey"],
+    "research": ("Research", ["vinnie", "joey"],
               "Gather relevant evidence and communicate findings clearly."),
 }
 EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when busy
@@ -1714,7 +1714,7 @@ def c256(n):
 CAST = {
     "sal":     ("Builder",      34,  ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "],
                 ["Implementation in progress.", "I will report when verified."]),
-    "vito":    ("Planner",      160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
+    "vito":    ("Designer",     160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
                 ["The plan is clear.", "I will check the requirements."]),
     "vinnie":  ("Coordinator",  220, ["       ", "  ___  ", " (^_^) ", " /|_|\\ ", "  / \\  "],
                 ["I will coordinate the next step.", "The dependency is identified."]),

@@ -14,7 +14,7 @@ across that client's repos, and hands each piece to a crew member agent
 without leaving the terminal.
 
 The existing global rules in `~/.claude/CLAUDE.md` have worked well and
-stay exactly as they are: spec first with OpenSpec, one task then stop,
+stay exactly as they are: design first with OpenSpec, one task then stop,
 ask before every push, AWS read-only only, no `openspec/` in commits.
 This workspace adds parallel crew members and a live view on top of those
 rules. It does not loosen them.
@@ -115,7 +115,7 @@ The folder is a local git repo for history. No remote, nothing pushed.
   talks with Anthony, runs the OpenSpec clarify and propose steps with
   him (these need the conversation), keeps track of which change and
   task each repo is on, starts crew members, reads their reports, and checks
-  them against the spec's acceptance scenarios. It does not write
+  them against the design's acceptance scenarios. It does not write
   product code itself.
 - A crew member: one crew member per unit of work, started by the agentdeck in the
   background. A unit is one `tasks.md` task, or one research or
@@ -125,14 +125,14 @@ The folder is a local git repo for history. No remote, nothing pushed.
   does its one task with test-driven development, verifies, ticks the
   box in `tasks.md`, and stops with a short report.
 
-### Specs, branches and commits (builder's calls, marked for review)
+### Specs, branches and commits (build's calls, marked for review)
 
 - Call: the OpenSpec change folder lives only in the repo's main
   checkout (`<repo>/openspec/changes/<change>/`), uncommitted where the
   repo does not commit `openspec/`. The agentdeck writes the proposal,
   design, specs and `tasks.md` there itself during clarify and propose.
   Worktrees never get a copy. Build crew members read and tick `tasks.md` in
-  the main checkout by absolute path. The spec pane reads main checkouts
+  the main checkout by absolute path. The design pane reads main checkouts
   only, so a change is never counted twice.
 - Call: the Jira key is captured during clarify. When the proposal is
   approved, the agentdeck creates the branch (`type/ticket-short-name`) and
@@ -242,7 +242,7 @@ about once a minute; the rest every few seconds.
 ### Look
 
 - No emojis anywhere. Plain symbols and color only (for example a dot
-  for running, a check for done, an x for failed, a block bar for spec
+  for running, a check for done, an x for failed, a block bar for design
   progress).
 - Two panes on the right, as sketched below. Pane borders carry titles
   ("AgentDeck: acme", "Crew", "Waiting on you / Specs"); the active pane
@@ -268,7 +268,7 @@ about once a minute; the rest every few seconds.
  acme | atlassian ok  datadog ok  crm ok  slack down | superpowers | 2 waiting | 14:32
 ```
 
-## Left to the builder
+## Left to the build
 
 - Exact file formats for state, the renderer's colors and spacing,
   refresh rate, how many finished crew members to keep.
@@ -293,7 +293,7 @@ interface to the crew, not a worker he watches.
   task that needs his go-ahead. It relays his answers to the crew.
 - When a change or job wraps up it gives a high-level summary, one line
   per task, built from `agentdeck.py summary <client>`.
-- The OpenSpec clarify and propose steps move to a spec crew member,
+- The OpenSpec clarify and propose steps move to a design crew member,
   which returns its questions (`RESULT: questions - ...`) as items.
   Approval before build is unchanged.
 - The Crew pane shows each running crew member's last three actions.
@@ -373,7 +373,7 @@ bar black with a tricolore AGENTDECK badge; messages red.
 ## Update 2026-12-17: the cast
 
 Each named crew member has their own look, color, role label and lines:
-builder, planner, coordinator, implementer, reviewer, tester, maintainer,
+build, planner, coordinator, implementer, review, tester, maintainer,
 analyst and researcher. Others get a generic figure in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
 their name is colored to match in the Crew pane. Helpers (sal II, sal III) look
@@ -459,7 +459,7 @@ itself.
 
 ## Update 2026-12-17: pull request and build status
 
-Each spec in the board gets a `code:` line: its branch, then "not
+Each design in the board gets a `code:` line: its branch, then "not
 pushed", "pushed, no pull request", or "PR #n open/draft/merged/closed"
 with its checks (passed green, running yellow, failing red). The branch
 is the one tasks.md (then design.md) mentions that shares most words
@@ -542,16 +542,16 @@ no longer sits between the changes still moving.
 - Crew roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
   sub_agents/<role>.md (frontmatter: description, disallowedTools) plus the
-  shared sub_agents/RULES.md and the team table. Roles: spec (Specification:
-  vito, nicky), builder (Implementation: rocco, frankie, sal, gino, benny, dom,
-  luca), reviewer (Review: tony, paulie; no edit tools), scout (Research:
+  shared sub_agents/RULES.md and the team table. Groups: design (Design:
+  vito, nicky), build (Build: rocco, frankie, sal, gino, benny, dom,
+  luca), review (Review: tony, paulie; no edit tools), research (Research:
   vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
   santino) are borrowed by any team. `agentdeck.py names <client> <role>`
   lists free names, team first. Briefs no longer repeat the crew rules
   (they were about 3,400 characters each, rules pasted 26 of 27 times).
   The Crew pane shows the role before the repo. Superpowers skills stay
   the method; the role files only name which one to use. Note: a
-  reviewer or scout still has Bash, so "read-only" there is a rule, not
+  review or research still has Bash, so "read-only" there is a rule, not
   a lock.
 - The feedback book: crew record beefs about another's work with
   `agentdeck.py feedback <client> <from> <against> "<text>"`, answer with
@@ -565,13 +565,13 @@ no longer sits between the changes still moving.
 - Helper cap: a crew member (or helper) gets at most 3 helpers for the
   whole job; the hook refuses a fourth (no card, the crew member just
   does the rest). Today 3 jobs brought in 15 helpers.
-- brief.md: the spec crew writes builders' working notes in the change
+- brief.md: the design crew writes builders' working notes in the change
   folder (test commands and baseline, house style, key files, gotchas);
   builders read it first and may add a Gotchas line. OpenSpec's design
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending crew.
-- Scouts run on sonnet (`model:` in sub_agents/scout.md); everyone else on
+- Scouts run on sonnet (`model:` in sub_agents/research.md); everyone else on
   Claude's default.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
   to back. AgentDeck stops and asks on failure, questions, blocks, red
@@ -614,13 +614,13 @@ Update: the feedback round now files a new feedback only when something really b
 ## Update 2026-12-17: first review after the roles restart
 
 Checked AgentDeck's chat and the records from 15:56 on.
-- Working: every crew launch used a role (reviewer, builder, scout);
+- Working: every crew launch used a role (review, build, research);
   briefs 2.3 to 2.6k characters (down from about 3.4k); helper cap held
-  (the 4 and 5 helper jobs were before it); the scout ran on
+  (the 4 and 5 helper jobs were before it); the research ran on
   claude-sonnet-5-5, everyone else on the default; the SessionStart
   handoff reached him.
 - Not yet: no beefs, no ledger notes, no change briefs
-  (no new spec since), and only 1 of 10 messages in the voice.
+  (no new design since), and only 1 of 10 messages in the voice.
 - Fixed: the handoff now opens with a voice reminder and, when the
   ledger is empty, tells him to fill it
   now (a continued chat follows its own plain history over AGENTDECK.md).
@@ -628,10 +628,10 @@ Checked AgentDeck's chat and the records from 15:56 on.
   read-only `gh api`. It had two holes (a chained `gh pr merge` after a
   `gh api` read passed; `-ftitle=x` without a space passed). Replaced by
   gh_write(), which checks every gh call in the command line on its
-  own. He also made the reviewer role invoke the code review skill
+  own. He also made the review role invoke the code review skill
   first; kept.
 
-Update: five role crew ran the feedback round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a spec or brief that misled, working around their style), allows a feedback at a whole team, and says someone has to go first.
+Update: five role crew ran the feedback round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a design or brief that misled, working around their style), allows a feedback at a whole team, and says someone has to go first.
 
 Update: the first feedback (sal vs nicky, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
 

@@ -1,8 +1,9 @@
 # AgentDeck
 
-AgentDeck is a macOS workspace for coordinating Claude Code work. It gives
-one client a fixed tmux layout for the head, crew, board, waiting items, and
-beef book.
+AgentDeck is a macOS workspace for coordinating Claude Code work. You talk
+to one head agent; it delegates work to focused sub-agent groups, combines
+their reports, and gives you a concise readout. The tmux layout shows the
+head agent, active groups, board, waiting items, and feedback log.
 
 ## Quick start
 
@@ -134,12 +135,28 @@ definitions and `.claude/settings.json` for Claude Code permissions and hooks.
 Keep credentials in environment variables or the MCP configuration mechanism;
 do not commit secrets.
 
+## How the agent structure works
+
+```text
+You
+└── AgentDeck (head agent)
+    ├── Research group  → facts, lookups, and read-only investigation
+    ├── Design group    → plans, requirements, OpenSpec, and acceptance criteria
+    ├── Build group     → implementation, tests, and commits in worktrees
+    └── Review group    → correctness, safety, and maintainability checks
+```
+
+You only need to talk to AgentDeck. It chooses the group, gives each
+sub-agent one bounded assignment, tracks the work, and combines the results.
+Groups can use their own helpers when useful, but the head agent remains the
+single point of coordination and reports blockers or approvals back to you.
+
 ## Developer commands
 
 Run these from the checkout:
 
 ```sh
-python3 -m unittest tests.test_kp   # run the test suite
+python3 -m unittest tests.test_agentdeck   # run the test suite
 ./install.sh --check                # verify local prerequisites
 bash uninstall.sh                   # remove the launcher link
 bin/make-notifier                   # build the optional desktop notifier
@@ -160,7 +177,7 @@ bin/update
 | `bin/agentdeck` | Main launcher and tmux layout |
 | `bin/update` | Dependency, notifier, and pane updater |
 | `clients/` | Default client profiles and local configuration |
-| `sub_agents/` | Crew roles and operating rules |
+| `sub_agents/` | Design, research, build, and review groups |
 | `tests/` | Python test suite |
 | `DESIGN.md` | Architecture and behavior |
 | `NEXT.md` | Current handoff and priorities |
