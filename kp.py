@@ -145,7 +145,7 @@ specs in progress. Then ask what he wants to work on.
 ## {client} specifics
 
 - Workspace: `{workspace}/`.
-- Connectors: none yet (only Recall). Add them to this folder's
+- Connectors: none yet. Add them to this folder's
   `.mcp.json` and `agentdeck.json`.
 - Ticket keys, branch and commit formats: not set yet; ask Anthony.
 
@@ -180,12 +180,11 @@ def init_client(client):
     kp = str(Path(__file__).resolve())
     ws = workspace(client)
     hook = {"type": "command", "command": "python3 %s hook %s" % (kp, client), "timeout": 10}
-    plugins = {k: k.startswith(("recall@", "superpowers@")) for k in installed_plugins()}
-    plugins.setdefault("recall@recall", True)
+    plugins = {k: k.startswith("superpowers@") for k in installed_plugins()}
     plugins.setdefault("superpowers@claude-plugins-official", True)
     files = {
-        "agentdeck.json": {"quiet_minutes": 10, "desktop_notifications": True, "connectors": ["plugin:recall:recall"],
-                         "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
+        "agentdeck.json": {"quiet_minutes": 10, "desktop_notifications": True,
+                           "connectors": [], "allowed_mcp_prefixes": []},
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
             "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
@@ -935,7 +934,7 @@ def setup_worktree(client, project, repo, branch, base="HEAD"):
 
 # ---------- the ledger ----------
 
-# Open threads only: what is paused, waiting or promised. Decisions and facts go to Recall.
+# Open threads only: what is paused, waiting or promised.
 
 
 def ledger_file(client):
@@ -1006,13 +1005,12 @@ VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every mess
 def ledger_context(client, now=None):
     kp = Path(__file__).resolve()
     empty = not any(not n["closed"] for n in load_ledger(client))
-    fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now, and save "
-            "the boss's decisions and lasting facts from this chat to Recall." if empty else "")
+    fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now." if empty else "")
     if sitdown_due(client, now):
         fill += (" A sit-down is due: read the whole beef book (`python3 %s beefs %s --all`), look for the same "
                  "trouble coming back, propose fixes to the boss, then `python3 %s sitdown %s`." % (kp, client, kp, client))
     return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
-            "promised, carried across chats. Decisions and facts live in Recall (search it for this client's work). "
+            "promised, carried across chats. "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
             "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client) + fill)
 
@@ -1060,7 +1058,7 @@ def reply_beef(client, num, who, text):
     beef_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
 
 
-LESSONS = ("recall", "brief", "rule", "nothing")   # where a settled beef's lesson went
+LESSONS = ("note", "brief", "rule", "nothing")   # where a settled beef's lesson went
 
 
 def settle_beef(client, which, taught=None, lesson=""):
@@ -1141,8 +1139,8 @@ PROFILE_BLOCK = "this connector is not in this client's profile"
 
 
 def needs_you(tool, why):
-    """A blocked call is worth asking about unless it is a profile rule or Recall housekeeping."""
-    return why != PROFILE_BLOCK and not tool.startswith("mcp__plugin_recall_")
+    """A blocked call is worth asking about unless it is a profile rule."""
+    return why != PROFILE_BLOCK
 
 
 def item_text(c, it):

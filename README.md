@@ -114,9 +114,8 @@ Each client has an `agentdeck.json` inside the configured `home` directory:
   "workspace": "~/workspaces/special-client",
   "quiet_minutes": 10,
   "desktop_notifications": true,
-  "connectors": ["plugin:recall:recall", "slack"],
+  "connectors": ["slack"],
   "allowed_mcp_prefixes": [
-    "mcp__plugin_recall_recall__",
     "mcp__slack__"
   ]
 }

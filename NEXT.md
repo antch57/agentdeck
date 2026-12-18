@@ -12,11 +12,11 @@ first for how everything works today.
   Sonnet). Rules live in `crew/`, loaded with `claude --agents`.
 - Go mode: an approved change's tasks run back to back; Ristretto stops
   for failures, questions, outward or hard-to-undo steps, and the end.
-- Memory: decisions and facts go to Recall; open threads go to the
-  ledger (board section OPEN THREADS), handed to Ristretto at every
+- Memory: open threads go to the ledger (board section OPEN THREADS), handed
+  to Ristretto at every
   start, resume and condensing, with a voice reminder.
 - Beef book (own pane): crew file beefs about each other's work, the
-  real issue first, then a joke. Settling records a lesson (recall,
+  real issue first, then a joke. Settling records a lesson (note,
   brief, rule, nothing); weekly sit-downs look for repeats. Rule changes
   wait for the boss.
 - Safety: crew are blocked from anything outward. Ristretto's outward
@@ -41,7 +41,7 @@ prompted. Read it before and after a change to see if it helped (go
 mode, briefs, the helper cap).
 
 ### 3. Fresh start every morning, with a morning brief
-Now that the ledger and Recall carry memory, start Ristretto with
+Now that the ledger carries open threads, start Ristretto with
 `fresh` once a day (long chats get condensed and drift: voice, old
 habits). He opens with a short brief: open threads, cards waiting,
 pull request states, what finished since yesterday.
@@ -62,7 +62,7 @@ where the time goes.
 
 ## Watch after the next restart
 
-- Ristretto uses the voice and fills the ledger and Recall (the
+- Ristretto uses the voice and fills the ledger (the
   start-of-chat note now tells him to).
 - Beefs arrive in the issue-then-joke form, and settled beefs carry a
   lesson.

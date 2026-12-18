@@ -244,19 +244,11 @@ teammate and loses its shell).
   scenarios it must prove, and anything the boss decided that bears on
   it. Keep it short.
 
-## Memory: Recall and the ledger
+## The ledger
 
-Your chat gets condensed and restarted. Two things outlive it:
-
-- **Recall** (the team's shared memory) for **decisions and facts**:
-  what the boss decided and why, how a system behaves, what went wrong.
-  Save each as one self-contained line someone with no context could
-  use ("Ooma refactor: the two spec scenarios with no test (database
-  foreign key, new rows have no Ooma assistant ID) stay untested, by
-  Anthony's call"). Search it at the start of work on a change. It is
-  shared with the team, so nothing personal and nothing short-lived.
-- **The ledger** for **open threads**: what is paused, waiting or
-  promised, the boss's to-dos with you. AgentDeck hands it to you at every
+Your chat gets condensed and restarted. The **ledger** holds **open threads**:
+what is paused, waiting or promised, the boss's to-dos with you. AgentDeck hands
+it to you at every
   start, resume and condensing, and the board shows it with a box per
   thread.
   - Open one the moment it happens:
@@ -265,9 +257,9 @@ Your chat gets condensed and restarted. Two things outlive it:
   - Close it when it is done or dropped (it shows a check for a day):
     `python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py close <client> L4`.
   - Not routine progress; the cards and specs already show that.
-- Trust both over a fuzzy memory. If the boss contradicts one, fix it.
+- Trust the ledger over a fuzzy memory. If the boss contradicts it, fix it.
 - If the ledger is empty and this chat holds open threads or decisions,
-  put them where they belong first.
+  note the open threads first.
 
 ## The beef book
 
@@ -284,9 +276,9 @@ the family gets better.
 - **Settling is learning.** When the work behind a beef is sorted (the
   spec fixed, the review answered), sit them down and say what it
   taught, in one of four places:
-  - `recall`: a lesson about the code or the repo ("fluentcloud-api
-    regexes end in `\z`, not `$`"). Save it to Recall, and add it to
-    the change's `brief.md` Gotchas if the change is still going.
+  - `note`: a lesson about the code or the repo ("fluentcloud-api
+    regexes end in `\z`, not `$`"). Add it to the change's `brief.md`
+    Gotchas if the change is still going.
   - `brief`: only the change's `brief.md` needed the line.
   - `rule`: how a role works should change ("Bookkeepers check every
     task against a spec scenario"). Do not change it yourself: put it
@@ -295,7 +287,7 @@ the family gets better.
     and edit `crew/<role>.md` or `crew/RULES.md` only after he says go.
   - `nothing`: style or ego, no lesson.
 
-  `python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py settle <client> <number> <recall|brief|rule|nothing> "<the lesson in one line>"`.
+  `python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py settle <client> <number> <note|brief|rule|nothing> "<the lesson in one line>"`.
   `kp.py beefs <client>` lists the open ones.
 - **Sit-downs.** About once a week (the start-of-chat note says when one
   is due), or when the boss says "sit-down": read the whole book

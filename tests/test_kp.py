@@ -20,10 +20,10 @@ def make_client(root):
     (c / "agentdeck.json").write_text(json.dumps({
         "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
-        "allowed_mcp_prefixes": ["mcp__atlassian__", "mcp__plugin_recall_recall__"],
+        "allowed_mcp_prefixes": ["mcp__atlassian__"],
     }))
     (c / ".claude" / "settings.json").write_text(json.dumps({
-        "enabledPlugins": {"recall@recall": True, "superpowers@x": True, "datadog@x": False}
+        "enabledPlugins": {"superpowers@x": True, "datadog@x": False}
     }))
     return c
 
@@ -111,7 +111,7 @@ class LabelTest(unittest.TestCase):
 
 
 class GuardTest(unittest.TestCase):
-    allowed = ["mcp__atlassian__", "mcp__plugin_recall_recall__"]
+    allowed = ["mcp__atlassian__"]
 
     def check(self, tool, inp, crew=True):
         return kp.guard(tool, inp, crew, self.allowed, "/ws")
@@ -130,7 +130,7 @@ class GuardTest(unittest.TestCase):
             self.assertIsNotNone(self.check("Bash", {"command": cmd}), cmd)
         self.assertIsNotNone(self.check("mcp__atlassian__editJiraIssue", {}))
         self.assertIsNotNone(self.check("mcp__atlassian__executeWrite", {}))
-        self.assertIsNotNone(self.check("mcp__plugin_recall_recall__save", {}))
+        self.assertIsNotNone(self.check("mcp__unknown__write", {}))
 
     def test_read_only_aws_allowed(self):
         self.assertIsNone(self.check("Bash", {"command": "AWS_PROFILE=fsprod-read aws s3 ls"}))
@@ -306,12 +306,12 @@ class StackingTest(Base):
         c = kp.crew_state("acme")[0]
         self.assertEqual((c["repo"], c["task"]), ("sms", "task 1: x"))
 
-    def test_profile_and_recall_blocks_make_no_item(self):
+    def test_profile_blocks_make_no_item(self):
         out = self.hook(hook_event_name="PreToolUse", agent_id="a1",
                         tool_name="mcp__claude_ai_Atlassian_Rovo__getJiraIssue", tool_input={})
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.hook(hook_event_name="PreToolUse", agent_id="a1",
-                  tool_name="mcp__plugin_recall_recall__score", tool_input={})
+                  tool_name="mcp__unknown__score", tool_input={})
         self.assertEqual(kp.waiting_items("acme"), [])
 
     def test_specs_come_from_every_project_in_the_workspace_only(self):
@@ -380,17 +380,16 @@ class NewClientTest(Base):
         hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertTrue(hook.endswith("kp.py hook foobar"))
         plugins = settings["enabledPlugins"]
-        self.assertTrue(plugins["recall@recall"])
         self.assertTrue(any(k.startswith("superpowers@") and v for k, v in plugins.items()))
         self.assertTrue(all(not v for k, v in plugins.items()
-                            if not k.startswith(("recall@", "superpowers@"))))
+                            if not k.startswith("superpowers@")))
         self.assertIn(str(self.ws_home / "foobar"), " ".join(settings["permissions"]["additionalDirectories"]))
         md = (c / "CLAUDE.md").read_text()
         self.assertIn("foobar", md)
         self.assertIn("AGENTDECK.md", md)
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertTrue(settings["enableAllProjectMcpServers"])
-        self.assertEqual(kp.config("foobar")["connectors"], ["plugin:recall:recall"])
+        self.assertEqual(kp.config("foobar")["connectors"], [])
         self.assertEqual(kp.find_specs("foobar"), [])
 
     def test_prompt_inlines_the_shared_role(self):
@@ -1287,7 +1286,6 @@ class LedgerTest(Base):
             ctx = out["hookSpecificOutput"]["additionalContext"]
             self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
             self.assertIn("pause ai call assistants", ctx)
-            self.assertIn("Recall", ctx)          # decisions and facts live there
 
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
         ctx = kp.ledger_context("acme")
@@ -1349,11 +1347,11 @@ class GhApiTest(unittest.TestCase):
 class LearningTest(Base):
     def test_settling_records_what_it_taught(self):
         kp.add_beef("acme", "frankie", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
-        self.assertEqual(kp.settle_beef("acme", "1", "recall", "fluentcloud-api regexes end in \\z"), 1)
+        self.assertEqual(kp.settle_beef("acme", "1", "note", "fluentcloud-api regexes end in \\z"), 1)
         b = kp.load_beefs("acme")[0]
-        self.assertEqual((b["taught"], b["lesson"]), ("recall", "fluentcloud-api regexes end in \\z"))
+        self.assertEqual((b["taught"], b["lesson"]), ("note", "fluentcloud-api regexes end in \\z"))
         text = kp.strip_ansi(kp.render_book("acme", 100))
-        self.assertIn("taught recall: fluentcloud-api regexes end in", text)
+        self.assertIn("taught note: fluentcloud-api regexes end in", text)
 
     def test_unknown_lesson_kind_refused(self):
         kp.add_beef("acme", "a", "b", "x")
@@ -1527,10 +1525,10 @@ class RenderTest(Base):
         s = kp.strip_tmux(kp.render_status("acme"))
         self.assertIn("atlassian ok", s)
         self.assertIn("slack down", s)
-        self.assertIn("recall superpowers", s)
+        self.assertIn("superpowers", s)
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
-        self.assertEqual(kp.short_name("plugin:recall:recall"), "recall")
+        self.assertEqual(kp.short_name("plugin:slack:slack"), "slack")
 
     def test_parse_mcp_list(self):
         out = ("Checking MCP server health...\n\n"

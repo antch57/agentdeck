@@ -53,7 +53,7 @@ rules. It does not loosen them.
 - The panes show something that is not true (a crew member listed as running
   after it stopped, a task shown done that is not ticked).
 - A crew member for one client can touch another client's repos or tools.
-- Recall is missing from any client profile.
+- Shared memory services are missing from any client profile.
 
 ## Constraints
 
@@ -65,7 +65,7 @@ rules. It does not loosen them.
 - Claude Code ignores a folder's allow rules until its trust dialog has
   been accepted once interactively. Setup includes one manual trust step
   per client folder.
-- The Recall plugin must be enabled in every client profile.
+- Client profiles must contain only explicitly enabled plugins.
 - Ooma repos: `~/repos/fluentstream/` and `~/repos/mech/`.
   `~/repos/toner-industries/` is not Ooma.
 
@@ -206,10 +206,8 @@ Everything client-specific lives in `clients/<client>/`, so the tool can
 later be packaged as a plugin where you pick a client and it knows
 where to look.
 
-- Plugins: every plugin is off except `recall` and `superpowers`, which
-  are on in every profile. Recall is pinned to the FluentStream org for
-  Ooma, and the agentdeck checks the org at startup and says so if it is
-  wrong. Mech Memory is off.
+- Plugins: every plugin is off except `superpowers`, which is on in every
+  profile. Mech Memory is off.
 - Connectors (MCP servers) for Ooma: Atlassian (Jira and Confluence,
   current endpoint), Datadog, the Ooma MCP and Slack. They are declared
   in the profile's `.mcp.json`. Anything that does not fit there is
@@ -272,7 +270,7 @@ about once a minute; the rest every few seconds.
 |                          | sms-delivery  ###.. 3/5      |
 |                          |   next: 4. dead-letter alarm |
 +--------------------------+------------------------------+
- ooma | atlassian ok  datadog ok  ooma ok  slack down | recall superpowers | 2 waiting | 14:32
+ ooma | atlassian ok  datadog ok  ooma ok  slack down | superpowers | 2 waiting | 14:32
 ```
 
 ## Left to the builder
@@ -604,12 +602,11 @@ and compact, so the head keeps decisions across restarts, `fresh` chats
 and condensing. Checked that --settings SessionStart context reaches
 the chat.
 
-## Update 2026-12-17: ledger is open threads; decisions go to Recall
+## Update 2026-12-17: ledger is open threads
 
-Decisions and facts go to Recall (shared team memory, searched at the
-start of work). The ledger keeps only open threads (paused, waiting,
-promised): `kp.py note <c> "<line>"`, `kp.py close <c> L4`. The board
-shows an OPEN THREADS section between Waiting on you and the specs:
+The ledger keeps only open threads (paused, waiting, promised):
+`kp.py note <c> "<line>"`, `kp.py close <c> L4`. The board shows an OPEN
+THREADS section between Waiting on you and the specs:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
 
@@ -634,10 +631,10 @@ Checked Ristretto's chat and the records from 15:56 on.
   (the 4 and 5 helper jobs were before it); the scout ran on
   claude-sonnet-5-5, everyone else on the default; the SessionStart
   handoff reached him.
-- Not yet: no beefs, no ledger notes, no Recall saves, no change briefs
+- Not yet: no beefs, no ledger notes, no change briefs
   (no new spec since), and only 1 of 10 messages in the voice.
 - Fixed: the handoff now opens with a voice reminder and, when the
-  ledger is empty, tells him to fill it and save decisions to Recall
+  ledger is empty, tells him to fill it
   now (a continued chat follows its own plain history over AGENTDECK.md).
 - Ristretto edited the guard himself at the boss's request to allow
   read-only `gh api`. It had two holes (a chained `gh pr merge` after a
@@ -658,9 +655,9 @@ Update: the beef book has its own pane (pane 5, "The beef book"), split from the
 
 - Crew write a beef as the real issue first (file, task, line or
   commit, what it should have been), then one funny line in character.
-- `kp.py settle <c> <n> <recall|brief|rule|nothing> "<lesson>"` records
+- `kp.py settle <c> <n> <note|brief|rule|nothing> "<lesson>"` records
   what the beef taught; the book shows "taught <where>: <lesson>" under
-  a settled beef. Recall and brief lessons Ristretto applies himself;
+  a settled beef. Note and brief lessons Ristretto applies himself;
   rule lessons go to the boss as a card and are applied only on go.
 - Sit-downs: when a week has passed since the last (`kp.py sitdown`
   marks it) and 3 or more beefs were settled since, the start-of-chat

@@ -34,7 +34,7 @@ if [ ! -f "$cdir/agentdeck.json" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
   $KP init "$client" >/dev/null
-  echo "New client '$client': made a default profile (Recall and superpowers only, no connectors)."
+  echo "New client '$client': made a default profile (superpowers only, no connectors)."
   echo "Add connectors in $cdir/.mcp.json and agentdeck.json when you need them."
 fi
 # Closing the window cuts off any crew still out: say who, and ask first.

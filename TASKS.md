@@ -13,10 +13,9 @@ event and `tasks.md` files), then the code.
       claude.ai connectors can be hidden per folder. Report findings.
       If something needed is missing, stop and decide with Anthony.
 - [ ] 3. Ooma profile: `clients/ooma/CLAUDE.md`, `.claude/settings.json`
-      (only recall and superpowers on, deny rules) and `.mcp.json`
+      (only superpowers on, deny rules) and `.mcp.json`
       (Atlassian, Datadog, Ooma MCP, Slack). Check: a session started
-      there lists only those tools and plugins, and Recall is on the
-      FluentStream org.
+      there lists only those tools and plugins.
 - [ ] 4. Event hook: records crew started, now-doing, stopped and
       result into `clients/ooma/state/`. Check: tests pass, and one
       real harmless crew member shows up correctly in the state file.
@@ -57,6 +56,3 @@ event and `tasks.md` files), then the code.
   profile allows git add/commit/status/diff/log and common test, lint
   and build commands; anything else a crew member needs will stall or
   be denied. Step 10 checks this with one real crew task.
-- `claude mcp list` showed Recall as down; it is now in the status bar
-  so it cannot fail silently. Step 10 checks it connects on the
-  FluentStream org.

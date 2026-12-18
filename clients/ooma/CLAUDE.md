@@ -11,10 +11,7 @@ which client he is working for.
 
 ## At the start of a session
 
-1. Check that Recall is on the **FluentStream** org (Recall's help skill
-   shows the org). If it is not, say so in one line and how to switch
-   (`/recall:orgs`).
-2. Say in two or three lines what the panes show: crew out, items
+1. Say in two or three lines what the panes show: crew out, items
    waiting, specs in progress. Then ask what he wants to work on.
 
 ## Ooma specifics

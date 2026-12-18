@@ -3,7 +3,6 @@
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"
   },
   "enabledPlugins": {
-    "recall@recall": true,
     "superpowers@claude-plugins-official": true,
     "typescript-lsp@claude-plugins-official": false,
     "atlassian@claude-plugins-official": false,
