@@ -55,19 +55,23 @@ Add that line to `~/.zprofile` or `~/.bash_profile` to keep it permanently.
 ## Choose where data lives
 
 You do not need to keep client profiles inside the AgentDeck checkout.
-Configure the profile directory and workspace directory with environment
-variables:
+Put the settings in `~/.agentdeck/config.json`:
 
 ```sh
-export AGENTDECK_HOME="$HOME/.config/agentdeck"
-export AGENTDECK_WORKSPACES="$HOME/agentdeck-workspaces"
-mkdir -p "$AGENTDECK_WORKSPACES/my-client/projects"
+mkdir -p ~/.agentdeck
+cat > ~/.agentdeck/config.json <<'JSON'
+{
+  "home": "~/.agentdeck/profiles",
+  "workspaces": "~/agentdeck-workspaces"
+}
+JSON
 ```
 
-Put those exports in `~/.zshrc` to make them permanent. `AGENTDECK_HOME`
-contains each client's profile, connector settings, and local state.
-`AGENTDECK_WORKSPACES` contains the client workspaces. If unset, AgentDeck
-keeps its backward-compatible defaults: profiles in `clients/` in the
+`home` contains each client's profile, connector settings, and local state.
+`workspaces` contains the client workspaces. A checkout-local
+`.agentdeck/config.json` is also supported. Environment variables
+`AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override the JSON settings, which
+override the backward-compatible defaults: profiles in `clients/` in the
 checkout and workspaces in `~/da_lab/clients/`.
 
 ## Start AgentDeck
@@ -75,7 +79,7 @@ checkout and workspaces in `~/da_lab/clients/`.
 Create a client workspace, then launch the client:
 
 ```sh
-mkdir -p "$AGENTDECK_WORKSPACES/<client>/projects"
+mkdir -p "$HOME/agentdeck-workspaces/<client>/projects"
 agentdeck                  # list clients
 agentdeck <client>         # open or reattach the client
 agentdeck <client> fresh   # start a new Claude conversation

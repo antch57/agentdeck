@@ -77,10 +77,11 @@ and Claude Code. Homebrew is used for missing command-line tools and the
 optional `terminal-notifier`. Install Claude Code separately using its current
 official instructions.
 
-Client profiles do not have to live in the checkout. Set
-`AGENTDECK_HOME` to a separate directory for profiles, connector settings and
-state, and `AGENTDECK_WORKSPACES` to wherever client workspaces should live.
-The old `clients/` and `~/da_lab/clients/` locations remain the defaults.
+Client profiles do not have to live in the checkout. Put `home` and
+`workspaces` in `~/.agentdeck/config.json` (or a checkout-local
+`.agentdeck/config.json`). `AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override
+those values for a shell or process. The old `clients/` and
+`~/da_lab/clients/` locations remain the defaults.
 
 The shorter developer setup is in `README.md`; the full bootstrap is:
 

@@ -17,9 +17,8 @@ done
 HOME_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 KP="python3 $HOME_DIR/kp.py"
 TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
-PROFILE_HOME="${AGENTDECK_HOME:-$HOME_DIR/clients}"
-PROFILE_HOME="${PROFILE_HOME/#\~/$HOME}"
-WORKSPACES_HOME="${AGENTDECK_WORKSPACES:-${KP_WORKSPACES:-$HOME/da_lab/clients}}"
+PROFILE_HOME="$($KP profile-home)"
+WORKSPACES_HOME="$($KP workspace-home)"
 
 if [ $# -eq 0 ]; then
   echo "Clients (profiles in $PROFILE_HOME; workspaces in $WORKSPACES_HOME):"; $KP clients | sed 's/^/  /'

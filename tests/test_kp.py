@@ -56,6 +56,7 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
         os.environ.pop("KP_ROOT", None)
+        os.environ.pop("AGENTDECK_CONFIG", None)
         os.environ.pop("AGENTDECK_HOME", None)
         os.environ.pop("AGENTDECK_WORKSPACES", None)
 
@@ -355,6 +356,19 @@ class NewClientTest(Base):
         self.assertTrue((profiles / "portable" / "agentdeck.json").exists())
         self.assertIn("portable", kp.clients())
         self.assertEqual(kp.client_dir("portable"), profiles / "portable")
+
+    def test_paths_can_come_from_agentdeck_config(self):
+        profiles = self.root / "configured-profiles"
+        workspaces = self.root / "configured-workspaces"
+        config = self.root / "settings" / "config.json"
+        config.parent.mkdir()
+        config.write_text(json.dumps({"home": str(profiles), "workspaces": str(workspaces)}))
+        os.environ.pop("KP_WORKSPACES", None)
+        os.environ["AGENTDECK_CONFIG"] = str(config)
+        self.assertEqual(kp.profiles_home(), profiles)
+        self.assertEqual(kp.workspaces_home(), str(workspaces))
+        kp.init_client("configured")
+        self.assertTrue((profiles / "configured" / "agentdeck.json").exists())
 
     def test_clients_include_workspaces_without_a_profile(self):
         self.assertEqual(kp.clients(), ["acme", "foobar"])

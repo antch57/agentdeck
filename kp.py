@@ -13,6 +13,8 @@ Usage:
   kp.py summary <client>         Finished work grouped by repo and change
   kp.py init <client>            Create a default profile for a client
   kp.py clients                  List clients
+  kp.py profile-home             Print the configured profile directory
+  kp.py workspace-home           Print the configured workspace directory
 """
 import glob
 import json
@@ -31,10 +33,36 @@ def root():
     return Path(os.environ.get("KP_ROOT") or Path(__file__).resolve().parent)
 
 
+def config_path():
+    """Find the optional global or checkout-local AgentDeck config."""
+    explicit = os.environ.get("AGENTDECK_CONFIG")
+    if explicit:
+        return Path(os.path.expanduser(explicit))
+    for candidate in (Path.home() / ".agentdeck" / "config.json",
+                      root() / ".agentdeck" / "config.json"):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def settings():
+    """Read path settings, raising a useful error for invalid configuration."""
+    f = config_path()
+    if not f:
+        return {}
+    try:
+        data = json.loads(f.read_text())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("invalid AgentDeck config %s: %s" % (f, exc)) from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("AgentDeck config must contain a JSON object: %s" % f)
+    return data
+
+
 def profiles_home():
     """Directory containing client profiles, state, and connector settings."""
     return Path(os.path.expanduser(os.environ.get("AGENTDECK_HOME") or
-                                   str(root() / "clients")))
+                                   settings().get("home") or str(root() / "clients")))
 
 
 def client_dir(client):
@@ -54,7 +82,8 @@ def config(client):
 
 def workspaces_home():
     return expand(os.environ.get("AGENTDECK_WORKSPACES") or
-                  os.environ.get("KP_WORKSPACES") or "~/da_lab/clients")
+                  os.environ.get("KP_WORKSPACES") or
+                  settings().get("workspaces") or "~/da_lab/clients")
 
 
 def expand(p):
@@ -1941,6 +1970,12 @@ def main(argv):
     cmd = argv[1]
     if cmd == "clients":
         print("\n".join(clients()))
+        return 0
+    if cmd == "profile-home":
+        print(profiles_home())
+        return
+    if cmd == "workspace-home":
+        print(workspaces_home())
         return 0
     if cmd == "agents-json":
         print(agents_json(argv[2]))
