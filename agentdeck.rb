@@ -16,6 +16,6 @@ class Agentdeck < Formula
   end
 
   test do
-    assert_match "Clients", shell_output("#{bin}/agentdeck")
+    assert_match "Clients", shell_output(bin/"agentdeck")
   end
 end

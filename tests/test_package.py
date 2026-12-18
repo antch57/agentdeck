@@ -83,6 +83,11 @@ class PackageTest(unittest.TestCase):
         for dependency in ('"gh"', '"git"', '"python"', '"tmux"'):
             self.assertIn(f'depends_on {dependency}', formula)
 
+    def test_homebrew_formula_uses_homebrew_formula_path_helpers(self):
+        formula = (ROOT / "agentdeck.rb").read_text()
+        self.assertIn('shell_output(bin/"agentdeck")', formula)
+        self.assertNotIn('shell_output("#{bin}/agentdeck")', formula)
+
     def test_conventional_commit_bump_rules(self):
         self.assertEqual(
             release_version.bump_for_commits([("fix(packaging): tighten checks", "")]),
