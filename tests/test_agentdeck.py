@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-KP = HERE.parent / "kp.py"
+AGENTDECK = HERE.parent / "agentdeck.py"
 sys.path.insert(0, str(HERE.parent))
-import kp  # noqa: E402
+import agentdeck  # noqa: E402
 
 
 def make_client(root):
@@ -34,10 +34,10 @@ def run_hook(root, payload, as_sent=False):
     if (not as_sent and payload.get("tool_name") in ("Agent", "Task") and not payload.get("agent_id")
             and isinstance(inp, dict) and "subagent_type" not in inp):
         payload = dict(payload, tool_input=dict(inp, subagent_type="builder"))
-    env = dict(os.environ, KP_ROOT=str(root), KP_NOTIFY_LOG=str(Path(root) / "notify.log"),
-               KP_DESKTOP_LOG=str(Path(root) / "desktop.log"),
-               KP_POPUP_LOG=str(Path(root) / "popup.log"))
-    p = subprocess.run([sys.executable, str(KP), "hook", "acme"], input=json.dumps(payload),
+    env = dict(os.environ, AGENTDECK_ROOT=str(root), AGENTDECK_NOTIFY_LOG=str(Path(root) / "notify.log"),
+               AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"),
+               AGENTDECK_POPUP_LOG=str(Path(root) / "popup.log"))
+    p = subprocess.run([sys.executable, str(AGENTDECK), "hook", "acme"], input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout
 
@@ -49,13 +49,13 @@ class Base(unittest.TestCase):
         self.repos = self.root / "ws" / "projects" / "p1" / "repos"
         self.repos.mkdir(parents=True)
         self.client = make_client(self.root)
-        os.environ["KP_ROOT"] = str(self.root)
-        os.environ["KP_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
-        os.environ["KP_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
+        os.environ["AGENTDECK_ROOT"] = str(self.root)
+        os.environ["AGENTDECK_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
+        os.environ["AGENTDECK_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
 
     def tearDown(self):
         self.tmp.cleanup()
-        os.environ.pop("KP_ROOT", None)
+        os.environ.pop("AGENTDECK_ROOT", None)
         os.environ.pop("AGENTDECK_CONFIG", None)
         os.environ.pop("AGENTDECK_HOME", None)
         os.environ.pop("AGENTDECK_WORKSPACES", None)
@@ -71,7 +71,7 @@ class SpecsTest(Base):
     def test_board_splits_in_progress_from_done(self):
         self.write_tasks("api", "finished-one", "- [x] 1 a\n- [x] 2 b\n")
         self.write_tasks("api", "working-one", "- [x] 1 a\n- [ ] 2 next thing\n")
-        text = kp.strip_ansi(kp.render_board("acme", 100))
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
         prog, done = text.index("IN PROGRESS  1"), text.index("DONE  1")
         self.assertLess(prog, done)
         self.assertLess(prog, text.index("working-one"))
@@ -82,7 +82,7 @@ class SpecsTest(Base):
     def test_counts_done_and_next_and_skips_archive(self):
         self.write_tasks("sms", "add-retry", "## 1\n- [x] 1.1 one\n- [X] 1.2 two\n- [ ] 1.3 three\n- [ ] 1.4 four\n")
         self.write_tasks("sms", "old", "- [ ] x\n", archived=True)
-        specs = kp.find_specs("acme")
+        specs = agentdeck.find_specs("acme")
         self.assertEqual(len(specs), 1)
         s = specs[0]
         self.assertEqual((s["repo"], s["change"], s["done"], s["total"]), ("sms", "add-retry", 2, 4))
@@ -90,22 +90,22 @@ class SpecsTest(Base):
 
     def test_finished_change_has_no_next(self):
         self.write_tasks("api", "c", "- [x] a\n")
-        self.assertIsNone(kp.find_specs("acme")[0]["next"])
+        self.assertIsNone(agentdeck.find_specs("acme")[0]["next"])
 
 
 class LabelTest(unittest.TestCase):
     def test_parses_prompt_header(self):
-        lab = kp.parse_label("desc", "repo: sms-delivery / change: add-retry / task 3: add queue\nmore")
+        lab = agentdeck.parse_label("desc", "repo: sms-delivery / change: add-retry / task 3: add queue\nmore")
         self.assertEqual(lab["repo"], "sms-delivery")
         self.assertEqual(lab["change"], "add-retry")
         self.assertEqual(lab["task"], "task 3: add queue")
 
     def test_non_repo_work(self):
-        lab = kp.parse_label("d", "repo: - / change: - / task: look up TICKET-88")
+        lab = agentdeck.parse_label("d", "repo: - / change: - / task: look up TICKET-88")
         self.assertEqual((lab["repo"], lab["task"]), ("", "look up TICKET-88"))
 
     def test_falls_back_to_description(self):
-        lab = kp.parse_label("look up jira card", "Find the card")
+        lab = agentdeck.parse_label("look up jira card", "Find the card")
         self.assertEqual(lab["repo"], "")
         self.assertEqual(lab["task"], "look up jira card")
 
@@ -114,7 +114,7 @@ class GuardTest(unittest.TestCase):
     allowed = ["mcp__atlassian__"]
 
     def check(self, tool, inp, crew=True):
-        return kp.guard(tool, inp, crew, self.allowed, "/ws")
+        return agentdeck.guard(tool, inp, crew, self.allowed, "/ws")
 
     def test_reads_are_fine(self):
         self.assertIsNone(self.check("Read", {"file_path": "/etc/hosts"}))
@@ -160,36 +160,36 @@ class HookFlowTest(Base):
         run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "general-purpose"})
         run_hook(r, {"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
                      "tool_input": {"command": "npm test"}})
-        crew = kp.crew_state("acme")
+        crew = agentdeck.crew_state("acme")
         self.assertEqual(crew[0]["status"], "running")
         self.assertEqual(crew[0]["repo"], "sms")
         self.assertIn("npm test", crew[0]["now"])
         run_hook(r, {"hook_event_name": "SubagentStop", "agent_id": "a1",
                      "last_assistant_message": "All good.\nRESULT: done - retry queue + 4 tests"})
-        crew = kp.crew_state("acme")
+        crew = agentdeck.crew_state("acme")
         self.assertEqual(crew[0]["status"], "done")
         self.assertEqual(crew[0]["now"], "retry queue + 4 tests")
-        items = kp.waiting_items("acme")
+        items = agentdeck.waiting_items("acme")
         self.assertEqual(len(items), 1)
         self.assertIn("sms", items[0]["text"])
         # next task in the same change clears the item
         run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
                      "tool_input": {"description": "t4", "prompt": "repo: sms / change: add-retry / task 4: x"}})
         run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a2"})
-        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
     def test_failed_result(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a9"})
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a9",
                              "last_assistant_message": "RESULT: failed - tests red"})
-        self.assertEqual(kp.crew_state("acme")[0]["status"], "failed")
+        self.assertEqual(agentdeck.crew_state("acme")[0]["status"], "failed")
 
     def test_blocked_call_denies_and_waits(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
                                    "tool_name": "Bash", "tool_input": {"command": "git push"}})
         d = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(d["permissionDecision"], "deny")
-        self.assertEqual(len(kp.waiting_items("acme")), 1)
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
     def test_bind_overrides_fifo_label(self):
         r = self.root
@@ -205,7 +205,7 @@ class HookFlowTest(Base):
         run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
                      "tool_input": {"description": "A", "prompt": "repo: one / change: c / task 1: a"},
                      "tool_response": {"agentId": "x1"}})
-        by = {c["id"]: c["repo"] for c in kp.crew_state("acme")}
+        by = {c["id"]: c["repo"] for c in agentdeck.crew_state("acme")}
         self.assertEqual(by, {"x1": "one", "x2": "two"})
 
     def test_guard_error_fails_closed_for_crew(self):
@@ -215,10 +215,10 @@ class HookFlowTest(Base):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_manual_wait_and_clear(self):
-        kp.add_wait("acme", "proposal add-retry ready")
-        self.assertEqual(len(kp.waiting_items("acme")), 1)
-        kp.clear_items("acme", ["k1"])
-        self.assertEqual(kp.waiting_items("acme"), [])
+        agentdeck.add_wait("acme", "proposal add-retry ready")
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
+        agentdeck.clear_items("acme", ["k1"])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
 
 class DispatcherTest(Base):
@@ -235,9 +235,9 @@ class DispatcherTest(Base):
         self.start("a1", "repo: sms / change: c / task 1: x")
         for cmd in ["ls", "npm test", "git diff", "git status"]:
             self.tool("a1", cmd)
-        feed = [f["now"] for f in kp.crew_state("acme")[0]["feed"]]
+        feed = [f["now"] for f in agentdeck.crew_state("acme")[0]["feed"]]
         self.assertEqual(feed, ["running git status", "running git diff", "running npm test"])
-        text = kp.strip_ansi(kp.render_crew("acme", 60))
+        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 60))
         self.assertIn("running npm test", text)
         self.assertNotIn("running ls", text)
 
@@ -245,9 +245,9 @@ class DispatcherTest(Base):
         self.start("s1", "repo: sms / change: c / task: draft spec")
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "s1",
                              "last_assistant_message": "Q1 ...\nRESULT: questions - 2 questions on retry limits"})
-        c = kp.crew_state("acme")[0]
+        c = agentdeck.crew_state("acme")[0]
         self.assertEqual(c["status"], "questions")
-        items = kp.waiting_items("acme")
+        items = agentdeck.waiting_items("acme")
         self.assertEqual(items[0]["kind"], "stop")
         self.assertIn("questions", items[0]["text"])
 
@@ -268,7 +268,7 @@ class DispatcherTest(Base):
         self.start("a2", "repo: sms / change: retry / task 2: worker")
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a2",
                              "last_assistant_message": "RESULT: done - worker + 4 tests"})
-        out = kp.summary("acme")
+        out = agentdeck.summary("acme")
         self.assertIn("sms / retry", out)
         self.assertLess(out.index("task 1: queue table"), out.index("task 2: worker"))
         self.assertIn("worker + 4 tests", out)
@@ -283,18 +283,18 @@ class StackingTest(Base):
                   tool_input={"description": "ticket", "prompt": "repo: - / change: - / task: look up TICKET-1"})
         self.hook(hook_event_name="SubagentStart", agent_id="j1")
         self.hook(hook_event_name="SubagentStop", agent_id="j1", last_assistant_message="RESULT: done - it is in review")
-        self.assertEqual(kp.waiting_items("acme"), [])
-        self.assertEqual(kp.crew_state("acme")[0]["status"], "done")
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.crew_state("acme")[0]["status"], "done")
 
     def test_lookup_failed_or_questions_still_waits(self):
         for aid, res in (("f1", "RESULT: failed - no access"), ("q1", "RESULT: questions - which board?")):
             self.hook(hook_event_name="SubagentStart", agent_id=aid)
             self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=res)
-        self.assertEqual(len(kp.waiting_items("acme")), 2)
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 2)
 
     def test_unknown_agent_stop_without_result_is_ignored(self):
         self.hook(hook_event_name="SubagentStop", agent_id="zz", last_assistant_message="some text")
-        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
     def test_bind_before_start_keeps_label(self):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent",
@@ -303,7 +303,7 @@ class StackingTest(Base):
                   tool_input={"description": "d", "prompt": "repo: sms / change: c / task 1: x"},
                   tool_response={"agentId": "b1"})
         self.hook(hook_event_name="SubagentStart", agent_id="b1")
-        c = kp.crew_state("acme")[0]
+        c = agentdeck.crew_state("acme")[0]
         self.assertEqual((c["repo"], c["task"]), ("sms", "task 1: x"))
 
     def test_profile_blocks_make_no_item(self):
@@ -312,7 +312,7 @@ class StackingTest(Base):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.hook(hook_event_name="PreToolUse", agent_id="a1",
                   tool_name="mcp__unknown__score", tool_input={})
-        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
     def test_specs_come_from_every_project_in_the_workspace_only(self):
         for base, change in ((self.root / "ws" / "projects" / "p2" / "repos" / "api", "c2"),
@@ -320,13 +320,13 @@ class StackingTest(Base):
             d = base / "openspec" / "changes" / change
             d.mkdir(parents=True)
             (d / "tasks.md").write_text("- [ ] one\n")
-        self.assertEqual([s["change"] for s in kp.find_specs("acme")], ["c2"])
+        self.assertEqual([s["change"] for s in agentdeck.find_specs("acme")], ["c2"])
 
     def test_workspace_defaults_to_da_lab_clients(self):
         cfg = json.loads((self.client / "agentdeck.json").read_text())
         del cfg["workspace"]
         (self.client / "agentdeck.json").write_text(json.dumps(cfg))
-        self.assertEqual(kp.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
+        self.assertEqual(agentdeck.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
 class NewClientTest(Base):
@@ -334,28 +334,28 @@ class NewClientTest(Base):
         super().setUp()
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
-        os.environ["KP_WORKSPACES"] = str(self.ws_home)
+        os.environ["AGENTDECK_WORKSPACES"] = str(self.ws_home)
 
     def tearDown(self):
-        os.environ.pop("KP_WORKSPACES", None)
+        os.environ.pop("AGENTDECK_WORKSPACES", None)
         super().tearDown()
 
     def test_new_client_follows_claudes_helper_limits(self):
-        kp.init_client("acme2")
+        agentdeck.init_client("acme2")
         cfg = json.loads((self.root / "clients" / "acme2" / ".claude" / "settings.json").read_text())
         self.assertNotIn("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", cfg["env"])
         self.assertNotIn("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", cfg["env"])
 
     def test_workspace_follows_client_name(self):
-        self.assertEqual(kp.workspace("foobar"), str(self.ws_home / "foobar"))
+        self.assertEqual(agentdeck.workspace("foobar"), str(self.ws_home / "foobar"))
 
     def test_profiles_can_live_outside_the_repository(self):
         profiles = self.root / "profiles"
         os.environ["AGENTDECK_HOME"] = str(profiles)
-        kp.init_client("portable")
+        agentdeck.init_client("portable")
         self.assertTrue((profiles / "portable" / "agentdeck.json").exists())
-        self.assertIn("portable", kp.clients())
-        self.assertEqual(kp.client_dir("portable"), profiles / "portable")
+        self.assertIn("portable", agentdeck.clients())
+        self.assertEqual(agentdeck.client_dir("portable"), profiles / "portable")
 
     def test_paths_can_come_from_agentdeck_config(self):
         profiles = self.root / "configured-profiles"
@@ -363,22 +363,22 @@ class NewClientTest(Base):
         config = self.root / "settings" / "config.json"
         config.parent.mkdir()
         config.write_text(json.dumps({"home": str(profiles), "workspaces": str(workspaces)}))
-        os.environ.pop("KP_WORKSPACES", None)
+        os.environ.pop("AGENTDECK_WORKSPACES", None)
         os.environ["AGENTDECK_CONFIG"] = str(config)
-        self.assertEqual(kp.profiles_home(), profiles)
-        self.assertEqual(kp.workspaces_home(), str(workspaces))
-        kp.init_client("configured")
+        self.assertEqual(agentdeck.profiles_home(), profiles)
+        self.assertEqual(agentdeck.workspaces_home(), str(workspaces))
+        agentdeck.init_client("configured")
         self.assertTrue((profiles / "configured" / "agentdeck.json").exists())
 
     def test_clients_include_workspaces_without_a_profile(self):
-        self.assertEqual(kp.clients(), ["acme", "foobar"])
+        self.assertEqual(agentdeck.clients(), ["acme", "foobar"])
 
     def test_init_creates_a_working_profile(self):
-        kp.init_client("foobar")
+        agentdeck.init_client("foobar")
         c = self.root / "clients" / "foobar"
         settings = json.loads((c / ".claude" / "settings.json").read_text())
         hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertTrue(hook.endswith("kp.py hook foobar"))
+        self.assertTrue(hook.endswith("agentdeck.py hook foobar"))
         plugins = settings["enabledPlugins"]
         self.assertTrue(any(k.startswith("superpowers@") and v for k, v in plugins.items()))
         self.assertTrue(all(not v for k, v in plugins.items()
@@ -389,21 +389,21 @@ class NewClientTest(Base):
         self.assertIn("AGENTDECK.md", md)
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertTrue(settings["enableAllProjectMcpServers"])
-        self.assertEqual(kp.config("foobar")["connectors"], [])
-        self.assertEqual(kp.find_specs("foobar"), [])
+        self.assertEqual(agentdeck.config("foobar")["connectors"], [])
+        self.assertEqual(agentdeck.find_specs("foobar"), [])
 
     def test_prompt_inlines_the_shared_role(self):
-        kp.init_client("foobar")
-        text = kp.role_prompt("foobar")
+        agentdeck.init_client("foobar")
+        text = agentdeck.role_prompt("foobar")
         self.assertIn("AgentDeck: foobar", text)
         self.assertIn("You are a dispatcher", text)
         self.assertNotIn("@/", text)
 
     def test_init_never_overwrites(self):
-        kp.init_client("foobar")
+        agentdeck.init_client("foobar")
         md = self.root / "clients" / "foobar" / "CLAUDE.md"
         md.write_text("mine")
-        kp.init_client("foobar")
+        agentdeck.init_client("foobar")
         self.assertEqual(md.read_text(), "mine")
 
 
@@ -417,7 +417,7 @@ class CrewNamesTest(Base):
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": aid, "last_assistant_message": msg})
 
     def names(self):
-        return {c["id"]: c["name"] for c in kp.crew_state("acme")}
+        return {c["id"]: c["name"] for c in agentdeck.crew_state("acme")}
 
     def test_names_come_from_header_or_are_assigned(self):
         self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
@@ -425,9 +425,9 @@ class CrewNamesTest(Base):
         self.start("a3", "repo: - / change: - / task: lookup")
         n = self.names()
         self.assertEqual(n["a1"], "vito")
-        self.assertIn(n["a2"], kp.CREW_NAMES)
+        self.assertIn(n["a2"], agentdeck.CREW_NAMES)
         self.assertEqual(len(set(n.values())), 3)
-        self.assertIn("vito", kp.CREW_NAMES)
+        self.assertIn("vito", agentdeck.CREW_NAMES)
 
     def test_taken_header_name_is_replaced(self):
         self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
@@ -439,9 +439,9 @@ class CrewNamesTest(Base):
     def test_name_frees_up_after_item_is_cleared(self):
         self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
         self.stop("a1", "RESULT: done - ok")
-        self.assertNotIn("sal", kp.free_names("acme"))
-        kp.clear_items("acme", ["sal"])
-        self.assertIn("sal", kp.free_names("acme"))
+        self.assertNotIn("sal", agentdeck.free_names("acme"))
+        agentdeck.clear_items("acme", ["sal"])
+        self.assertIn("sal", agentdeck.free_names("acme"))
 
     def test_items_carry_crew_name_kind_and_detail(self):
         self.start("q1", "crew: vinnie / repo: api / change: spec-x / task: draft spec")
@@ -451,22 +451,22 @@ class CrewNamesTest(Base):
         self.stop("f1", "RESULT: failed - tests red: auth mock missing")
         run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "f1",
                              "tool_name": "Bash", "tool_input": {"command": "git push"}})
-        kp.add_wait("acme", "approve proposal spec-x")
-        by = {it["id"]: it for it in kp.waiting_items("acme")}
+        agentdeck.add_wait("acme", "approve proposal spec-x")
+        by = {it["id"]: it for it in agentdeck.waiting_items("acme")}
         self.assertEqual(by["vinnie"]["group"], "answer")
         self.assertIn("b) Slack or PagerDuty?", by["vinnie"]["detail"])
         self.assertNotIn("RESULT", " ".join(by["vinnie"]["detail"]))
-        self.assertEqual(sorted(it["group"] for it in kp.waiting_items("acme") if it["id"] == "rocco"),
+        self.assertEqual(sorted(it["group"] for it in agentdeck.waiting_items("acme") if it["id"] == "rocco"),
                          ["allow", "fix"])
         self.assertEqual(by["k1"]["group"], "approve")
-        allow = [it for it in kp.waiting_items("acme") if it["group"] == "allow"]
+        allow = [it for it in agentdeck.waiting_items("acme") if it["group"] == "allow"]
         self.assertEqual(allow[0]["id"], "rocco")
 
     def test_agentdeck_items_keep_their_ids(self):
-        kp.add_wait("acme", "one")
-        kp.add_wait("acme", "two")
-        kp.clear_items("acme", ["k1"])
-        self.assertEqual([it["id"] for it in kp.waiting_items("acme")], ["k2"])
+        agentdeck.add_wait("acme", "one")
+        agentdeck.add_wait("acme", "two")
+        agentdeck.clear_items("acme", ["k1"])
+        self.assertEqual([it["id"] for it in agentdeck.waiting_items("acme")], ["k2"])
 
     def test_cards_grouped_with_hints_and_next_task(self):
         d = self.repos / "pno" / "openspec" / "changes" / "c"
@@ -476,7 +476,7 @@ class CrewNamesTest(Base):
         self.stop("a1", "RESULT: done - auth + 4 tests")
         self.start("q1", "crew: vinnie / repo: api / change: s / task: spec")
         self.stop("q1", "a) retries?\nRESULT: questions - 1")
-        text = kp.strip_ansi(kp.render_board("acme", 70))
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 70))
         self.assertLess(text.index("ANSWER"), text.index("APPROVE"))
         self.assertIn("vinnie", text)
         self.assertIn("a) retries?", text)
@@ -484,13 +484,13 @@ class CrewNamesTest(Base):
         self.assertIn("Next", text)
         self.assertIn("3 dead-letter alarm", text)
         self.assertIn("+", text.replace("\u250c", "+"))  # boxed card corner
-        self.assertIn("rocco", kp.strip_ansi(kp.render_crew("acme", 70)))
+        self.assertIn("rocco", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
 
     def test_cards_are_boxed_and_wrap_instead_of_cutting(self):
         long = "x " * 80 + "END"
         self.start("a1", "crew: tony / repo: api / change: c / task 1: t")
         self.stop("a1", "RESULT: failed - " + long)
-        lines = kp.strip_ansi(kp.render_board("acme", 50)).splitlines()
+        lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 50)).splitlines()
         card = [ln for ln in lines if ln.startswith(("\u250c", "\u2502", "\u2514"))]
         self.assertTrue(card[0].startswith("\u250c") and "FIX" in card[0] and "tony" in card[0])
         self.assertTrue(card[-1].startswith("\u2514"))
@@ -503,24 +503,24 @@ class CrewNamesTest(Base):
 
 class DispatchAnimationTest(Base):
     def test_frames_are_fixed_size_plain_text(self):
-        frames = kp.dispatch_frames("vito", "sms-delivery . task 4: dead-letter alarm", 44)
+        frames = agentdeck.dispatch_frames("vito", "sms-delivery . task 4: dead-letter alarm", 44)
         self.assertGreaterEqual(len(frames), 10)
-        sizes = {(len(f), max(len(kp.strip_ansi(ln)) for ln in f)) for f in frames}
+        sizes = {(len(f), max(len(agentdeck.strip_ansi(ln)) for ln in f)) for f in frames}
         self.assertEqual(len(sizes), 1)
         self.assertLessEqual(max(w for _, w in sizes), 44)
-        text = "".join(kp.strip_ansi("\n".join(f)) for f in frames)
+        text = "".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
         self.assertIn("VITO", text)
         self.assertIn("dead-letter alarm", text)
         self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
         self.assertNotEqual(frames[0], frames[1])  # it actually moves
 
     def test_every_scene_moves_and_fits(self):
-        self.assertGreaterEqual(len(kp.SCENES), 4)
-        self.assertIn("ride", kp.SCENES)
-        for scene in kp.SCENES:
-            frames = kp.dispatch_frames("sal", "api . task 1: x", 44, scene=scene)
+        self.assertGreaterEqual(len(agentdeck.SCENES), 4)
+        self.assertIn("ride", agentdeck.SCENES)
+        for scene in agentdeck.SCENES:
+            frames = agentdeck.dispatch_frames("sal", "api . task 1: x", 44, scene=scene)
             self.assertEqual(len({len(f) for f in frames}), 1, scene)
-            self.assertLessEqual(max(len(kp.strip_ansi(ln)) for f in frames for ln in f), 44, scene)
+            self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for f in frames for ln in f), 44, scene)
             self.assertGreater(len({tuple(f) for f in frames}), 3, scene)
             text = "".join("".join(f) for f in frames)
             self.assertFalse(any(ord(ch) > 0x1F000 for ch in text), scene)
@@ -532,27 +532,27 @@ class DispatchAnimationTest(Base):
 
     def test_each_named_crew_member_looks_different(self):
         named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
-        figs = [tuple(kp.figure(n)["rows"]) for n in named]
+        figs = [tuple(agentdeck.figure(n)["rows"]) for n in named]
         self.assertEqual(len(set(figs)), len(named))
-        faces = [kp.figure(n)["rows"][2].strip() for n in named]
+        faces = [agentdeck.figure(n)["rows"][2].strip() for n in named]
         self.assertEqual(len(set(faces)), len(named))
-        self.assertEqual(len({kp.figure(n)["color"] for n in named}), len(named))
+        self.assertEqual(len({agentdeck.figure(n)["color"] for n in named}), len(named))
         for n in named + ["santino"]:
-            f = kp.figure(n)
+            f = agentdeck.figure(n)
             self.assertEqual({len(r) for r in f["rows"]}, {7}, n)
             self.assertTrue(f["quotes"], n)
 
     def test_scenes_show_that_crew_members_face_in_color(self):
-        for scene in kp.SCENES:
-            frames = kp.dispatch_frames("tony", "api . task 1: x", 46, scene=scene)
-            plain = "\n".join(kp.strip_ansi("\n".join(f)) for f in frames)
+        for scene in agentdeck.SCENES:
+            frames = agentdeck.dispatch_frames("tony", "api . task 1: x", 46, scene=scene)
+            plain = "\n".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
             self.assertIn("B_B", plain, scene)
             raw = "".join("".join(f) for f in frames)
-            self.assertIn(kp.figure("tony")["color"], raw, scene)
+            self.assertIn(agentdeck.figure("tony")["color"], raw, scene)
             self.assertIn("REVIEWER", plain.upper(), scene)
 
     def test_stage_idles_when_nobody_is_out(self):
-        text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, 0)))
+        text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, 0)))
         self.assertIn("No active tasks", text)
         self.assertIn("OFF DUTY", text.upper())
 
@@ -560,29 +560,29 @@ class DispatchAnimationTest(Base):
         named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
         seen, scenes = set(), set()
         for t in range(0, 12 * 9, 12):
-            text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, t)))
+            text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))
             seen |= {n for n in named if n.upper() + " '" in text}
-            scenes.add(kp.idle_pick(t)[1])
+            scenes.add(agentdeck.idle_pick(t)[1])
         self.assertEqual(seen, set(named))
-        self.assertEqual(scenes, set(kp.SCENES))
-        a = kp.render_stage("acme", 46, 13, 0)
-        b = kp.render_stage("acme", 46, 13, 1)
+        self.assertEqual(scenes, set(agentdeck.SCENES))
+        a = agentdeck.render_stage("acme", 46, 13, 0)
+        b = agentdeck.render_stage("acme", 46, 13, 1)
         self.assertNotEqual(a, b)  # idle scenes move too
 
     def test_stage_plays_running_crew_and_fits(self):
         self.start("a1", "crew: vito / repo: sms / change: c / task 4: alarm")
-        frames = [kp.render_stage("acme", 46, 13, t) for t in range(4)]
-        self.assertIn("VITO", kp.strip_ansi("\n".join(frames[0])))
+        frames = [agentdeck.render_stage("acme", 46, 13, t) for t in range(4)]
+        self.assertIn("VITO", agentdeck.strip_ansi("\n".join(frames[0])))
         self.assertNotEqual(frames[0], frames[1])
         for f in frames:
             self.assertLessEqual(len(f), 13)
-            self.assertLessEqual(max(len(kp.strip_ansi(ln)) for ln in f), 46)
+            self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for ln in f), 46)
 
     def test_stage_rotates_between_running_crew(self):
         self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
         self.start("a2", "crew: sal / repo: api / change: c / task 1: y")
         seen = {n for t in range(0, 60, 4) for n in ("VITO", "SAL")
-                if n in kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, t)))}
+                if n in agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))}
         self.assertEqual(seen, {"VITO", "SAL"})
 
     def test_crew_start_no_longer_pops_up(self):
@@ -604,7 +604,7 @@ class HelpersTest(Base):
         d = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertIn("3 helpers", d["permissionDecisionReason"])
-        self.assertEqual(kp.waiting_items("acme"), [])     # not a card for the boss
+        self.assertEqual(agentdeck.waiting_items("acme"), [])     # not a card for the boss
         # a helper may still bring in its own (they count against that helper)
         out = self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Agent",
                         tool_input={"description": "helper", "prompt": "sub"})
@@ -621,7 +621,7 @@ class HelpersTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=child)
 
     def by_id(self):
-        return {c["id"]: c for c in kp.crew_state("acme")}
+        return {c["id"]: c for c in agentdeck.crew_state("acme")}
 
     def test_helper_belongs_to_its_crew_member(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
@@ -631,9 +631,9 @@ class HelpersTest(Base):
         self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "sal II"))
         self.assertEqual(c["h2"]["name"], "sal III")
         self.assertEqual(c["h2"]["task"], "write the alarm test")
-        order = [x["id"] for x in kp.crew_state("acme")]
+        order = [x["id"] for x in agentdeck.crew_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "h2"])
-        text = kp.strip_ansi(kp.render_crew("acme", 70))
+        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 70))
         self.assertIn("sal II", text)
 
     def test_helpers_do_not_make_cards(self):
@@ -642,7 +642,7 @@ class HelpersTest(Base):
         self.crew_sends("a1", "h2")
         self.hook(hook_event_name="SubagentStop", agent_id="h1", last_assistant_message="RESULT: done - found it")
         self.hook(hook_event_name="SubagentStop", agent_id="h2", last_assistant_message="RESULT: failed - nope")
-        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
         self.assertEqual(self.by_id()["h2"]["status"], "failed")
 
     def test_helper_block_lands_on_its_crew_member(self):
@@ -651,7 +651,7 @@ class HelpersTest(Base):
         out = self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Bash",
                         tool_input={"command": "git push"})
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
-        items = kp.waiting_items("acme")
+        items = agentdeck.waiting_items("acme")
         self.assertEqual((items[0]["id"], items[0]["group"]), ("sal", "allow"))
         self.assertIn("sal II", " ".join(items[0]["detail"]))
 
@@ -671,16 +671,16 @@ class HelpersTest(Base):
         self.crew_sends("h1", "g1", "find the fixtures")
         c = self.by_id()
         self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "sal III"))
-        order = [x["id"] for x in kp.crew_state("acme")]
+        order = [x["id"] for x in agentdeck.crew_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "g1"])
-        self.assertIn("sal III", kp.strip_ansi(kp.render_crew("acme", 70)))
+        self.assertIn("sal III", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
         self.hook(hook_event_name="PreToolUse", agent_id="g1", tool_name="Bash",
                   tool_input={"command": "git push"})
-        items = kp.waiting_items("acme")
+        items = agentdeck.waiting_items("acme")
         self.assertEqual(items[0]["id"], "sal")
         self.assertIn("sal III", " ".join(items[0]["detail"]))
         self.hook(hook_event_name="SubagentStop", agent_id="g1", last_assistant_message="RESULT: failed - x")
-        self.assertEqual(len(kp.waiting_items("acme")), 1)
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
     def test_generations_are_numbered_across_the_family(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
@@ -691,14 +691,14 @@ class HelpersTest(Base):
         c = self.by_id()
         self.assertEqual([c["h%d" % k]["name"] for k in range(1, 4)], ["sal II", "sal III", "sal IV"])
         self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("sal V", "sal VI"))
-        self.assertEqual(kp.figure("sal VI")["rows"], kp.figure("sal")["rows"])
-        self.assertEqual(kp.figure("sal III")["color"], kp.figure("sal")["color"])
+        self.assertEqual(agentdeck.figure("sal VI")["rows"], agentdeck.figure("sal")["rows"])
+        self.assertEqual(agentdeck.figure("sal III")["color"], agentdeck.figure("sal")["color"])
 
     def test_long_names_keep_a_space_before_the_task(self):
         self.boss_sends("a1", "crew: santino / repo: api / change: c / task 1: review")
         for k in range(1, 4):
             self.crew_sends("a1", "h%d" % k, "job number %d" % k)
-        lines = kp.strip_ansi(kp.render_crew("acme", 100)).splitlines()
+        lines = agentdeck.strip_ansi(agentdeck.render_crew("acme", 100)).splitlines()
         rows = [ln for ln in lines if "+- santino" in ln]
         self.assertEqual(len(rows), 3)
         starts = {ln.index("job number") for ln in rows}
@@ -710,7 +710,7 @@ class HelpersTest(Base):
     def test_stage_counts_helpers_but_shows_crew(self):
         self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
         self.crew_sends("a1", "h1")
-        text = kp.strip_ansi("\n".join(kp.render_stage("acme", 60, 13, 0)))
+        text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 60, 13, 0)))
         self.assertIn("SAL", text)
         self.assertNotIn("SAL II", text)
         self.assertIn("1 helper", text)
@@ -725,14 +725,14 @@ class RestartSafetyTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
     def test_exit_prompt_names_crew_still_out(self):
-        self.assertEqual(kp.exit_prompt("acme"), "Exit agentdeck? (y/n)")
+        self.assertEqual(agentdeck.exit_prompt("acme"), "Exit agentdeck? (y/n)")
         self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
         self.send("a2", "crew: sal / repo: - / change: - / task: lookup")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
-        self.assertEqual(kp.crew_out("acme"), ["vito", "sal"])
-        self.assertIn("vito and sal are still out", kp.exit_prompt("acme"))
+        self.assertEqual(agentdeck.crew_out("acme"), ["vito", "sal"])
+        self.assertIn("vito and sal are still out", agentdeck.exit_prompt("acme"))
 
     def test_a_helper_still_working_counts_as_out(self):
         self.send("a1", "crew: santino / repo: api / change: c / task: review")
@@ -740,8 +740,8 @@ class RestartSafetyTest(Base):
                   tool_input={"description": "h", "prompt": "review the trims"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - reviewed")
-        self.assertEqual(kp.crew_out("acme"), ["santino II"])
-        self.assertIn("santino II is still out", kp.exit_prompt("acme"))
+        self.assertEqual(agentdeck.crew_out("acme"), ["santino II"])
+        self.assertIn("santino II is still out", agentdeck.exit_prompt("acme"))
 
     def test_a_fresh_start_marks_crew_cut_off(self):
         self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
@@ -750,18 +750,18 @@ class RestartSafetyTest(Base):
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
         self.hook(hook_event_name="SubagentStop", agent_id="a2", last_assistant_message="RESULT: done - ok")
-        kp.mark_lost("acme")
-        c = {x["id"]: x for x in kp.fold("acme")[0]}
+        agentdeck.mark_lost("acme")
+        c = {x["id"]: x for x in agentdeck.fold("acme")[0]}
         self.assertEqual((c["a1"]["status"], c["h1"]["status"], c["a2"]["status"]), ("lost", "lost", "done"))
-        self.assertEqual(kp.crew_out("acme"), [])
-        fix = [it for it in kp.waiting_items("acme") if it["group"] == "fix"]
+        self.assertEqual(agentdeck.crew_out("acme"), [])
+        fix = [it for it in agentdeck.waiting_items("acme") if it["group"] == "fix"]
         self.assertEqual([it["id"] for it in fix], ["vito"])
-        self.assertIn("cut off", " ".join(r[1] for r in kp.card_sections(fix[0], "")))
-        self.assertIn("lost", kp.strip_ansi(kp.render_crew("acme", 70)))
+        self.assertIn("cut off", " ".join(r[1] for r in agentdeck.card_sections(fix[0], "")))
+        self.assertIn("lost", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
 
     def test_lost_marker_is_harmless_with_nobody_out(self):
-        kp.mark_lost("acme")
-        self.assertEqual(kp.waiting_items("acme"), [])
+        agentdeck.mark_lost("acme")
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
 
 class HeadTest(Base):
@@ -776,26 +776,26 @@ class HeadTest(Base):
     def test_items_get_stable_numbers(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
         self.finish("a2", "crew: sal / repo: api / change: d / task 1: y", "RESULT: questions - 2 questions")
-        kp.add_wait("acme", "approve the proposal")
-        nums = {it["id"]: it["num"] for it in kp.waiting_items("acme")}
+        agentdeck.add_wait("acme", "approve the proposal")
+        nums = {it["id"]: it["num"] for it in agentdeck.waiting_items("acme")}
         self.assertEqual(nums, {"vito": 1, "sal": 2, "k1": 3})
-        kp.clear_items("acme", ["1"])
-        nums = {it["id"]: it["num"] for it in kp.waiting_items("acme")}
+        agentdeck.clear_items("acme", ["1"])
+        nums = {it["id"]: it["num"] for it in agentdeck.waiting_items("acme")}
         self.assertEqual(nums, {"sal": 2, "k1": 3})  # numbers never shift
 
     def test_cards_are_answered_to_the_head_by_number(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        it = kp.waiting_items("acme")[0]
-        rows = dict(kp.card_sections(it, ""))
+        it = agentdeck.waiting_items("acme")[0]
+        rows = dict(agentdeck.card_sections(it, ""))
         self.assertIn("1 go", rows["Reply"])
         self.assertNotIn("vito go", rows["Reply"])
-        card = kp.strip_ansi("\n".join(kp.render_card(it, 60, "", it["ts"])))
+        card = agentdeck.strip_ansi("\n".join(agentdeck.render_card(it, 60, "", it["ts"])))
         self.assertIn("#1", card)
         self.assertIn("vito", card)  # who is on it still shows, as flavor
 
     def test_crew_names_still_clear(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        self.assertEqual(kp.clear_items("acme", ["vito"]), 1)
+        self.assertEqual(agentdeck.clear_items("acme", ["vito"]), 1)
 
     def test_banner_comes_from_the_head(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
@@ -817,16 +817,16 @@ class HandbackTest(Base):
                   tool_input={"report": "two things, boss:\n1. retries?\n2. which queue?\n"
                                         "RESULT: questions - 2 about the queue"})
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="")
-        c = kp.fold("acme")[0][0]
+        c = agentdeck.fold("acme")[0][0]
         self.assertEqual((c["status"], c["now"]), ("questions", "2 about the queue"))
-        it = kp.waiting_items("acme")[0]
+        it = agentdeck.waiting_items("acme")[0]
         self.assertEqual(it["group"], "answer")
         self.assertIn("2. which queue?", " ".join(it["detail"]))
 
     def test_unknown_agent_without_result_is_not_crew(self):
         self.hook(hook_event_name="SubagentStop", agent_id="zz",
                   last_assistant_message="Vito finished the read-only review of open changes.")
-        self.assertEqual(kp.fold("acme")[0], [])
+        self.assertEqual(agentdeck.fold("acme")[0], [])
 
     def test_helper_failure_does_not_flash_a_banner(self):
         self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
@@ -839,7 +839,7 @@ class HandbackTest(Base):
 
     def test_unknown_agent_with_result_still_counts(self):
         self.hook(hook_event_name="SubagentStop", agent_id="zz", last_assistant_message="RESULT: failed - broke")
-        self.assertEqual(kp.fold("acme")[0][0]["status"], "failed")
+        self.assertEqual(agentdeck.fold("acme")[0][0]["status"], "failed")
 
 
 class QuietTest(Base):
@@ -849,19 +849,19 @@ class QuietTest(Base):
     def send(self, aid, header):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
-        return kp.fold("acme")[0][-1]["start"]
+        return agentdeck.fold("acme")[0][-1]["start"]
 
     def test_quiet_crew_gets_a_fix_card_once(self):
         t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
-        kp.check_quiet("acme", t0 + 9 * 60)
-        self.assertEqual(kp.waiting_items("acme"), [])
-        kp.check_quiet("acme", t0 + 11 * 60)
-        kp.check_quiet("acme", t0 + 12 * 60)
-        items = kp.waiting_items("acme")
+        agentdeck.check_quiet("acme", t0 + 9 * 60)
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
+        agentdeck.check_quiet("acme", t0 + 11 * 60)
+        agentdeck.check_quiet("acme", t0 + 12 * 60)
+        items = agentdeck.waiting_items("acme")
         self.assertEqual(len(items), 1)
         it = items[0]
         self.assertEqual((it["group"], it["id"]), ("fix", "rocco"))
-        rows = dict(kp.card_sections(it, ""))
+        rows = dict(agentdeck.card_sections(it, ""))
         self.assertIn("gone quiet", rows["Problem"])
         self.assertIn("1 retry", rows["Reply"])
         self.assertIn("1 stop", rows["Reply"])
@@ -869,9 +869,9 @@ class QuietTest(Base):
 
     def test_card_goes_away_when_crew_gets_moving(self):
         t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
-        kp.check_quiet("acme", t0 + 11 * 60)
+        agentdeck.check_quiet("acme", t0 + 11 * 60)
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Read", tool_input={"file_path": "/x"})
-        self.assertEqual(kp.waiting_items("acme"), [])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
     def test_busy_helpers_keep_their_crew_member_off_the_list(self):
         t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
@@ -879,9 +879,9 @@ class QuietTest(Base):
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
         self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Read", tool_input={"file_path": "/x"})
-        last = max(e["ts"] for e in kp.read_events("acme"))
-        kp.check_quiet("acme", last + 9 * 60)
-        self.assertEqual(kp.waiting_items("acme"), [])
+        last = max(e["ts"] for e in agentdeck.read_events("acme"))
+        agentdeck.check_quiet("acme", last + 9 * 60)
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
 
     def test_limit_comes_from_agentdeck_json(self):
         cfg = self.root / "clients" / "acme" / "agentdeck.json"
@@ -890,13 +890,13 @@ class QuietTest(Base):
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps(data))
         t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
-        kp.check_quiet("acme", t0 + 4 * 60)
-        self.assertEqual(len(kp.waiting_items("acme")), 1)
+        agentdeck.check_quiet("acme", t0 + 4 * 60)
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
     def test_quiet_colors(self):
-        self.assertEqual(kp.quiet_color(60, 600), "")
-        self.assertEqual(kp.quiet_color(6 * 60, 600), kp.YELLOW)
-        self.assertEqual(kp.quiet_color(11 * 60, 600), kp.RED)
+        self.assertEqual(agentdeck.quiet_color(60, 600), "")
+        self.assertEqual(agentdeck.quiet_color(6 * 60, 600), agentdeck.YELLOW)
+        self.assertEqual(agentdeck.quiet_color(11 * 60, 600), agentdeck.RED)
 
 
 class DesktopTest(Base):
@@ -938,7 +938,7 @@ class DesktopTest(Base):
         return str(f)
 
     def test_notification_uses_plain_agentdeck_details_when_the_tool_is_there(self):
-        cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(0))
+        cmd = agentdeck.desktop_cmd("acme", "sal's done", self.fake_notifier(0))
         subprocess.run(cmd, timeout=10)
         args = (self.root / "notifier.args").read_text()
         self.assertIn("-title AgentDeck: acme", args)
@@ -946,7 +946,7 @@ class DesktopTest(Base):
         self.assertNotIn("contentImage", args)
 
     def test_falls_back_to_plain_when_the_tool_is_refused(self):
-        cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(3))
+        cmd = agentdeck.desktop_cmd("acme", "sal's done", self.fake_notifier(3))
         self.assertIn("||", cmd[-1])
         self.assertIn("osascript", cmd[-1])
 
@@ -954,38 +954,38 @@ class DesktopTest(Base):
         app = self.root / "AgentDeck.app" / "Contents" / "MacOS"
         app.mkdir(parents=True)
         (app / "terminal-notifier").write_text("")
-        os.environ["KP_NOTIFIER_APP"] = str(self.root / "AgentDeck.app")
+        os.environ["AGENTDECK_NOTIFIER_APP"] = str(self.root / "AgentDeck.app")
         try:
-            self.assertEqual(kp.find_notifier(), str(app / "terminal-notifier"))
+            self.assertEqual(agentdeck.find_notifier(), str(app / "terminal-notifier"))
         finally:
-            del os.environ["KP_NOTIFIER_APP"]
+            del os.environ["AGENTDECK_NOTIFIER_APP"]
 
     def test_plain_notification_without_the_tool(self):
-        cmd = kp.desktop_cmd("acme", "sal's done", None)
+        cmd = agentdeck.desktop_cmd("acme", "sal's done", None)
         self.assertIn("osascript", " ".join(cmd))
         self.assertNotIn("contentImage", " ".join(cmd))
 
     def test_quotes_are_safe_for_applescript(self):
-        self.assertEqual(kp.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')
+        self.assertEqual(agentdeck.applescript_str('say "hi" \\ boss'), '"say \\"hi\\" \\\\ boss"')
 
 
 class UpdateTest(Base):
     def test_update_is_due_weekly(self):
         stamp = self.root / ".last-update"
-        os.environ["KP_UPDATE_STAMP"] = str(stamp)
+        os.environ["AGENTDECK_UPDATE_STAMP"] = str(stamp)
         try:
-            self.assertTrue(kp.update_due())
-            kp.mark_updated()
-            self.assertFalse(kp.update_due())
+            self.assertTrue(agentdeck.update_due())
+            agentdeck.mark_updated()
+            self.assertFalse(agentdeck.update_due())
             old = time.time() - 8 * 86400
             os.utime(stamp, (old, old))
-            self.assertTrue(kp.update_due())
+            self.assertTrue(agentdeck.update_due())
         finally:
-            del os.environ["KP_UPDATE_STAMP"]
+            del os.environ["AGENTDECK_UPDATE_STAMP"]
 
     def test_desktop_command_from_the_shell(self):
-        p = subprocess.run([sys.executable, str(KP), "desktop", "update", "update failed: tests"],
-                           env=dict(os.environ, KP_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
+        p = subprocess.run([sys.executable, str(AGENTDECK), "desktop", "update", "update failed: tests"],
+                           env=dict(os.environ, AGENTDECK_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
         self.assertEqual(p.returncode, 0)
         self.assertIn("AgentDeck: update | update failed: tests", (self.root / "d.log").read_text())
 
@@ -1007,12 +1007,12 @@ class PullRequestTest(Base):
 
     def test_branch_is_the_closest_named_one_mentioned(self):
         r, ch = self.repo()
-        self.assertEqual(kp.branch_for(r, ch), "feat/ticket-1-business-info")
+        self.assertEqual(agentdeck.branch_for(r, ch), "feat/ticket-1-business-info")
 
     def test_no_branch_mentioned(self):
         r, ch = self.repo()
         (ch / "tasks.md").write_text("- [ ] 1.1 see `docs/api.md`\n")
-        self.assertIsNone(kp.branch_for(r, ch))
+        self.assertIsNone(agentdeck.branch_for(r, ch))
 
     def test_status_from_gh(self):
         calls = []
@@ -1024,7 +1024,7 @@ class PullRequestTest(Base):
             if args[:3] == ["gh", "pr", "checks"]:
                 return json.dumps([{"bucket": "pass"}, {"bucket": "pass"}, {"bucket": "fail"}, {"bucket": "pending"}])
             return ""
-        st = kp.pr_status(Path("/x"), "feat/a", run)
+        st = agentdeck.pr_status(Path("/x"), "feat/a", run)
         self.assertEqual(st["pr"]["number"], 412)
         self.assertEqual(st["checks"], {"pass": 2, "fail": 1, "pending": 1})
         read_only = lambda a: (a[:2] == ["gh", "pr"] and a[2] in ("list", "checks")) or a[:2] == ["git", "rev-parse"] \
@@ -1032,57 +1032,57 @@ class PullRequestTest(Base):
         self.assertTrue(all(read_only(a) for a in calls), calls)
 
     def test_lines(self):
-        self.assertIn("not pushed", kp.strip_ansi(kp.pr_line({"branch": "feat/a", "pushed": False, "pr": None})))
+        self.assertIn("not pushed", agentdeck.strip_ansi(agentdeck.pr_line({"branch": "feat/a", "pushed": False, "pr": None})))
         self.assertIn("pushed, no pull request",
-                      kp.strip_ansi(kp.pr_line({"branch": "feat/a", "pushed": True, "pr": None})))
-        line = kp.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 412, "state": "OPEN", "isDraft": False},
+                      agentdeck.strip_ansi(agentdeck.pr_line({"branch": "feat/a", "pushed": True, "pr": None})))
+        line = agentdeck.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 412, "state": "OPEN", "isDraft": False},
                            "checks": {"pass": 2, "fail": 1, "pending": 0}})
-        self.assertIn("PR #412 open", kp.strip_ansi(line))
-        self.assertIn("1 failing", kp.strip_ansi(line))
-        self.assertIn(kp.RED, line)
-        ok = kp.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 9, "state": "MERGED", "isDraft": False},
+        self.assertIn("PR #412 open", agentdeck.strip_ansi(line))
+        self.assertIn("1 failing", agentdeck.strip_ansi(line))
+        self.assertIn(agentdeck.RED, line)
+        ok = agentdeck.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 9, "state": "MERGED", "isDraft": False},
                          "checks": {"pass": 3, "fail": 0, "pending": 0}})
-        self.assertIn("merged", kp.strip_ansi(ok))
-        self.assertIn("3 passed", kp.strip_ansi(ok))
+        self.assertIn("merged", agentdeck.strip_ansi(ok))
+        self.assertIn("3 passed", agentdeck.strip_ansi(ok))
 
     def test_pull_request_and_branch_are_links(self):
-        line = kp.pr_line({"branch": "feat/a", "pushed": True, "web": "https://github.com/o/r",
+        line = agentdeck.pr_line({"branch": "feat/a", "pushed": True, "web": "https://github.com/o/r",
                            "pr": {"number": 412, "state": "OPEN", "isDraft": False, "url": "https://github.com/o/r/pull/412"},
                            "checks": {"pass": 1, "fail": 0, "pending": 0}})
-        self.assertIn(kp.link("https://github.com/o/r/pull/412", "PR #412"), line)
+        self.assertIn(agentdeck.link("https://github.com/o/r/pull/412", "PR #412"), line)
         self.assertIn("https://github.com/o/r/tree/feat/a", line)
-        self.assertEqual(kp.strip_ansi(line).count("https"), 0)  # the address stays hidden
+        self.assertEqual(agentdeck.strip_ansi(line).count("https"), 0)  # the address stays hidden
 
     def test_links_take_no_room(self):
-        s = kp.link("https://example.com/a/very/long/address", "PR #1") + " tail"
-        self.assertEqual(kp.strip_ansi(kp.fit(s, 80)), "PR #1 tail")
-        self.assertEqual(kp.strip_ansi(kp.fit(s, 3)), "PR ")
+        s = agentdeck.link("https://example.com/a/very/long/address", "PR #1") + " tail"
+        self.assertEqual(agentdeck.strip_ansi(agentdeck.fit(s, 80)), "PR #1 tail")
+        self.assertEqual(agentdeck.strip_ansi(agentdeck.fit(s, 3)), "PR ")
 
     def test_web_address_from_the_remote(self):
-        self.assertEqual(kp.web_url("git@github.com:fluentstream/fluentcloud-api.git"),
+        self.assertEqual(agentdeck.web_url("git@github.com:fluentstream/fluentcloud-api.git"),
                          "https://github.com/fluentstream/fluentcloud-api")
-        self.assertEqual(kp.web_url("https://github.com/o/r.git"), "https://github.com/o/r")
-        self.assertIsNone(kp.web_url(""))
+        self.assertEqual(agentdeck.web_url("https://github.com/o/r.git"), "https://github.com/o/r")
+        self.assertIsNone(agentdeck.web_url(""))
 
     def test_link_spans_by_column(self):
-        ln = "  code: " + kp.link("https://b", kp.GREY + "feat/a" + kp.RESET) + "  " + kp.link("https://p", "PR #9")
-        self.assertEqual(kp.link_spans(ln), [(8, 14, "https://b"), (16, 21, "https://p")])
+        ln = "  code: " + agentdeck.link("https://b", agentdeck.GREY + "feat/a" + agentdeck.RESET) + "  " + agentdeck.link("https://p", "PR #9")
+        self.assertEqual(agentdeck.link_spans(ln), [(8, 14, "https://b"), (16, 21, "https://p")])
 
     def test_click_finds_the_link(self):
         spans = [[], [(8, 14, "https://b"), (16, 21, "https://p")]]
-        self.assertEqual(kp.url_at(spans, 17, 1), "https://p")
-        self.assertEqual(kp.url_at(spans, 8, 1), "https://b")
-        self.assertIsNone(kp.url_at(spans, 15, 1))
-        self.assertIsNone(kp.url_at(spans, 3, 0))
-        self.assertIsNone(kp.url_at(spans, 3, 9))
+        self.assertEqual(agentdeck.url_at(spans, 17, 1), "https://p")
+        self.assertEqual(agentdeck.url_at(spans, 8, 1), "https://b")
+        self.assertIsNone(agentdeck.url_at(spans, 15, 1))
+        self.assertIsNone(agentdeck.url_at(spans, 3, 0))
+        self.assertIsNone(agentdeck.url_at(spans, 3, 9))
 
     def test_mouse_clicks_are_read(self):
         data = "\033[<0;18;2M\033[<0;18;2m\033[<64;5;5M"
-        self.assertEqual(kp.mouse_clicks(data), [(17, 1)])
+        self.assertEqual(agentdeck.mouse_clicks(data), [(17, 1)])
 
     def test_board_shows_cached_status(self):
-        kp.save_pr_cache("acme", {"repo1/c1": {"branch": "feat/a", "pushed": False, "pr": None}})
-        self.assertEqual(kp.load_pr_cache("acme")["repo1/c1"]["branch"], "feat/a")
+        agentdeck.save_pr_cache("acme", {"repo1/c1": {"branch": "feat/a", "pushed": False, "pr": None}})
+        self.assertEqual(agentdeck.load_pr_cache("acme")["repo1/c1"]["branch"], "feat/a")
 
 
 class ResumeTest(Base):
@@ -1094,16 +1094,16 @@ class ResumeTest(Base):
                   tool_input={"description": "d", "prompt": "crew: rocco / repo: api / change: refactor / task: update spec"})
         self.hook(hook_event_name="SubagentStart", agent_id="a1")
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 3 naming")
-        self.assertEqual(kp.waiting_items("acme")[0]["group"], "answer")
+        self.assertEqual(agentdeck.waiting_items("acme")[0]["group"], "answer")
         # The head relays the answer with SendMessage: the same agent starts again, with no launch.
         self.hook(hook_event_name="SubagentStart", agent_id="a1")
-        crew = kp.fold("acme")[0]
+        crew = agentdeck.fold("acme")[0]
         self.assertEqual(len(crew), 1)
         c = crew[0]
         self.assertEqual((c["name"], c["repo"], c["task"], c["status"]), ("rocco", "api", "update spec", "running"))
-        self.assertEqual(kp.waiting_items("acme"), [])  # the answered question card is gone
+        self.assertEqual(agentdeck.waiting_items("acme"), [])  # the answered question card is gone
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 1 more")
-        items = kp.waiting_items("acme")
+        items = agentdeck.waiting_items("acme")
         self.assertEqual([(it["id"], it["group"]) for it in items], [("rocco", "answer")])  # a new card shows
 
 
@@ -1120,7 +1120,7 @@ class NamePickTest(Base):
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - ok")
         self.send("a2", "crew: sal / repo: api / change: d / task 1: y")   # sal has a card, but is not out
         self.send("a3", "crew: sal / repo: api / change: e / task 1: z")   # sal is out now: pick another
-        names = {c["id"]: c["name"] for c in kp.fold("acme")[0]}
+        names = {c["id"]: c["name"] for c in agentdeck.fold("acme")[0]}
         self.assertEqual(names["a2"], "sal")
         self.assertNotEqual(names["a3"], "sal")
 
@@ -1140,87 +1140,87 @@ class SameChangeTest(Base):
         self.run_crew("a1", "dom", "3.2: x", "RESULT: done - ok")
         self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
         self.run_crew("a3", "benny", "3.2: fixup", None)   # started 13s later, same change
-        groups = {(it["id"], it["group"]) for it in kp.waiting_items("acme")}
+        groups = {(it["id"], it["group"]) for it in agentdeck.waiting_items("acme")}
         self.assertIn(("gino", "answer"), groups)      # still waiting for the boss
         self.assertNotIn(("dom", "approve"), groups)   # a finished task is cleared as before
 
     def test_answered_crew_member_shows_settled(self):
         self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
-        self.assertIn("asks:", kp.strip_ansi(kp.render_crew("acme", 80)))
-        kp.clear_items("acme", ["gino"])
-        text = kp.strip_ansi(kp.render_crew("acme", 80))
+        self.assertIn("asks:", agentdeck.strip_ansi(agentdeck.render_crew("acme", 80)))
+        agentdeck.clear_items("acme", ["gino"])
+        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 80))
         self.assertNotIn("asks:", text)
         self.assertIn("answered:", text)
 
 
 class ContinueTest(Base):
     def test_chat_folder_name_matches_claude_code(self):
-        self.assertEqual(kp.chat_dir_name("/Users/example/clients/acme"), "-Users-example-clients-acme")
+        self.assertEqual(agentdeck.chat_dir_name("/Users/example/clients/acme"), "-Users-example-clients-acme")
 
     def test_has_chat(self):
         projects = self.root / "projects"
-        os.environ["KP_CLAUDE_PROJECTS"] = str(projects)
+        os.environ["AGENTDECK_CLAUDE_PROJECTS"] = str(projects)
         try:
-            self.assertFalse(kp.has_chat("acme"))
-            d = projects / kp.chat_dir_name(kp.workspace("acme"))
+            self.assertFalse(agentdeck.has_chat("acme"))
+            d = projects / agentdeck.chat_dir_name(agentdeck.workspace("acme"))
             d.mkdir(parents=True)
             (d / "x.jsonl").write_text("{}")
-            self.assertTrue(kp.has_chat("acme"))
+            self.assertTrue(agentdeck.has_chat("acme"))
         finally:
-            del os.environ["KP_CLAUDE_PROJECTS"]
+            del os.environ["AGENTDECK_CLAUDE_PROJECTS"]
 
 
 class ScrollTest(unittest.TestCase):
     def test_fits_without_scrolling(self):
         lines = ["a", "b", "c"]
-        self.assertEqual(kp.scroll_view(lines, 0, 5), (lines, 0))
+        self.assertEqual(agentdeck.scroll_view(lines, 0, 5), (lines, 0))
 
     def test_long_list_shows_a_window_and_says_there_is_more(self):
         lines = ["l%d" % i for i in range(30)]
-        view, off = kp.scroll_view(lines, 0, 10)
+        view, off = agentdeck.scroll_view(lines, 0, 10)
         self.assertEqual(len(view), 10)
         self.assertEqual(view[0], "l0")
-        self.assertIn("21 more", kp.strip_ansi(view[-1]))
-        view, off = kp.scroll_view(lines, 5, 10)
-        self.assertIn("5 above", kp.strip_ansi(view[0]))
+        self.assertIn("21 more", agentdeck.strip_ansi(view[-1]))
+        view, off = agentdeck.scroll_view(lines, 5, 10)
+        self.assertIn("5 above", agentdeck.strip_ansi(view[0]))
         self.assertEqual(view[1], "l5")
         self.assertEqual(len(view), 10)
-        view, off = kp.scroll_view(lines, 99, 10)   # clamped to the end
+        view, off = agentdeck.scroll_view(lines, 99, 10)   # clamped to the end
         self.assertEqual(off, 21)
         self.assertEqual(view[-1], "l29")
-        self.assertIn("top", kp.strip_ansi(view[0]))  # says there is more above
-        view, off = kp.scroll_view(lines, -4, 10)
+        self.assertIn("top", agentdeck.strip_ansi(view[0]))  # says there is more above
+        view, off = agentdeck.scroll_view(lines, -4, 10)
         self.assertEqual(off, 0)
 
     def test_wheel(self):
         data = "\033[<65;5;5M\033[<65;5;5M\033[<64;5;5M\033[<0;3;3M"
-        self.assertEqual(kp.mouse_wheel(data), 3)   # two down, one up, 3 lines a notch
-        self.assertEqual(kp.mouse_clicks(data), [(2, 2)])
+        self.assertEqual(agentdeck.mouse_wheel(data), 3)   # two down, one up, 3 lines a notch
+        self.assertEqual(agentdeck.mouse_clicks(data), [(2, 2)])
 
 
 class TeamsTest(Base):
     def test_every_cast_member_is_on_one_team(self):
-        seen = [n for _, names, _ in kp.TEAMS.values() for n in names]
+        seen = [n for _, names, _ in agentdeck.TEAMS.values() for n in names]
         self.assertEqual(len(seen), len(set(seen)))
-        self.assertTrue(set(kp.CAST) <= set(seen))
-        self.assertEqual(kp.team_of("tony"), "reviewer")
-        self.assertEqual(kp.team_of("rocco II"), "builder")
-        self.assertIsNone(kp.team_of("santino"))
+        self.assertTrue(set(agentdeck.CAST) <= set(seen))
+        self.assertEqual(agentdeck.team_of("tony"), "reviewer")
+        self.assertEqual(agentdeck.team_of("rocco II"), "builder")
+        self.assertIsNone(agentdeck.team_of("santino"))
 
     def test_names_for_a_role_start_with_that_team_then_extras(self):
-        names = kp.free_names("acme", "reviewer")
+        names = agentdeck.free_names("acme", "reviewer")
         self.assertEqual(names[:2], ["tony", "paulie"])
         self.assertNotIn("rocco", names)
         self.assertIn("santino", names)
 
     def test_agents_json_has_the_four_roles(self):
-        agents = json.loads(kp.agents_json("acme"))
+        agents = json.loads(agentdeck.agents_json("acme"))
         self.assertIn("feedback acme", agents["builder"]["prompt"])
         self.assertEqual(set(agents), {"spec", "builder", "reviewer", "scout"})
         for a in agents.values():
             self.assertTrue(a["description"])
             self.assertIn("RESULT:", a["prompt"])        # shared crew rules are included
-            self.assertIn("kp.py beef", a["prompt"])
+            self.assertIn("agentdeck.py beef", a["prompt"])
         self.assertIn("Edit", agents["reviewer"]["disallowedTools"])
         self.assertNotIn("disallowedTools", agents["builder"])
 
@@ -1230,7 +1230,7 @@ class RoleRowTest(Base):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
             "description": "d", "subagent_type": "reviewer", "prompt": "crew: tony / repo: api / change: c / task: review"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "reviewer"})
-        self.assertIn("tony    reviewer . api . review", kp.strip_ansi(kp.render_crew("acme", 100)))
+        self.assertIn("tony    reviewer . api . review", agentdeck.strip_ansi(agentdeck.render_crew("acme", 100)))
 
 
 class SetupTest(Base):
@@ -1240,15 +1240,15 @@ class SetupTest(Base):
         g = lambda *a: subprocess.run(["git", "-C", str(repo)] + list(a), capture_output=True, text=True, check=True)
         g("init", "-q", "-b", "main")
         g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
-        out = kp.setup_worktree("acme", "p1", "api", "feat/x-thing", "main")
+        out = agentdeck.setup_worktree("acme", "p1", "api", "feat/x-thing", "main")
         wt = self.root / "ws" / "projects" / "p1" / "worktrees" / "api" / "feat" / "x-thing"
         self.assertEqual(out, str(wt))
         self.assertTrue((wt / ".git").exists())
         self.assertIn("feat/x-thing", g("branch", "--list").stdout)
-        self.assertEqual(kp.setup_worktree("acme", "p1", "api", "feat/x-thing", "main"), str(wt))
+        self.assertEqual(agentdeck.setup_worktree("acme", "p1", "api", "feat/x-thing", "main"), str(wt))
 
     def test_scouts_run_on_a_faster_model_and_spec_writes_a_brief(self):
-        agents = json.loads(kp.agents_json("acme"))
+        agents = json.loads(agentdeck.agents_json("acme"))
         self.assertEqual(agents["scout"]["model"], "sonnet")
         self.assertNotIn("model", agents["builder"])
         self.assertIn("brief.md", agents["spec"]["prompt"])
@@ -1258,28 +1258,28 @@ class SetupTest(Base):
 
 class LedgerTest(Base):
     def test_note_close_and_render(self):
-        self.assertEqual(kp.add_note("acme", "pause ai call assistants until the refactor lands"), "L1")
-        kp.add_note("acme", "Client alpha back Monday: rerun the 7.2 curl check")
-        self.assertIn("L1", kp.render_ledger("acme"))
-        self.assertEqual(kp.close_note("acme", "L1"), 1)
-        text = kp.render_ledger("acme")
+        self.assertEqual(agentdeck.add_note("acme", "pause ai call assistants until the refactor lands"), "L1")
+        agentdeck.add_note("acme", "Client alpha back Monday: rerun the 7.2 curl check")
+        self.assertIn("L1", agentdeck.render_ledger("acme"))
+        self.assertEqual(agentdeck.close_note("acme", "L1"), 1)
+        text = agentdeck.render_ledger("acme")
         self.assertNotIn("pause ai call assistants", text)
         self.assertIn("rerun the 7.2 curl check", text)
 
     def test_board_shows_open_threads_with_boxes_and_recent_checks(self):
-        kp.add_note("acme", "pause ai call assistants")
-        kp.add_note("acme", "rerun the curl check Monday")
-        kp.close_note("acme", "L1")
-        text = kp.strip_ansi(kp.render_board("acme", 100))
+        agentdeck.add_note("acme", "pause ai call assistants")
+        agentdeck.add_note("acme", "rerun the curl check Monday")
+        agentdeck.close_note("acme", "L1")
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
         self.assertIn("OPEN THREADS  1", text)
         self.assertIn("[ ] L2 rerun the curl check Monday", text)
         self.assertIn("[\u2713] L1 pause ai call assistants", text)
         self.assertLess(text.index("OPEN THREADS"), text.index("SPECS"))
         later = time.time() + 2 * 86400            # a day on, the closed one is gone
-        self.assertNotIn("L1", kp.strip_ansi("\n".join(kp.ledger_lines("acme", 100, later))))
+        self.assertNotIn("L1", agentdeck.strip_ansi("\n".join(agentdeck.ledger_lines("acme", 100, later))))
 
     def test_session_start_hands_the_ledger_to_the_head(self):
-        kp.add_note("acme", "pause ai call assistants")
+        agentdeck.add_note("acme", "pause ai call assistants")
         for source in ("startup", "resume", "compact"):
             out = json.loads(run_hook(self.root, {"hook_event_name": "SessionStart", "source": source}))
             ctx = out["hookSpecificOutput"]["additionalContext"]
@@ -1287,14 +1287,14 @@ class LedgerTest(Base):
             self.assertIn("pause ai call assistants", ctx)
 
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
-        ctx = kp.ledger_context("acme")
+        ctx = agentdeck.ledger_context("acme")
         self.assertIn("clear, calm, concise, and professional", ctx)
         self.assertIn("empty", ctx)
-        kp.add_note("acme", "x")
-        self.assertNotIn("empty", kp.ledger_context("acme"))
+        agentdeck.add_note("acme", "x")
+        self.assertNotIn("empty", agentdeck.ledger_context("acme"))
 
     def test_profile_registers_session_start(self):
-        self.assertIn("SessionStart", kp.profile_hooks("acme"))
+        self.assertIn("SessionStart", agentdeck.profile_hooks("acme"))
 
 
 class RoleRequiredTest(Base):
@@ -1304,7 +1304,7 @@ class RoleRequiredTest(Base):
         d = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertIn("subagent_type", d["permissionDecisionReason"])
-        self.assertEqual(kp.read_events("acme"), [])        # nothing launched on the books
+        self.assertEqual(agentdeck.read_events("acme"), [])        # nothing launched on the books
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
             "description": "d", "subagent_type": "builder", "prompt": "crew: rocco / repo: api / change: c / task 1: x"}})
         self.assertNotIn("deny", out)
@@ -1318,14 +1318,14 @@ class RoleRequiredTest(Base):
         self.assertNotIn("deny", out)
 
     def test_every_role_does_a_beef_round(self):
-        for a in json.loads(kp.agents_json("acme")).values():
+        for a in json.loads(agentdeck.agents_json("acme")).values():
             self.assertIn("feedback round", a["prompt"])
             self.assertIn("fixing or reviewing another crew member's work", a["prompt"])
 
 
 class GhApiTest(unittest.TestCase):
     def check(self, cmd):
-        return kp.guard("Bash", {"command": cmd}, True, [], "/ws")
+        return agentdeck.guard("Bash", {"command": cmd}, True, [], "/ws")
 
     def test_reads_allowed(self):
         for c in ["gh api repos/a/b/pulls/1/comments --paginate --jq '.[]'", "gh api -X GET repos/a/b/issues",
@@ -1345,43 +1345,43 @@ class GhApiTest(unittest.TestCase):
 
 class LearningTest(Base):
     def test_settling_records_what_it_taught(self):
-        kp.add_beef("acme", "frankie", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
-        self.assertEqual(kp.settle_beef("acme", "1", "note", "fluentcloud-api regexes end in \\z"), 1)
-        b = kp.load_beefs("acme")[0]
+        agentdeck.add_beef("acme", "frankie", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
+        self.assertEqual(agentdeck.settle_beef("acme", "1", "note", "fluentcloud-api regexes end in \\z"), 1)
+        b = agentdeck.load_beefs("acme")[0]
         self.assertEqual((b["taught"], b["lesson"]), ("note", "fluentcloud-api regexes end in \\z"))
-        text = kp.strip_ansi(kp.render_book("acme", 100))
+        text = agentdeck.strip_ansi(agentdeck.render_book("acme", 100))
         self.assertIn("taught note: fluentcloud-api regexes end in", text)
 
     def test_unknown_lesson_kind_refused(self):
-        kp.add_beef("acme", "a", "b", "x")
+        agentdeck.add_beef("acme", "a", "b", "x")
         with self.assertRaises(SystemExit):
-            kp.settle_beef("acme", "1", "vibes", "x")
+            agentdeck.settle_beef("acme", "1", "vibes", "x")
 
     def test_sitdown_due_after_a_week_with_settled_beefs(self):
         for k in range(3):
-            kp.add_beef("acme", "a", "b", "x%d" % k)
-        kp.settle_beef("acme", "all")
-        self.assertIn("sit-down", kp.ledger_context("acme"))
-        kp.mark_sitdown("acme")
-        self.assertNotIn("sit-down is due", kp.ledger_context("acme"))
+            agentdeck.add_beef("acme", "a", "b", "x%d" % k)
+        agentdeck.settle_beef("acme", "all")
+        self.assertIn("sit-down", agentdeck.ledger_context("acme"))
+        agentdeck.mark_sitdown("acme")
+        self.assertNotIn("sit-down is due", agentdeck.ledger_context("acme"))
         for k in range(3):
-            kp.add_beef("acme", "a", "b", "y%d" % k)
-        kp.settle_beef("acme", "all")
-        self.assertNotIn("sit-down is due", kp.ledger_context("acme"))          # not a week yet
-        self.assertIn("sit-down is due", kp.ledger_context("acme", now=time.time() + 8 * 86400))
+            agentdeck.add_beef("acme", "a", "b", "y%d" % k)
+        agentdeck.settle_beef("acme", "all")
+        self.assertNotIn("sit-down is due", agentdeck.ledger_context("acme"))          # not a week yet
+        self.assertIn("sit-down is due", agentdeck.ledger_context("acme", now=time.time() + 8 * 86400))
 
     def test_head_editing_agentdeck_files_asks_the_boss(self):
-        root = str(Path(kp.__file__).resolve().parent)
+        root = str(Path(agentdeck.__file__).resolve().parent)
         ask = lambda **kw: json.loads(run_hook(self.root, dict(hook_event_name="PreToolUse", **kw)) or "{}")
         d = ask(tool_name="Edit", tool_input={"file_path": root + "/sub_agents/spec.md"})
         self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
-        d = ask(tool_name="Bash", tool_input={"command": "cd %s && python3 - <<'EOF'\nopen('kp.py','w')\nEOF" % root})
+        d = ask(tool_name="Bash", tool_input={"command": "cd %s && python3 - <<'EOF'\nopen('agentdeck.py','w')\nEOF" % root})
         self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
-        for cmd in ["python3 %s/kp.py note acme \"x\"" % root, "python3 %s/kp.py board acme --once | head" % root]:
+        for cmd in ["python3 %s/agentdeck.py note acme \"x\"" % root, "python3 %s/agentdeck.py board acme --once | head" % root]:
             self.assertEqual(ask(tool_name="Bash", tool_input={"command": cmd}), {}, cmd)
 
     def test_crew_rules_require_specific_feedback(self):
-        for a in json.loads(kp.agents_json("acme")).values():
+        for a in json.loads(agentdeck.agents_json("acme")).values():
             self.assertIn("real issue first", a["prompt"])
 
 
@@ -1389,9 +1389,9 @@ class GitPushFormsTest(unittest.TestCase):
     def test_every_push_form_is_blocked_for_crew(self):
         for c in ["git push", "git -C /r/api push origin x", "git -c user.name=x push", "git --no-pager push",
                   "cd /r && git push -u origin x", "git -C repo push --force-with-lease"]:
-            self.assertEqual(kp.guard("Bash", {"command": c}, True, [], "/ws"), "git push", c)
+            self.assertEqual(agentdeck.guard("Bash", {"command": c}, True, [], "/ws"), "git push", c)
         for c in ["git -C repo log --grep push", "git log --oneline", "echo pushing"]:
-            self.assertIsNone(kp.guard("Bash", {"command": c}, True, [], "/ws"), c)
+            self.assertIsNone(agentdeck.guard("Bash", {"command": c}, True, [], "/ws"), c)
 
 
 class HeadAsksTest(Base):
@@ -1437,22 +1437,22 @@ class HeadAsksTest(Base):
 
 class BeefTest(Base):
     def test_file_reply_settle(self):
-        n = kp.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")
+        n = agentdeck.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")
         self.assertEqual(n, 1)
-        kp.reply_beef("acme", 1, "vito", "section 2 of the design. read the whole thing.")
-        b = kp.load_beefs("acme")[0]
+        agentdeck.reply_beef("acme", 1, "vito", "section 2 of the design. read the whole thing.")
+        b = agentdeck.load_beefs("acme")[0]
         self.assertEqual((b["from"], b["against"], b["settled"]), ("rocco", "vito", False))
         self.assertEqual(b["replies"], [("vito", "section 2 of the design. read the whole thing.")])
-        self.assertEqual(kp.settle_beef("acme", "1"), 1)
-        self.assertTrue(kp.load_beefs("acme")[0]["settled"])
+        self.assertEqual(agentdeck.settle_beef("acme", "1"), 1)
+        self.assertTrue(agentdeck.load_beefs("acme")[0]["settled"])
 
     def book(self, width=60, now=None):
-        return [kp.strip_ansi(l) for l in kp.render_book("acme", width, now).splitlines()]
+        return [agentdeck.strip_ansi(l) for l in agentdeck.render_book("acme", width, now).splitlines()]
 
     def test_the_book_has_its_own_pane_and_the_corner_is_animation_only(self):
-        kp.add_beef("acme", "tony", "rocco", "four-space indents in a two-space file. animals.")
+        agentdeck.add_beef("acme", "tony", "rocco", "four-space indents in a two-space file. animals.")
         old = time.time() + 120          # past the fresh-beef glare
-        corner = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 46, 13, 0, now=old))
+        corner = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 46, 13, 0, now=old))
         self.assertIn("OFF DUTY", corner)
         self.assertNotIn("BEEF BOOK", corner)
         text = "\n".join(self.book())
@@ -1460,36 +1460,36 @@ class BeefTest(Base):
         self.assertIn("tony vs rocco", text)
 
     def test_fresh_beef_gets_the_stare_down(self):
-        kp.add_beef("acme", "tony", "rocco", "animals.")
-        text = "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0))
+        agentdeck.add_beef("acme", "tony", "rocco", "animals.")
+        text = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0))
         self.assertIn("BEEF: TONY VS ROCCO", text)
 
     def test_long_beefs_wrap_instead_of_cutting(self):
         long = "the spec says one thing and tasks.md says another and nobody told me " * 3
-        kp.add_beef("acme", "sal", "nicky", long.strip())
-        kp.reply_beef("acme", 1, "nicky", "read the design, section two, all of it, slowly " * 2)
+        agentdeck.add_beef("acme", "sal", "nicky", long.strip())
+        agentdeck.reply_beef("acme", 1, "nicky", "read the design, section two, all of it, slowly " * 2)
         lines = self.book()
         self.assertTrue(all(len(l) <= 60 for l in lines), lines)
         text = " ".join(l.strip() for l in lines)
         self.assertIn("nobody told me the spec says", text)
         self.assertTrue(text.rstrip().endswith("slowly"), text)
-        kp.settle_beef("acme", "1")
+        agentdeck.settle_beef("acme", "1")
         self.assertGreater(len(self.book()), 3)
 
     def test_long_book_scrolls_in_its_pane(self):
         for k in range(12):
-            kp.add_beef("acme", "sal", "nicky", "beef number %d" % k)
+            agentdeck.add_beef("acme", "sal", "nicky", "beef number %d" % k)
         lines = self.book()
-        view, off = kp.scroll_view(lines, 0, 8)
+        view, off = agentdeck.scroll_view(lines, 0, 8)
         self.assertIn("more below", view[-1])
         self.assertIn("beef number 11", "\n".join(view))         # newest first
-        view, off = kp.scroll_view(lines, 99, 8)
+        view, off = agentdeck.scroll_view(lines, 99, 8)
         self.assertIn("beef number 0", "\n".join(view))
 
     def test_tally(self):
-        kp.add_beef("acme", "sal", "nicky", "a")
-        kp.add_beef("acme", "sal", "builder", "b")
-        kp.add_beef("acme", "tony", "nicky", "c")
+        agentdeck.add_beef("acme", "sal", "nicky", "a")
+        agentdeck.add_beef("acme", "sal", "builder", "b")
+        agentdeck.add_beef("acme", "tony", "nicky", "c")
         text = "\n".join(self.book(80))
         self.assertIn("filed: sal 2, tony 1", text)
         self.assertIn("aimed at: nicky 2, builder 1", text)
@@ -1500,41 +1500,41 @@ class BeefTest(Base):
         self.assertIn("no feedback", text)
 
     def test_settled_beefs_stay_marked_settled(self):
-        kp.add_beef("acme", "tony", "rocco", "animals.")
-        kp.settle_beef("acme", "all")
+        agentdeck.add_beef("acme", "tony", "rocco", "animals.")
+        agentdeck.settle_beef("acme", "all")
         text = "\n".join(self.book())
         self.assertIn("BEEF BOOK  0 open, 1 settled", text)
         self.assertIn("settled #1 tony vs rocco", text)
-        self.assertNotIn("BEEF:", "\n".join(kp.strip_ansi(l) for l in kp.render_stage("acme", 60, 20, 0)))
+        self.assertNotIn("BEEF:", "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0)))
         self.assertIn("tony vs rocco", "\n".join(self.book(now=time.time() + 30 * 86400)))
 
 
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
-        for text in (kp.render_crew("acme", 30), kp.render_board("acme", 30)):
+        for text in (agentdeck.render_crew("acme", 30), agentdeck.render_board("acme", 30)):
             for line in text.splitlines():
-                self.assertLessEqual(len(kp.strip_ansi(line)), 30, line)
+                self.assertLessEqual(len(agentdeck.strip_ansi(line)), 30, line)
             self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
 
     def test_status_bar(self):
         (self.client / "state" / "mcp.json").write_text(json.dumps(
             {"ts": 9e12, "servers": {"atlassian": "ok", "claude.ai Slack": "down"}}))
-        kp.add_wait("acme", "x")
-        s = kp.strip_tmux(kp.render_status("acme"))
+        agentdeck.add_wait("acme", "x")
+        s = agentdeck.strip_tmux(agentdeck.render_status("acme"))
         self.assertIn("atlassian ok", s)
         self.assertIn("slack down", s)
         self.assertIn("superpowers", s)
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
-        self.assertEqual(kp.short_name("plugin:slack:slack"), "slack")
+        self.assertEqual(agentdeck.short_name("plugin:slack:slack"), "slack")
 
     def test_parse_mcp_list(self):
         out = ("Checking MCP server health...\n\n"
                "atlassian: https://mcp.atlassian.com/v2/mcp (HTTP) - \u2714 Connected\n"
                "claude.ai Slack: https://x (HTTP) - ! Needs authentication\n"
                "datadog: https://y (HTTP) - \u2718 Failed to connect\n")
-        self.assertEqual(kp.parse_mcp_list(out),
+        self.assertEqual(agentdeck.parse_mcp_list(out),
                          {"atlassian": "ok", "claude.ai Slack": "auth", "datadog": "down"})
 
 

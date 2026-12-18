@@ -292,7 +292,7 @@ interface to the crew, not a worker he watches.
 - It speaks only for issues: blocked, failed, questions, or a finished
   task that needs his go-ahead. It relays his answers to the crew.
 - When a change or job wraps up it gives a high-level summary, one line
-  per task, built from `kp.py summary <client>`.
+  per task, built from `agentdeck.py summary <client>`.
 - The OpenSpec clarify and propose steps move to a spec crew member,
   which returns its questions (`RESULT: questions - ...`) as items.
   Approval before build is unchanged.
@@ -315,7 +315,7 @@ Client workspaces are configurable through `AGENTDECK_WORKSPACES` or
 `agentdeck <client>` starts Claude in `~/da_lab/clients/<client>`, so the
 agentdeck's chat history is kept with the client. The profile is passed in
 at launch (`--settings`, `--mcp-config`, and the role through
-`--append-system-prompt`, built by `kp.py prompt <client>` with
+`--append-system-prompt`, built by `agentdeck.py prompt <client>` with
 AGENTDECK.md inlined), not placed in the workspace, so ordinary Claude
 sessions in the client's repos never pick up the agentdeck role. Hooks
 passed with `--settings` were checked to run.
@@ -338,7 +338,7 @@ passed with `--settings` were checked to run.
 
 ## Update 2026-12-17: dispatch animation
 
-When a crew member starts, the hook opens a tmux pop-up (`kp.py
+When a crew member starts, the hook opens a tmux pop-up (`agentdeck.py
 dispatch`) for about three seconds: a terminal animation of a crew member
 at a workstation and another moving a work item, with the crew member's
 name, a status line and the job. It closes by itself
@@ -350,7 +350,7 @@ car rolls across), count (counting the take) and espresso (a review session).
 ## Update 2026-12-17: animation moves to a corner pane
 
 The pop-up got in the way (it took the keyboard). The animation now
-lives in a fourth pane, bottom right, "The crew at work" (`kp.py stage`):
+lives in a fourth pane, bottom right, "The crew at work" (`agentdeck.py stage`):
 it loops the running crew's scenes, rotating between crew members every
 few seconds, and shows an idle social-club frame when nobody is out.
 
@@ -392,10 +392,9 @@ be cut off. Exit anyway?"), and so do `agentdeck <c> stop` and `restart`.
 When a window starts fresh, anyone still marked out is marked "lost"
 (red "!" in the Crew pane) and gets a Fix card: `vito retry`.
 
-## Update 2026-12-17: the head of the team, and talking only to him
+## Update 2026-12-17: the coordinator, and talking only to the coordinator
 
-The agentdeck is now a character,  "AgentDeck" Salvatori
-(AGENTDECK.md).
+The agentdeck is now a neutral coordinator (AGENTDECK.md).
 The user talks only to AgentDeck, in plain words; AgentDeck matches what is said to
 the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
@@ -427,7 +426,7 @@ stopped automatically.
 ## Update 2026-12-17: desktop notifications
 
 Every banner (only cards make one: finished build tasks, failures,
-questions, blocked actions, quiet crew, Alessandro's own items) is also
+questions, blocked actions, quiet crew, and AgentDeck's own items) is also
 posted as a macOS notification via `osascript`, titled "AgentDeck:
 <client>", so it reaches the user in another app. Turn off with
 "desktop_notifications": false in agentdeck.json. Routine progress posts
@@ -484,9 +483,9 @@ Selecting text in that pane needs Option-drag.
   with a different name, and its answered question card stayed up. Now a
   repeat start keeps the crew member's name and job and clears its
   earlier stop cards; each stop gets its own card key.
-- The head picks free names with `kp.py names`; that pick is honored
+- The head picks free names with `agentdeck.py names`; that pick is honored
   unless the name is out on a job right now (old cards no longer block it).
-- The terminal tab is titled "KingPin: <client>" (tmux set-titles).
+- The terminal tab is titled "AgentDeck: <client>" (tmux set-titles).
 
 ## Update 2026-12-17: crew personalities
 
@@ -508,11 +507,10 @@ in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.
 
 ## Update 2026-12-17: issues
 
-The head talks full agentdeck now (AGENTDECK.md "Full agentdeck"). Bugs,
-errors and failing tests are "issues"; a fixed one is "sleeping with
-the fishes"; a flaky test is a issue who keeps changing his story; a
-clean run is "nobody's talking". The crew use the same words. Facts stay
-exact, and the fishes are for bugs only, never people.
+The coordinator uses the neutral communication guidance in AGENTDECK.md.
+Bugs, errors, and failing tests are "issues"; fixed work is reported as
+fixed; flaky tests are identified explicitly; and clean runs are reported
+as verified. The crew use the same clear terminology. Facts stay exact.
 
 ## Update 2026-12-17: continue the last chat
 
@@ -542,13 +540,13 @@ no longer sits between the changes still moving.
 ## Update 2026-12-17: teams, crew roles and the feedback book
 
 - Crew roles are Claude Code custom agent types, loaded at start with
-  `claude --agents "$(kp.py agents-json <client>)"`. Each is
+  `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
   sub_agents/<role>.md (frontmatter: description, disallowedTools) plus the
   shared sub_agents/RULES.md and the team table. Roles: spec (Specification:
   vito, nicky), builder (Implementation: rocco, frankie, sal, gino, benny, dom,
   luca), reviewer (Review: tony, paulie; no edit tools), scout (Research:
   vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
-  santino) are borrowed by any team. `kp.py names <client> <role>`
+  santino) are borrowed by any team. `agentdeck.py names <client> <role>`
   lists free names, team first. Briefs no longer repeat the crew rules
   (they were about 3,400 characters each, rules pasted 26 of 27 times).
   The Crew pane shows the role before the repo. Superpowers skills stay
@@ -556,7 +554,7 @@ no longer sits between the changes still moving.
   reviewer or scout still has Bash, so "read-only" there is a rule, not
   a lock.
 - The feedback book: crew record beefs about another's work with
-  `kp.py feedback <client> <from> <against> "<text>"`, answer with
+  `agentdeck.py feedback <client> <from> <against> "<text>"`, answer with
   `feedback-reply`, AgentDeck settles with `settle`. Stored in
   state/beefs.jsonl. The fun corner (pane 4, now 19 lines) shows a
   stare-down for 45 seconds after a new feedback, and the open beefs under
@@ -571,7 +569,7 @@ no longer sits between the changes still moving.
   folder (test commands and baseline, house style, key files, gotchas);
   builders read it first and may add a Gotchas line. OpenSpec's design
   covers what and why, not these.
-- `kp.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
+- `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending crew.
 - Scouts run on sonnet (`model:` in sub_agents/scout.md); everyone else on
   Claude's default.
@@ -586,7 +584,7 @@ no longer sits between the changes still moving.
 
 Per-client state/ledger.jsonl (gitignored, it holds client decisions):
 notes of kind decision, open or fact, numbered L1.., closed by number.
-`kp.py note <c> <kind> "<line>"`, `kp.py close <c> L4`, `kp.py ledger
+`agentdeck.py note <c> <kind> "<line>"`, `agentdeck.py close <c> L4`, `agentdeck.py ledger
 <c>`. a SessionStart hook returns the open notes as additionalContext on startup, resume
 and compact, so the head keeps decisions across restarts, `fresh` chats
 and condensing. Checked that --settings SessionStart context reaches
@@ -595,7 +593,7 @@ the chat.
 ## Update 2026-12-17: ledger is open threads
 
 The ledger keeps only open threads (paused, waiting, promised):
-`kp.py note <c> "<line>"`, `kp.py close <c> L4`. The board shows an OPEN
+`agentdeck.py note <c> "<line>"`, `agentdeck.py close <c> L4`. The board shows an OPEN
 THREADS section between Waiting on you and the specs:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
@@ -643,19 +641,19 @@ Update: the feedback book has its own pane (pane 5, "The feedback book"), split 
 
 ## Update 2026-12-17: the feedback book teaches
 
-- Crew write a feedback as the real issue first (file, task, line or
-  commit, what it should have been), then one funny line in character.
-- `kp.py settle <c> <n> <note|brief|rule|nothing> "<lesson>"` records
+- Crew write feedback as the real issue first (file, task, line or commit,
+  what it should have been), followed by relevant context.
+- `agentdeck.py settle <c> <n> <note|brief|rule|nothing> "<lesson>"` records
   what the feedback taught; the book shows "taught <where>: <lesson>" under
   a settled feedback. Note and brief lessons AgentDeck applies himself;
   rule lessons go to the user as a card and are applied only on go.
-- Sit-downs: when a week has passed since the last (`kp.py sitdown`
+- Sit-downs: when a week has passed since the last (`agentdeck.py sitdown`
   marks it) and 3 or more beefs were settled since, the start-of-chat
   note tells AgentDeck one is due: read the whole book, find repeats,
   propose fixes.
 - The hook answers "ask" (the user confirms) when the head edits any
   file in the AgentDeck folder, by edit tool or by a shell command that
-  names the folder for anything but running kp.py.
+  names the folder for anything but running agentdeck.py.
 
 ## Update 2026-12-17: the user confirms the head's outward actions
 

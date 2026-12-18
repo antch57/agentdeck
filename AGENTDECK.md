@@ -73,7 +73,7 @@ his interface to the crew.
 - **Work out who he means.** He describes what he wants in plain words
   ("the alarm thing looks good, keep going", "tell whoever has the spec
   to use the existing queue table", "skip the lookup"). Check the books
-  (`python3 /path/to/agentdeck/kp.py board <client> --once`
+  (`python3 /path/to/agentdeck/agentdeck.py board <client> --once`
   shows every card with its number, repo, task and crew member) and
   match it to the job by repo, change, task or topic. Card numbers are a
   shortcut: `3 go`, `5 a) yes b) slack`. "go all", "yes all" mean every
@@ -105,7 +105,7 @@ his interface to the crew.
   is merged and every task is ticked, suggest archiving the change.
 - **Summarize when something wraps up.** When every task in a change is
   ticked, or a standalone job is finished, run
-  `python3 /path/to/agentdeck/kp.py summary <client>` and give a
+  `python3 /path/to/agentdeck/agentdeck.py summary <client>` and give a
   high-level summary: one line per task saying what got done, then what
   is left for him (for example a push to approve, the code review, the
   archive). Also do this whenever he says "summarize".
@@ -127,7 +127,7 @@ his interface to the crew.
    the draft is ready it ends `RESULT: done - ready for approval`.
 2. **Approval**: nothing is built until he approves the proposal.
 3. **Setup**: run it yourself, no crew needed:
-   `python3 /path/to/agentdeck/kp.py setup <client> <project> <repo> <branch> [<base>]`
+   `python3 /path/to/agentdeck/agentdeck.py setup <client> <project> <repo> <branch> [<base>]`
    creates the branch and its worktree at
    `~/da_lab/clients/<client>/projects/<project>/worktrees/<repo>/<branch>`
    and prints the path (safe to repeat). The base is the branch the pull
@@ -181,7 +181,7 @@ repeat them in the brief.
 | `scout` | Research | vinnie, joey | research, lookups, connectors (read-only) |
 
 When a team is all out, borrow from the extras (carmine, sonny, mikey,
-fredo, santino). `kp.py names <client> <role>` lists who is free, team
+fredo, santino). `agentdeck.py names <client> <role>` lists who is free, team
 first.
 
 ## Starting a crew member
@@ -192,7 +192,7 @@ teammate and loses its shell).
 
 - `description`: short, like `sms-delivery task 3`.
 - Crew name: the first free one from
-  `python3 /path/to/agentdeck/kp.py names <client> <role>`.
+  `python3 /path/to/agentdeck/agentdeck.py names <client> <role>`.
   Remember which name you gave which crew member, so you can SendMessage
   the right one.
 - The **first line of the prompt** must be exactly:
@@ -213,10 +213,10 @@ it to you at every
   start, resume and condensing, and the board shows it with a box per
   thread.
   - Open one the moment it happens:
-    `python3 /path/to/agentdeck/kp.py note <client> "pause ai call assistants until the refactor lands"`
+    `python3 /path/to/agentdeck/agentdeck.py note <client> "pause ai call assistants until the refactor lands"`
     (numbered L1, L2...).
   - Close it when it is done or dropped (it shows a check for a day):
-    `python3 /path/to/agentdeck/kp.py close <client> L4`.
+    `python3 /path/to/agentdeck/agentdeck.py close <client> L4`.
   - Not routine progress; the cards and specs already show that.
 - Trust the ledger over a fuzzy memory. If the user contradicts it, fix it.
 - If the ledger is empty and this chat holds open threads or decisions,
@@ -226,7 +226,7 @@ it to you at every
 
 The teams have feedback with each other, about the work: a vague spec,
 sloppy naming, a nitpicking review, a test that tests nothing. Crew put
-feedback on the log themselves (`kp.py feedback`): the real issue first,
+feedback on the log themselves (`agentdeck.py feedback`): the real issue first,
 then the relevant context. The other side can answer, and the feedback log shows
 it all. A feedback never changes the job at hand; what it teaches is how
 the team gets better.
@@ -244,19 +244,19 @@ the team gets better.
   - `rule`: how a role works should change ("Specification checks every
     task against a spec scenario"). Do not change it yourself: put it
     on the board for the user with
-    `python3 /path/to/agentdeck/kp.py wait <client> "rule change for <role>: <the one line>"`,
+    `python3 /path/to/agentdeck/agentdeck.py wait <client> "rule change for <role>: <the one line>"`,
     and edit `sub_agents/<role>.md` or `sub_agents/RULES.md` only after he says go.
   - `nothing`: style or ego, no lesson.
 
-  `python3 /path/to/agentdeck/kp.py settle <client> <number> <note|brief|rule|nothing> "<the lesson in one line>"`.
-  `kp.py beefs <client>` lists the open ones.
+  `python3 /path/to/agentdeck/agentdeck.py settle <client> <number> <note|brief|rule|nothing> "<the lesson in one line>"`.
+  `agentdeck.py beefs <client>` lists the open ones.
 - **Sit-downs.** About once a week (the start-of-chat note says when one
   is due), or when the user says "review session": read the whole book
-  (`kp.py beefs <client> --all`), look for the same trouble coming back
+  (`agentdeck.py beefs <client> --all`), look for the same trouble coming back
   (the same team, the same kind of miss), and bring the user one or two
   proposed fixes as rule-change cards. Then mark it done:
-  `python3 /path/to/agentdeck/kp.py sitdown <client>`.
-- **AgentDeck's own files** (AGENTDECK.md, `sub_agents/`, `kp.py`, the profiles)
+  `python3 /path/to/agentdeck/agentdeck.py sitdown <client>`.
+- **AgentDeck's own files** (AGENTDECK.md, `sub_agents/`, `agentdeck.py`, the profiles)
   change only with the user's yes; AgentDeck asks him before any edit to
   them goes through.
 
@@ -265,12 +265,12 @@ the team gets better.
 - Finished and failed crew members, and actions they were blocked from,
   show up by themselves.
 - When something else needs Anthony (a proposal to approve, a push to
-  allow), add it (this also flashes a banner): `python3 /path/to/agentdeck/kp.py wait <client> "<text>"`.
+  allow), add it (this also flashes a banner): `python3 /path/to/agentdeck/agentdeck.py wait <client> "<text>"`.
 - Only decisions wait: a finished build task, a failure, questions, a
   blocked action, or what you add. Finished lookups and research do not
   wait; just tell him the result in a line or two.
 - As soon as an item is dealt with (he answered, you relayed it, or he
   said skip), clear it in the same turn, by card number:
-  `python3 /path/to/agentdeck/kp.py clear <client> <number>`.
+  `python3 /path/to/agentdeck/agentdeck.py clear <client> <number>`.
 - Anything outside the machine (push, Jira, Slack, AWS changes) you do
   yourself, only after Anthony says yes in this chat.

@@ -2,19 +2,19 @@
 """AgentDeck: hook handler, pane renderers and status bar for one client.
 
 Usage:
-  kp.py hook <client>            Claude Code hook (reads JSON on stdin)
-  kp.py crew <client> [--once]   Crew pane
-  kp.py board <client> [--once]  Waiting on you / Specs pane
-  kp.py status <client>          tmux status bar text
-  kp.py refresh-mcp <client>     Refresh connector status cache
-  kp.py wait <client> <text>     Add a "Waiting on you" item
-  kp.py clear <client> <id|all>. Clear items by crew name or agentdeck id (k1)
-  kp.py names <client>           Crew names free to use
-  kp.py summary <client>         Finished work grouped by repo and change
-  kp.py init <client>            Create a default profile for a client
-  kp.py clients                  List clients
-  kp.py profile-home             Print the configured profile directory
-  kp.py workspace-home           Print the configured workspace directory
+  agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
+  agentdeck.py crew <client> [--once]   Crew pane
+  agentdeck.py board <client> [--once]  Waiting on you / Specs pane
+  agentdeck.py status <client>          tmux status bar text
+  agentdeck.py refresh-mcp <client>     Refresh connector status cache
+  agentdeck.py wait <client> <text>     Add a "Waiting on you" item
+  agentdeck.py clear <client> <id|all>. Clear items by crew name or agentdeck id (k1)
+  agentdeck.py names <client>           Crew names free to use
+  agentdeck.py summary <client>         Finished work grouped by repo and change
+  agentdeck.py init <client>            Create a default profile for a client
+  agentdeck.py clients                  List clients
+  agentdeck.py profile-home             Print the configured profile directory
+  agentdeck.py workspace-home           Print the configured workspace directory
 """
 import glob
 import json
@@ -30,7 +30,7 @@ from pathlib import Path
 
 
 def root():
-    return Path(os.environ.get("KP_ROOT") or Path(__file__).resolve().parent)
+    return Path(os.environ.get("AGENTDECK_ROOT") or Path(__file__).resolve().parent)
 
 
 def config_path():
@@ -82,7 +82,6 @@ def config(client):
 
 def workspaces_home():
     return expand(os.environ.get("AGENTDECK_WORKSPACES") or
-                  os.environ.get("KP_WORKSPACES") or
                   settings().get("workspaces") or "~/da_lab/clients")
 
 
@@ -165,7 +164,7 @@ def role_prompt(client):
 
 
 def profile_hooks(client):
-    """The hooks every client profile registers, all calling `kp.py hook <client>`."""
+    """The hooks every client profile registers, all calling `agentdeck.py hook <client>`."""
     hook = {"type": "command", "command": "python3 %s hook %s" % (Path(__file__).resolve(), client), "timeout": 10}
     return {"PreToolUse": [{"matcher": "*", "hooks": [hook]}],
             "PostToolUse": [{"matcher": "Agent|Task", "hooks": [hook]}],
@@ -177,9 +176,9 @@ def init_client(client):
     """Create a default profile for a client. Never overwrites existing files."""
     c = client_dir(client)
     (c / ".claude").mkdir(parents=True, exist_ok=True)
-    kp = str(Path(__file__).resolve())
+    agentdeck = str(Path(__file__).resolve())
     ws = workspace(client)
-    hook = {"type": "command", "command": "python3 %s hook %s" % (kp, client), "timeout": 10}
+    hook = {"type": "command", "command": "python3 %s hook %s" % (agentdeck, client), "timeout": 10}
     plugins = {k: k.startswith("superpowers@") for k in installed_plugins()}
     plugins.setdefault("superpowers@claude-plugins-official", True)
     files = {
@@ -198,7 +197,7 @@ def init_client(client):
                           "Write(%s/projects/*/repos/*/openspec/**)" % ws,
                           "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
                           "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
-                          "Bash(python3 %s *)" % kp],
+                          "Bash(python3 %s *)" % agentdeck],
                 "additionalDirectories": [ws]},
             "hooks": profile_hooks(client)},
     }
@@ -208,7 +207,7 @@ def init_client(client):
             f.write_text(json.dumps(data, indent=2) + "\n")
     md = c / "CLAUDE.md"
     if not md.exists():
-        md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, agentdeck=Path(kp).parent))
+        md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, agentdeck=Path(agentdeck).parent))
     return c
 
 
@@ -404,7 +403,7 @@ def desktop(client, text):
     if config(client).get("desktop_notifications", True) is False:
         return
     title = "AgentDeck: " + client
-    log = os.environ.get("KP_DESKTOP_LOG")
+    log = os.environ.get("AGENTDECK_DESKTOP_LOG")
     if log:
         with open(log, "a") as f:
             f.write("%s | %s\n" % (title, text))
@@ -418,7 +417,7 @@ def desktop(client, text):
 
 def find_notifier():
     """AgentDeck.app first, then plain terminal-notifier."""
-    app = Path(os.environ.get("KP_NOTIFIER_APP") or "~/Applications/AgentDeck.app").expanduser()
+    app = Path(os.environ.get("AGENTDECK_NOTIFIER_APP") or "~/Applications/AgentDeck.app").expanduser()
     exe = app / "Contents" / "MacOS" / "terminal-notifier"
     return str(exe) if exe.exists() else shutil.which("terminal-notifier")
 
@@ -442,12 +441,12 @@ def chat_dir_name(path):
 
 def has_chat(client):
     """Is there an earlier agentdeck conversation to continue for this client?"""
-    root = Path(os.environ.get("KP_CLAUDE_PROJECTS") or "~/.claude/projects").expanduser()
+    root = Path(os.environ.get("AGENTDECK_CLAUDE_PROJECTS") or "~/.claude/projects").expanduser()
     return any((root / chat_dir_name(workspace(client))).glob("*.jsonl"))
 
 
 def update_stamp():
-    return Path(os.environ.get("KP_UPDATE_STAMP") or Path(__file__).resolve().parent / ".last-update")
+    return Path(os.environ.get("AGENTDECK_UPDATE_STAMP") or Path(__file__).resolve().parent / ".last-update")
 
 
 def update_due(days=7):
@@ -464,7 +463,7 @@ def notify(client, text):
     and post the same line as a desktop notification. Only cards call this."""
     text = "AgentDeck: " + text
     desktop(client, text)
-    log = os.environ.get("KP_NOTIFY_LOG")
+    log = os.environ.get("AGENTDECK_NOTIFY_LOG")
     if log:
         with open(log, "a") as f:
             f.write(text + "\n")
@@ -506,12 +505,12 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws):
 
 
 def edits_agentdeck(tool, inp):
-    """Is the head about to change AgentDeck's own files (anything beyond running kp.py)?"""
+    """Is the head about to change AgentDeck's own files (anything beyond running agentdeck.py)?"""
     root = str(Path(__file__).resolve().parent)
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return (inp.get("file_path") or inp.get("notebook_path") or "").startswith(root + "/")
     if tool == "Bash":
-        cmd = re.sub(r"python3\s+" + re.escape(root) + r"/kp\.py\b", "", inp.get("command", ""))
+        cmd = re.sub(r"python3\s+" + re.escape(root) + r"/agentdeck\.py\b", "", inp.get("command", ""))
         return root in cmd
     return False
 
@@ -907,7 +906,7 @@ def agents_json(client):
             agent["model"] = meta["model"]
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
-        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{kp}", str(Path(__file__).resolve()))
+        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{agentdeck}", str(Path(__file__).resolve()))
         out[role] = agent
     return json.dumps(out)
 
@@ -999,16 +998,16 @@ VOICE_REMINDER = ("Use a clear, calm, concise, and professional voice in every m
 
 
 def ledger_context(client, now=None):
-    kp = Path(__file__).resolve()
+    agentdeck = Path(__file__).resolve()
     empty = not any(not n["closed"] for n in load_ledger(client))
     fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now." if empty else "")
     if sitdown_due(client, now):
         fill += (" A sit-down is due: read the full feedback log (`python3 %s beefs %s --all`), look for recurring "
-                 "issues, propose fixes to the user, then `python3 %s sitdown %s`." % (kp, client, kp, client))
+                 "issues, propose fixes to the user, then `python3 %s sitdown %s`." % (agentdeck, client, agentdeck, client))
     return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads: what is paused, waiting or "
             "promised, carried across chats. "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
-            "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client) + fill)
+            "Check the board too (`python3 %s board %s --once`)." % (agentdeck, client, agentdeck, client, agentdeck, client) + fill)
 
 
 # ---------- the beef book ----------
@@ -1778,7 +1777,7 @@ def scene_ride(f, inner, put, fig):
     put(2, x, "  __/ ")
     put(2, x + 6, face.ljust(7), fig["color"])
     put(2, x + 13, " \\___ ")
-    put(3, x, " |  _    KP    _  ) ")
+    put(3, x, " |  _    AGENTDECK    _  ) ")
     put(4, x, " '-%s--------%s-' " % (wheel, wheel))
     put(4, x - 2 - (f % 2), "~" if f % 2 else "~~")
     put(5, 0, "".join("=" if (k + f) % 4 else " " for k in range(inner)))

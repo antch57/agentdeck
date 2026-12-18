@@ -156,7 +156,7 @@ bin/update
 
 | Path | Purpose |
 | --- | --- |
-| `kp.py` | Core state, hooks, panes, and command handlers |
+| `agentdeck.py` | Core state, hooks, panes, and command handlers |
 | `bin/agentdeck` | Main launcher and tmux layout |
 | `bin/update` | Dependency, notifier, and pane updater |
 | `clients/` | Default client profiles and local configuration |

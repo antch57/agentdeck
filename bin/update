@@ -7,12 +7,12 @@
 # --auto: the quiet weekly run the launcher starts; failures become a desktop notification.
 set -uo pipefail
 HOME_DIR="$(cd -P "$(dirname "$0")/.." && pwd)"
-KP="python3 $HOME_DIR/kp.py"
+AGENTDECK="python3 $HOME_DIR/agentdeck.py"
 auto=""; [ "${1:-}" = "--auto" ] && auto=1
 say() { echo "  $*"; }
 fail() {
   echo "update stopped: $*"
-  [ -n "$auto" ] && $KP desktop update "AgentDeck update stopped: $*. Run agentdeck update to see why."
+  [ -n "$auto" ] && $AGENTDECK desktop update "AgentDeck update stopped: $*. Run agentdeck update to see why."
   exit 1
 }
 echo "agentdeck update ($(date '+%Y-%m-%d %H:%M'))"
@@ -21,7 +21,7 @@ echo "agentdeck update ($(date '+%Y-%m-%d %H:%M'))"
 if [ -n "$(brew outdated --quiet tmux 2>/dev/null)" ]; then
   if tmux -L agentdeck has-session 2>/dev/null; then
     say "tmux: $(brew outdated --verbose tmux) available; close AgentDeck and run agentdeck update to install it"
-    [ -n "$auto" ] && $KP desktop update "A tmux update is waiting. Close AgentDeck, then run: agentdeck update"
+    [ -n "$auto" ] && $AGENTDECK desktop update "A tmux update is waiting. Close AgentDeck, then run: agentdeck update"
   else
     brew upgrade tmux >/dev/null 2>&1 || fail "tmux upgrade failed"
     say "tmux: upgraded to $(tmux -V)"
@@ -54,18 +54,18 @@ fi
 # 4. Reload open windows: theme and the three right-hand panes. AgentDeck's chat is not touched.
 sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || true)"
 if [ -n "$sessions" ]; then
-  tmux -L agentdeck set -g @kp "$HOME_DIR/kp.py"
+  tmux -L agentdeck set -g @agentdeck "$HOME_DIR/agentdeck.py"
   tmux -L agentdeck source-file "$HOME_DIR/tmux/agentdeck.tmux.conf"
   for c in $sessions; do
-    tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$KP crew $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$KP board $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$KP stage $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$KP book $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK crew $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$AGENTDECK board $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK stage $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK book $c" 2>/dev/null
   done
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else
   say "windows: none open"
 fi
 
-$KP mark-updated x
+$AGENTDECK mark-updated x
 echo "done. next automatic check in a week."

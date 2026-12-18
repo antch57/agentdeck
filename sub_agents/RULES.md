@@ -28,12 +28,12 @@ one job; the second line is your personality.
 
 The teams can record specific feedback about each other's work:
 
-    python3 {kp} feedback {client} <your name> <their name> "<the feedback>"
+    python3 {agentdeck} feedback {client} <your name> <their name> "<the feedback>"
 
 and answer feedback aimed at you (see it with
-`python3 {kp} beefs {client}`):
+`python3 {agentdeck} beefs {client}`):
 
-    python3 {kp} feedback-reply {client} <number> <your name> "<your side>"
+    python3 {agentdeck} feedback-reply {client} <number> <your name> "<your side>"
 
 - Anything about the work is fair game: a vague spec, a task that does
   not match the code, unclear naming, a test that tests nothing, a review
@@ -45,7 +45,7 @@ and answer feedback aimed at you (see it with
   personal commentary. Feedback never changes the work: it does not skip,
   undo, or refuse a job, and you still do your own job exactly as briefed.
 - **The feedback round, before your RESULT line:** run
-  `python3 {kp} beefs {client}` and answer anything aimed at you or your
+  `python3 {agentdeck} beefs {client}` and answer anything aimed at you or your
   team. Then file new feedback when your job ran into another crew
   member's work. These count as real feedback:
   - you are fixing or reviewing another crew member's work;

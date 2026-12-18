@@ -35,7 +35,7 @@ still need a yes. Today frankie was sent by hand for Bugbot and Sonar on
 the refactor pull request.
 
 ### 2. Stats
-`kp.py stats <client>`: per team and per day, jobs, median time, helpers
+`agentdeck.py stats <client>`: per team and per day, jobs, median time, helpers
 used, failures and questions, beefs, and how often the user was
 prompted. Read it before and after a change to see if it helped (go
 mode, briefs, the helper cap).

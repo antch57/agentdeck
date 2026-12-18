@@ -15,13 +15,13 @@ while [ -L "$SOURCE" ]; do
   [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
 done
 HOME_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
-KP="python3 $HOME_DIR/kp.py"
+AGENTDECK="python3 $HOME_DIR/agentdeck.py"
 TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
-PROFILE_HOME="$($KP profile-home)"
-WORKSPACES_HOME="$($KP workspace-home)"
+PROFILE_HOME="$($AGENTDECK profile-home)"
+WORKSPACES_HOME="$($AGENTDECK workspace-home)"
 
 if [ $# -eq 0 ]; then
-  echo "Clients (profiles in $PROFILE_HOME; workspaces in $WORKSPACES_HOME):"; $KP clients | sed 's/^/  /'
+  echo "Clients (profiles in $PROFILE_HOME; workspaces in $WORKSPACES_HOME):"; $AGENTDECK clients | sed 's/^/  /'
   echo; echo "Start one with: agentdeck <client>"
   exit 0
 fi
@@ -33,14 +33,14 @@ if [ ! -f "$cdir/agentdeck.json" ]; then
   if [ ! -d "$ws" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
-  $KP init "$client" >/dev/null
+  $AGENTDECK init "$client" >/dev/null
   echo "New client '$client': made a default profile (superpowers only, no connectors)."
   echo "Add connectors in $cdir/.mcp.json and agentdeck.json when you need them."
 fi
 # Closing the window cuts off any crew still out: say who, and ask first.
 confirm_close() {
   "${TM[@]}" has-session -t "=$client" 2>/dev/null || return 0
-  out="$($KP out "$client" | paste -sd, - | sed 's/,/, /g')"
+  out="$($AGENTDECK out "$client" | paste -sd, - | sed 's/,/, /g')"
   [ -z "$out" ] && return 0
   printf '%s still out and will be cut off. Close anyway? [y/N] ' "$out"
   read -r ans; [ "$ans" = y ] || [ "$ans" = Y ] || { echo "left it running"; exit 1; }
@@ -50,35 +50,35 @@ case "${1:-}" in
   restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
   fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift; fresh=1 ;;
 esac
-if [ $# -gt 0 ]; then exec $KP "$1" "$client" "${@:2}"; fi
+if [ $# -gt 0 ]; then exec $AGENTDECK "$1" "$client" "${@:2}"; fi
 
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   # Start the agentdeck in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
-  $KP mark-lost "$client"   # anyone still marked out from last time was cut off
-  ws="$($KP workspace "$client")"
-  prompt="$($KP prompt "$client")"
+  $AGENTDECK mark-lost "$client"   # anyone still marked out from last time was cut off
+  ws="$($AGENTDECK workspace "$client")"
+  prompt="$($AGENTDECK prompt "$client")"
   # Pick up AgentDeck's last conversation unless asked for a fresh one (or there is none yet).
   cont=""
-  if [ -z "${fresh:-}" ] && $KP has-chat "$client"; then cont="--continue "; fi
-  start="claude $cont--agents \"\$($KP agents-json $client)\" --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
+  if [ -z "${fresh:-}" ] && $AGENTDECK has-chat "$client"; then cont="--continue "; fi
+  start="claude $cont--agents \"\$($AGENTDECK agents-json $client)\" --settings '$cdir/.claude/settings.json' --mcp-config '$cdir/.mcp.json' --append-system-prompt \"\$(cat '$prompt')\""
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T ": $client"
-  "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$KP crew $client"
+  "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$AGENTDECK crew $client"
   "${TM[@]}" select-pane -t "$client:1.2" -T "Crew"
-  "${TM[@]}" split-window -v -l 70% -t "$client:1.2" -c "$ws" "$KP board $client"
+  "${TM[@]}" split-window -v -l 70% -t "$client:1.2" -c "$ws" "$AGENTDECK board $client"
   "${TM[@]}" select-pane -t "$client:1.3" -T "Waiting on you / Specs"
-  "${TM[@]}" split-window -v -l 19 -t "$client:1.3" -c "$ws" "$KP stage $client"
+  "${TM[@]}" split-window -v -l 19 -t "$client:1.3" -c "$ws" "$AGENTDECK stage $client"
   "${TM[@]}" select-pane -t "$client:1.4" -T "The crew at work"
-  "${TM[@]}" split-window -h -l 60% -t "$client:1.4" -c "$ws" "$KP book $client"
+  "${TM[@]}" split-window -h -l 60% -t "$client:1.4" -c "$ws" "$AGENTDECK book $client"
   "${TM[@]}" select-pane -t "$client:1.5" -T "The feedback book"
-  "${TM[@]}" set -g @kp "$HOME_DIR/kp.py"
-  "${TM[@]}" set -t "$client" status-left "#[bg=colour28,fg=colour255,bold] KIN#[bg=colour255,fg=colour16]GP#[bg=colour160,fg=colour255]IN #[bg=colour16,fg=colour255,bold] $client #[default] "
-  "${TM[@]}" set -t "$client" status-right "#($KP status $client) #[fg=colour240]|#[default] %H:%M #[range=user|kpexit]#[bg=colour167,fg=colour255,bold] exit #[norange default]"
+  "${TM[@]}" set -g @agentdeck "$HOME_DIR/agentdeck.py"
+  "${TM[@]}" set -t "$client" status-left "#[bg=colour28,fg=colour255,bold] AGENT#[bg=colour255,fg=colour16]DECK #[bg=colour16,fg=colour255,bold] $client #[default] "
+  "${TM[@]}" set -t "$client" status-right "#($AGENTDECK status $client) #[fg=colour240]|#[default] %H:%M #[range=user|agentdeckexit]#[bg=colour167,fg=colour255,bold] exit #[norange default]"
   "${TM[@]}" select-pane -t "$client:1.1"
 fi
 # Once a week, update quietly in the background; a problem shows up as a desktop notification.
-if $KP update-due x; then
+if $AGENTDECK update-due x; then
   nohup "$HOME_DIR/bin/update" --auto >> "$HOME_DIR/update.log" 2>&1 &
 fi
 if [ -n "${TMUX:-}" ]; then
