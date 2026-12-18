@@ -75,13 +75,21 @@ class PackageTest(unittest.TestCase):
         finally:
             shutil.rmtree(output, ignore_errors=True)
 
-    def test_homebrew_formula_tracks_release_metadata_and_dependencies(self):
+    def test_homebrew_formula_is_a_valid_release_scaffold(self):
         formula = (ROOT / "agentdeck.rb").read_text()
-        version = json.loads((ROOT / "plugin.json").read_text())["version"]
-        self.assertIn(f"/download/v{version}/agentdeck-{version}.tar.gz", formula)
+        self.assertIn("class Agentdeck < Formula", formula)
+        self.assertIn('homepage "https://github.com/antch57/agentdeck"', formula)
+        self.assertRegex(
+            formula,
+            r'https://github\.com/antch57/agentdeck/releases/download/'
+            r'v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)/'
+            r'agentdeck-(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.tar\.gz',
+        )
         self.assertRegex(formula, r'sha256 "[0-9a-f]{64}"')
         for dependency in ('"gh"', '"git"', '"python"', '"tmux"'):
             self.assertIn(f'depends_on {dependency}', formula)
+        self.assertIn("def install", formula)
+        self.assertIn("test do", formula)
 
     def test_homebrew_formula_uses_homebrew_formula_path_helpers(self):
         formula = (ROOT / "agentdeck.rb").read_text()
@@ -120,7 +128,7 @@ class PackageTest(unittest.TestCase):
         self.assertIn("release_tag:", workflow)
         self.assertIn("default: v0.1.0", workflow)
         self.assertIn("release_tag must match vMAJOR.MINOR.PATCH", workflow)
-        self.assertIn("if: github.event_name == 'push'", workflow)
+        self.assertIn("RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}", workflow)
         self.assertIn(
             "github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name",
             workflow,
@@ -139,6 +147,20 @@ class PackageTest(unittest.TestCase):
         self.assertIn("Authenticated release archive download failed after $max_attempts attempts", workflow)
         self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
         self.assertIn("Homebrew formula PR already exists", workflow)
+
+    def test_tag_release_dispatches_release_workflow_after_pushing_tag(self):
+        workflow = (ROOT / ".github" / "workflows" / "tag-release.yml").read_text()
+        self.assertIn("gh workflow run release.yml", workflow)
+        self.assertIn('--ref "$RELEASE_TAG"', workflow)
+        self.assertIn('-f release_tag="$RELEASE_TAG"', workflow)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
+
+    def test_release_workflow_publishes_dispatch_tags_from_requested_tag(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.assertNotIn("if: github.event_name == 'push'", workflow)
+        self.assertIn('git checkout --detach "$RELEASE_TAG"', workflow)
+        self.assertIn("tag_name: ${{ env.RELEASE_TAG }}", workflow)
+        self.assertIn("git rev-parse --verify", workflow)
 
     def test_semantic_version_workflow_reuses_existing_release_branch(self):
         workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
