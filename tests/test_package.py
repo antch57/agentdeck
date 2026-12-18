@@ -139,3 +139,27 @@ class PackageTest(unittest.TestCase):
         self.assertIn("Authenticated release archive download failed after $max_attempts attempts", workflow)
         self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
         self.assertIn("Homebrew formula PR already exists", workflow)
+
+    def test_semantic_version_workflow_reuses_existing_release_branch(self):
+        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
+        self.assertIn('git fetch origin "$branch"', workflow)
+        self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
+        self.assertIn('python3 scripts/package.py --tag "v$VERSION"', workflow)
+
+    def test_semantic_version_workflow_fails_remote_branch_query(self):
+        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
+        self.assertIn('if ! branch_ref=$(git ls-remote --heads origin "$branch"); then', workflow)
+        self.assertIn('if [ -n "$branch_ref" ]; then', workflow)
+        self.assertIn("Failed to query remote release branch", workflow)
+        self.assertIn('if ! git fetch origin "$branch"; then', workflow)
+        self.assertIn("Failed to fetch remote release branch", workflow)
+        self.assertIn("Failed to fetch origin/main", workflow)
+        self.assertNotIn("git ls-remote --exit-code", workflow)
+
+    def test_semantic_version_workflow_fails_release_pr_query(self):
+        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
+        self.assertIn(
+            'if ! pr_count=$(gh pr list --head "$branch" --json number --jq \'length\'); then',
+            workflow,
+        )
+        self.assertIn("Failed to query release PR", workflow)
