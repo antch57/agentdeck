@@ -1,0 +1,4 @@
+- [x] 1. Add the `thread` save/list/close CLI dispatch, validation, help text, and compatibility aliases without changing ledger storage semantics.
+- [x] 2. Update ledger/session guidance to teach the durable thread workflow while preserving existing context injection and board behavior.
+- [x] 3. Add focused CLI, persistence, session-context, board, malformed-input, and backward-compatibility tests.
+- [x] 4. Run `python3 -m unittest tests.test_agentdeck` and verify the new workflow from separate CLI invocations.
