@@ -120,9 +120,10 @@ agentdeck personality install ~/Downloads/team-style.md
 agentdeck personality use team-style
 ```
 
-Personality files control tone and communication habits only. They must not
-override safety rules, approval requirements, group responsibilities, or
-evidence-based reporting.
+Personality files shape the tone of every interaction, including safety
+boundaries, approval requests, group handoffs, blockers, and evidence reports.
+They can change how those rules are explained, but not whether the rules
+apply or whether facts must be verified.
 
 ## Start AgentDeck
 

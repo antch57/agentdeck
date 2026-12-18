@@ -999,9 +999,9 @@ def agents_json(client):
                 k, _, v = ln.partition(":")
                 meta[k.strip()] = v.strip()
         agent = {"description": meta["description"],
-                 "prompt": body.strip() + "\n\n## Active personality\n\n" + personality + "\n\n"
-                 + guide.strip() + "\n\n"
-                 + rules.strip() + "\n\n## The groups\n\n" + teams + "\n"}
+                 "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
+                 + rules.strip() + "\n\n## The groups\n\n" + teams
+                 + "\n\n## Active personality\n\n" + personality + "\n"}
         if meta.get("model"):
             agent["model"] = meta["model"]
         if meta.get("disallowedTools"):
