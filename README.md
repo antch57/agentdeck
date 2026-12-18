@@ -5,15 +5,19 @@ to one head agent; it delegates work to focused sub-agent groups, combines
 their reports, and gives you a concise readout. The tmux layout shows the
 head agent, active groups, board, waiting items, and feedback log.
 
-## Quick start
+## Choose an installation mode
 
-### 1. Install an AI harness
+AgentDeck has two supported installation modes:
 
-AgentDeck uses Claude Code by default, but can launch another CLI harness
-through a configured command template. Install the harness you want to use
-before launching a client.
+| Mode | Install with | Includes |
+| --- | --- | --- |
+| Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, feedback book, notifications, hooks, and harness integration |
+| Harness plugin | Install through Copilot or Claude's plugin system | Head agent, groups, skills, personality, and harness hooks without the tmux dashboard |
 
-### 2. Clone and install AgentDeck
+### Full package installation
+
+Install the harness you want to use first. Claude Code is the default adapter;
+Copilot CLI is also supported.
 
 ```sh
 git clone https://github.com/antch57/agentdeck.git ~/da_lab/tooling/agentdeck
@@ -262,11 +266,15 @@ Future harness adapters can register the same `hook-auto` endpoint through
 their own plugin or global configuration mechanism without changing the
 orchestration rules.
 
-### Install as a harness plugin
+### Harness plugin installation
 
-The repository includes a Copilot marketplace catalog and a Claude plugin
-manifest. Once this repository is published, Copilot users can install it
-without cloning the project:
+The repository contains separate native manifests for Copilot and Claude.
+They share the AgentDeck components, but each harness reads its own plugin
+format.
+
+#### Copilot CLI
+
+Once this repository is published:
 
 ```sh
 copilot plugin marketplace add antch57/agentdeck
@@ -279,11 +287,17 @@ For local development, load the repository directly:
 copilot --plugin-dir .
 ```
 
-The same repository includes Claude's plugin metadata under
-`.claude-plugin/`. The shared agent, skill, and hook behavior lives at the
-plugin root; each harness reads its own manifest and hook format. The
-standalone `install.sh` remains available for the tmux launcher and local
-runtime, while plugin installation supplies harness-native integration.
+#### Claude Code
+
+The same repository includes Claude plugin metadata under
+`.claude-plugin/`, shared agents and skills, and Claude-compatible hooks.
+Install it through Claude's plugin/marketplace flow using this repository as
+the plugin source.
+
+Plugin installation is harness-specific: installing it in Copilot does not
+install it in Claude, and vice versa. The standalone `install.sh` remains the
+recommended full-package installation because it provides the `agentdeck`
+launcher and visual dashboard.
 
 ## How the agent structure works
 
