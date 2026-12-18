@@ -17,6 +17,9 @@ Examples:
 
 Internal commands:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
+  agentdeck.py thread <client> save|list|close
+                                      Durable open-thread workflow
+                                      note/ledger/close remain compatibility aliases
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Board pane
   agentdeck.py status <client>          tmux status bar text
@@ -2686,6 +2689,29 @@ def main(argv):
         print(" ".join(free_names(client, argv[3] if len(argv) > 3 else None)))
     elif cmd == "setup":
         print(setup_worktree(client, argv[3], argv[4], argv[5], argv[6] if len(argv) > 6 else "HEAD"))
+    elif cmd == "thread":
+        if len(argv) < 4:
+            print("usage: agentdeck.py thread <client> [save <text...>|list|close <id...>]")
+            return 1
+        verb = argv[3]
+        if verb == "save":
+            if len(argv) < 5:
+                print("usage: agentdeck.py thread <client> save <text...>")
+                return 1
+            print("on the books as %s" % add_note(client, " ".join(argv[4:])))
+        elif verb == "list":
+            if len(argv) != 4:
+                print("usage: agentdeck.py thread <client> list")
+                return 1
+            print(render_ledger(client))
+        elif verb == "close":
+            if len(argv) < 5:
+                print("usage: agentdeck.py thread <client> close <id...>")
+                return 1
+            print("closed %d" % close_note(client, *argv[4:]))
+        else:
+            print("usage: agentdeck.py thread <client> [save <text...>|list|close <id...>]")
+            return 1
     elif cmd == "ledger":
         print(render_ledger(client))
     elif cmd == "note":
