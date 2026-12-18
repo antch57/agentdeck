@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
-"""AgentDeck: hook handler, pane renderers and status bar for one client.
+"""AgentDeck: coordinate AI harnesses and focused sub-agent groups.
 
 Usage:
+  agentdeck [--help|--version]
+  agentdeck <client>                       Open or reattach a client's dashboard
+  agentdeck <client> stop                  Stop a client's dashboard
+  agentdeck <client> restart               Restart a client's dashboard
+  agentdeck <client> fresh                 Start a fresh chat for a client
+  agentdeck update                         Update AgentDeck
+  agentdeck personality [list|use|create|install]
+
+Examples:
+  agentdeck                                List configured clients
+  agentdeck acme                           Open the acme dashboard
+  agentdeck acme stop                     Stop the acme dashboard
+
+Internal commands:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Board pane
@@ -30,6 +44,16 @@ import time
 from pathlib import Path
 
 # ---------- paths and config ----------
+
+
+def package_version():
+    """Return the version from the canonical package manifest."""
+    manifest = Path(__file__).with_name("plugin.json")
+    return json.loads(manifest.read_text())["version"]
+
+
+def print_help():
+    print(__doc__.strip())
 
 
 def root():
@@ -2374,8 +2398,14 @@ def loop(render, client, once, clickable=False):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] in ("--help", "-h"):
+        print_help()
+        return 0
+    if len(argv) == 2 and argv[1] in ("--version", "-V"):
+        print("AgentDeck %s" % package_version())
+        return 0
     if len(argv) < 2:
-        print(__doc__)
+        print_help()
         return 1
     cmd = argv[1]
     if cmd == "clients":
@@ -2528,7 +2558,7 @@ def main(argv):
             return 1
         print("cleared %d" % clear_items(client, argv[3:]))
     else:
-        print(__doc__)
+        print_help()
         return 1
     return 0
 

@@ -51,6 +51,17 @@ To also remove the optional desktop notifier:
 bash uninstall.sh --remove-notifier
 ```
 
+Show the installed version or the main commands without selecting a client:
+
+```sh
+agentdeck --version
+agentdeck --help
+agentdeck                  # list clients
+agentdeck <client>         # open a client's dashboard
+agentdeck <client> stop   # stop its dashboard
+agentdeck update           # update AgentDeck
+```
+
 ### Versioned releases
 
 Release metadata is kept in the plugin manifests and must remain at the same

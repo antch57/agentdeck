@@ -68,6 +68,40 @@ class Base(unittest.TestCase):
         os.environ.pop("AGENTDECK_WORKSPACES", None)
 
 
+class CliTest(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(AGENTDECK), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_python_version_comes_from_package_metadata(self):
+        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        result = self.run_cli("--version")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(result.stderr, "")
+
+    def test_python_help_is_available_without_a_client(self):
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("agentdeck <client>", result.stdout)
+        self.assertIn("Examples:", result.stdout)
+        self.assertEqual(result.stderr, "")
+
+    def test_shell_entry_point_handles_version_and_help(self):
+        launcher = HERE.parent / "bin" / "agentdeck"
+        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        version = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, check=False)
+        help_result = subprocess.run([str(launcher), "--help"], capture_output=True, text=True, check=False)
+        self.assertEqual(version.returncode, 0)
+        self.assertEqual(version.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("Usage:", help_result.stdout)
+
+
 class SpecsTest(Base):
     def write_tasks(self, repo, change, body, archived=False):
         d = self.repos / repo / "openspec" / "changes"
