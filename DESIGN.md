@@ -1,14 +1,14 @@
-# AgentDeck: a Chief of Staff workspace, design
+# AgentDeck: an agent orchestration workspace, design
 
 Date: 2026-12-16. Status: approved 2026-12-16.
 
-Names: the tool and the coordinating session are the **agentdeck**; the
-helper agents it starts are the **crew**.
+Names: the tool and the coordinating session are **AgentDeck**; the helper
+agents it starts are the **crew**.
 
 ## Intent
 
-One terminal window where Anthony works with a "Chief of Staff" Claude
-session for one client at a time. The agentdeck talks with him, plans work
+One terminal window where the user works with a coordinating Claude session
+for one client at a time. AgentDeck communicates with the user, plans work
 across that client's repos, and hands each piece to a crew member agent
 (a Claude Code subagent). He watches the crew members and approves each step
 without leaving the terminal.
@@ -339,13 +339,13 @@ passed with `--settings` were checked to run.
 ## Update 2026-12-17: dispatch animation
 
 When a crew member starts, the hook opens a tmux pop-up (`kp.py
-dispatch`) for about three seconds: a terminal animation of a wiseguy
-at a typewriter and another hauling a crate, with the crew member's
-name, a line ("It's handled, boss.") and the job. It closes by itself
+dispatch`) for about three seconds: a terminal animation of a crew member
+at a workstation and another moving a work item, with the crew member's
+name, a status line and the job. It closes by itself
 or on any key, and never blocks the hook.
 
 Scenes rotate one per dispatch: office (typewriter and crate), ride (the
-car rolls across), count (counting the take) and espresso (a sit-down).
+car rolls across), count (counting the take) and espresso (a review session).
 
 ## Update 2026-12-17: animation moves to a corner pane
 
@@ -372,13 +372,12 @@ bar black with a tricolore AGENTDECK badge; messages red.
 
 ## Update 2026-12-17: the cast
 
-Each named crew member has their own look, color, nickname and lines:
-sal the Cigar, vito the Gentleman (rose, cane), vinnie Gold Chain, rocco the
-Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
-Newsboy, joey the Kid. Others get a plain fedora in a rotating color.
+Each named crew member has their own look, color, role label and lines:
+builder, planner, coordinator, implementer, reviewer, tester, maintainer,
+analyst and researcher. Others get a generic figure in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
 their name is colored to match in the Crew pane. Helpers (sal II, sal III) look
-like their boss.
+like their user.
 
 Helpers of helpers (third level) show nested under their helper (sal IV),
 and their blocked actions file under the top crew member.
@@ -393,15 +392,15 @@ be cut off. Exit anyway?"), and so do `agentdeck <c> stop` and `restart`.
 When a window starts fresh, anyone still marked out is marked "lost"
 (red "!" in the Crew pane) and gets a Fix card: `vito retry`.
 
-## Update 2026-12-17: the head of the family, and talking only to him
+## Update 2026-12-17: the head of the team, and talking only to him
 
-The agentdeck is now a character, Don Alessandro "Ristretto" Salvatori
+The agentdeck is now a character,  "AgentDeck" Salvatori
 (AGENTDECK.md).
-Anthony talks only to him, in plain words; Alessandro matches what he says to
+The user talks only to AgentDeck, in plain words; AgentDeck matches what is said to
 the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
 others clear; replies read `3 go`, and `clear` takes the number. Crew
-names stay in the panes as flavor. Banners are prefixed "Alessandro:".
+names stay in the panes as identifiers. Banners are prefixed "AgentDeck:".
 
 ## Update 2026-12-17: fixes from the first real run
 
@@ -430,11 +429,11 @@ stopped automatically.
 Every banner (only cards make one: finished build tasks, failures,
 questions, blocked actions, quiet crew, Alessandro's own items) is also
 posted as a macOS notification via `osascript`, titled "AgentDeck:
-<client>", so it reaches the boss in another app. Turn off with
+<client>", so it reaches the user in another app. Turn off with
 "desktop_notifications": false in agentdeck.json. Routine progress posts
 nothing.
 Notifications go through terminal-notifier (Homebrew) when installed,
-with Ristretto's picture (assets/ristretto.png, drawn with AppKit via
+with a generic AgentDeck application icon
 JXA) attached; otherwise plain osascript. macOS no longer lets a tool
 change the notification's app icon, so the picture shows as an
 attachment.
@@ -442,7 +441,7 @@ If terminal-notifier is refused (macOS permission not granted yet), the
 same notification is sent through osascript, so no card is missed.
 
 `bin/make-notifier` builds ~/Applications/AgentDeck.app, a copy of
-terminal-notifier named "AgentDeck" with Ristretto as its icon (the left side
+terminal-notifier named "AgentDeck" with AgentDeck as its icon (the left side
 of a notification). AgentDeck prefers it, then terminal-notifier, then osascript.
 The Homebrew terminal-notifier is not kept installed: bin/make-notifier
 fetches the latest one when rebuilding and removes it again.
@@ -491,12 +490,10 @@ Selecting text in that pane needs Option-drag.
 
 ## Update 2026-12-17: crew personalities
 
-AGENTDECK.md has a crew table: each named crew member's nickname and
-personality (sal the Cigar, vito the Gentleman, vinnie Gold Chain, rocco
-the Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
-Newsboy, joey the Kid). The head puts it on the second line of each
-brief; crew report in character with facts plain; the head passes
-reports on in his own voice with a few words of their flavor. vito's
+AGENTDECK.md has a crew table: each named crew member's role label and
+communication style. The head puts it on the second line of each brief;
+crew report in a clear professional style with facts plain; the head passes
+reports on in its own voice. vito's
 nickname changed from "the Don" to "the Gentleman" so it does not clash
 with the head.
 
@@ -509,11 +506,11 @@ only finished (done) cards; questions and failures stay until cleared.
 A crew member whose question or failure card is gone shows as settled
 in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.
 
-## Update 2026-12-17: snitches
+## Update 2026-12-17: issues
 
 The head talks full agentdeck now (AGENTDECK.md "Full agentdeck"). Bugs,
-errors and failing tests are "snitches"; a fixed one is "sleeping with
-the fishes"; a flaky test is a snitch who keeps changing his story; a
+errors and failing tests are "issues"; a fixed one is "sleeping with
+the fishes"; a flaky test is a issue who keeps changing his story; a
 clean run is "nobody's talking". The crew use the same words. Facts stay
 exact, and the fishes are for bugs only, never people.
 
@@ -542,14 +539,14 @@ unticked tasks, with next task and code line) first, then SPECS DONE
 (every task ticked; one line each plus its code line), so finished work
 no longer sits between the changes still moving.
 
-## Update 2026-12-17: teams, crew roles and the beef book
+## Update 2026-12-17: teams, crew roles and the feedback book
 
 - Crew roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(kp.py agents-json <client>)"`. Each is
   crew/<role>.md (frontmatter: description, disallowedTools) plus the
-  shared crew/RULES.md and the team table. Roles: spec (Bookkeepers:
-  vito, nicky), builder (Muscle: rocco, frankie, sal, gino, benny, dom,
-  luca), reviewer (Eyes: tony, paulie; no edit tools), scout (Runners:
+  shared crew/RULES.md and the team table. Roles: spec (Specification:
+  vito, nicky), builder (Implementation: rocco, frankie, sal, gino, benny, dom,
+  luca), reviewer (Review: tony, paulie; no edit tools), scout (Research:
   vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
   santino) are borrowed by any team. `kp.py names <client> <role>`
   lists free names, team first. Briefs no longer repeat the crew rules
@@ -558,11 +555,11 @@ no longer sits between the changes still moving.
   the method; the role files only name which one to use. Note: a
   reviewer or scout still has Bash, so "read-only" there is a rule, not
   a lock.
-- The beef book: crew record beefs about another's work with
-  `kp.py beef <client> <from> <against> "<text>"`, answer with
-  `beef-reply`, Ristretto settles with `settle`. Stored in
+- The feedback book: crew record beefs about another's work with
+  `kp.py feedback <client> <from> <against> "<text>"`, answer with
+  `feedback-reply`, AgentDeck settles with `settle`. Stored in
   state/beefs.jsonl. The fun corner (pane 4, now 19 lines) shows a
-  stare-down for 45 seconds after a new beef, and the open beefs under
+  stare-down for 45 seconds after a new feedback, and the open beefs under
   the animation. Flavor only: movie-level heat, never changes the work.
 
 ## Update 2026-12-17: speed
@@ -574,12 +571,12 @@ no longer sits between the changes still moving.
   folder (test commands and baseline, house style, key files, gotchas);
   builders read it first and may add a Gotchas line. OpenSpec's design
   covers what and why, not these.
-- `kp.py setup <client> <project> <repo> <branch> [<base>]`: Ristretto
+- `kp.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending crew.
 - Scouts run on sonnet (`model:` in crew/scout.md); everyone else on
   Claude's default.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
-  to back. Ristretto stops and asks on failure, questions, blocks, red
+  to back. AgentDeck stops and asks on failure, questions, blocks, red
   tests, anything outside the machine or hard to undo (push, deploy,
   merge, migrations, deleting data, real external systems, a task that
   asks for a go-ahead), and at the end. "one at a time" turns it off for
@@ -603,22 +600,22 @@ THREADS section between Waiting on you and the specs:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
 
-## Update 2026-12-17: crew must go out as a role; the beef round
+## Update 2026-12-17: crew must go out as a role; the feedback round
 
 After the restart the head (continuing his long chat) still sent 7 of 8
-crew as general-purpose, so they never got the role rules or the beef
+crew as general-purpose, so they never got the role rules or the feedback
 book. The hook now refuses a head launch whose first line is a crew
 header unless subagent_type is a role, and names the role to use.
 Helpers and non-crew agents are unaffected. crew/RULES.md replaces "keep
-it occasional" with a beef round before every RESULT line: read the
-book, answer what is aimed at you, file one new beef about someone
+it occasional" with a feedback round before every RESULT line: read the
+book, answer what is aimed at you, file one new feedback about someone
 else's work (style counts), pass only if you saw none.
 
-Update: the beef round now files a new beef only when something really bugged the crew member (about one job in four), not every job; answering beefs aimed at you is still every job.
+Update: the feedback round now files a new feedback only when something really bugged the crew member (about one job in four), not every job; answering beefs aimed at you is still every job.
 
 ## Update 2026-12-17: first review after the roles restart
 
-Checked Ristretto's chat and the records from 15:56 on.
+Checked AgentDeck's chat and the records from 15:56 on.
 - Working: every crew launch used a role (reviewer, builder, scout);
   briefs 2.3 to 2.6k characters (down from about 3.4k); helper cap held
   (the 4 and 5 helper jobs were before it); the scout ran on
@@ -629,41 +626,41 @@ Checked Ristretto's chat and the records from 15:56 on.
 - Fixed: the handoff now opens with a voice reminder and, when the
   ledger is empty, tells him to fill it
   now (a continued chat follows its own plain history over AGENTDECK.md).
-- Ristretto edited the guard himself at the boss's request to allow
+- AgentDeck edited the guard himself at the user's request to allow
   read-only `gh api`. It had two holes (a chained `gh pr merge` after a
   `gh api` read passed; `-ftitle=x` without a space passed). Replaced by
   gh_write(), which checks every gh call in the command line on its
   own. He also made the reviewer role invoke the code review skill
   first; kept.
 
-Update: five role crew ran the beef round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a spec or brief that misled, working around their style), allows a beef at a whole team, and says someone has to go first.
+Update: five role crew ran the feedback round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a spec or brief that misled, working around their style), allows a feedback at a whole team, and says someone has to go first.
 
-Update: the first beef (sal vs nicky, 16:34) was settled by Ristretto 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
+Update: the first feedback (sal vs nicky, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
 
-Update: the beef book is a running tally: every beef stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
+Update: the feedback book is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
 
-Update: the beef book has its own pane (pane 5, "The beef book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-beef stare-down only.
+Update: the feedback book has its own pane (pane 5, "The feedback book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-feedback stare-down only.
 
-## Update 2026-12-17: the beef book teaches
+## Update 2026-12-17: the feedback book teaches
 
-- Crew write a beef as the real issue first (file, task, line or
+- Crew write a feedback as the real issue first (file, task, line or
   commit, what it should have been), then one funny line in character.
 - `kp.py settle <c> <n> <note|brief|rule|nothing> "<lesson>"` records
-  what the beef taught; the book shows "taught <where>: <lesson>" under
-  a settled beef. Note and brief lessons Ristretto applies himself;
-  rule lessons go to the boss as a card and are applied only on go.
+  what the feedback taught; the book shows "taught <where>: <lesson>" under
+  a settled feedback. Note and brief lessons AgentDeck applies himself;
+  rule lessons go to the user as a card and are applied only on go.
 - Sit-downs: when a week has passed since the last (`kp.py sitdown`
   marks it) and 3 or more beefs were settled since, the start-of-chat
-  note tells Ristretto one is due: read the whole book, find repeats,
+  note tells AgentDeck one is due: read the whole book, find repeats,
   propose fixes.
-- The hook answers "ask" (the boss confirms) when the head edits any
+- The hook answers "ask" (the user confirms) when the head edits any
   file in the AgentDeck folder, by edit tool or by a shell command that
   names the folder for anything but running kp.py.
 
-## Update 2026-12-17: the boss confirms the head's outward actions
+## Update 2026-12-17: the user confirms the head's outward actions
 
-Ristretto runs in auto mode, where Claude Code's classifier can approve
-a push or a connector write without the boss. The hook now answers
+AgentDeck runs in auto mode, where Claude Code's classifier can approve
+a push or a connector write without the user. The hook now answers
 "ask" for the head (never the crew, who stay blocked) on: anything the
 crew guard would block (git push in any form, GitHub writes, connector
 writes, AWS changes, HTTP writes, installs, migrations, infrastructure),

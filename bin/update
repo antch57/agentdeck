@@ -30,7 +30,7 @@ else
   say "tmux: up to date ($(tmux -V))"
 fi
 
-# 2. AgentDeck.app (Ristretto's notifier).
+# 2. AgentDeck.app (AgentDeck's notifier).
 app="$HOME/Applications/AgentDeck.app"
 have="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo none)"
 latest="$(brew info --json=v2 terminal-notifier 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])' 2>/dev/null || echo unknown)"
@@ -51,7 +51,7 @@ else
   fail "tests failed"
 fi
 
-# 4. Reload open windows: theme and the three right-hand panes. Ristretto's chat is not touched.
+# 4. Reload open windows: theme and the three right-hand panes. AgentDeck's chat is not touched.
 sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || true)"
 if [ -n "$sessions" ]; then
   tmux -L agentdeck set -g @kp "$HOME_DIR/kp.py"

@@ -549,11 +549,11 @@ class DispatchAnimationTest(Base):
             self.assertIn("B_B", plain, scene)
             raw = "".join("".join(f) for f in frames)
             self.assertIn(kp.figure("tony")["color"], raw, scene)
-            self.assertIn("SHADES", plain.upper(), scene)
+            self.assertIn("REVIEWER", plain.upper(), scene)
 
     def test_stage_idles_when_nobody_is_out(self):
         text = kp.strip_ansi("\n".join(kp.render_stage("acme", 46, 13, 0)))
-        self.assertIn("nobody's out", text)
+        self.assertIn("No active tasks", text)
         self.assertIn("OFF DUTY", text.upper())
 
     def test_idle_stage_shows_the_whole_cast_in_different_scenes(self):
@@ -800,7 +800,7 @@ class HeadTest(Base):
     def test_banner_comes_from_the_head(self):
         self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
         log = (self.root / "notify.log").read_text()
-        self.assertIn("Alessandro", log)
+        self.assertIn("AgentDeck", log)
 
 
 class HandbackTest(Base):
@@ -937,14 +937,13 @@ class DesktopTest(Base):
         f.chmod(0o755)
         return str(f)
 
-    def test_notification_carries_ristretto_when_the_tool_is_there(self):
+    def test_notification_uses_plain_agentdeck_details_when_the_tool_is_there(self):
         cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(0))
         subprocess.run(cmd, timeout=10)
         args = (self.root / "notifier.args").read_text()
-        self.assertIn("-contentImage " + str(kp.RISTRETTO_PNG), args)
         self.assertIn("-title AgentDeck: acme", args)
         self.assertIn("-message sal's done", args)
-        self.assertTrue(kp.RISTRETTO_PNG.exists())
+        self.assertNotIn("contentImage", args)
 
     def test_falls_back_to_plain_when_the_tool_is_refused(self):
         cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(3))
@@ -1216,7 +1215,7 @@ class TeamsTest(Base):
 
     def test_agents_json_has_the_four_roles(self):
         agents = json.loads(kp.agents_json("acme"))
-        self.assertIn("beef acme", agents["builder"]["prompt"])
+        self.assertIn("feedback acme", agents["builder"]["prompt"])
         self.assertEqual(set(agents), {"spec", "builder", "reviewer", "scout"})
         for a in agents.values():
             self.assertTrue(a["description"])
@@ -1289,7 +1288,7 @@ class LedgerTest(Base):
 
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
         ctx = kp.ledger_context("acme")
-        self.assertIn("snitch", ctx)
+        self.assertIn("clear, calm, concise, and professional", ctx)
         self.assertIn("empty", ctx)
         kp.add_note("acme", "x")
         self.assertNotIn("empty", kp.ledger_context("acme"))
@@ -1320,7 +1319,7 @@ class RoleRequiredTest(Base):
 
     def test_every_role_does_a_beef_round(self):
         for a in json.loads(kp.agents_json("acme")).values():
-            self.assertIn("beef round", a["prompt"])
+            self.assertIn("feedback round", a["prompt"])
             self.assertIn("fixing or reviewing another crew member's work", a["prompt"])
 
 
@@ -1381,9 +1380,9 @@ class LearningTest(Base):
         for cmd in ["python3 %s/kp.py note acme \"x\"" % root, "python3 %s/kp.py board acme --once | head" % root]:
             self.assertEqual(ask(tool_name="Bash", tool_input={"command": cmd}), {}, cmd)
 
-    def test_crew_rules_want_the_real_issue_then_the_joke(self):
+    def test_crew_rules_require_specific_feedback(self):
         for a in json.loads(kp.agents_json("acme")).values():
-            self.assertIn("then the joke", a["prompt"])
+            self.assertIn("real issue first", a["prompt"])
 
 
 class GitPushFormsTest(unittest.TestCase):
@@ -1489,16 +1488,16 @@ class BeefTest(Base):
 
     def test_tally(self):
         kp.add_beef("acme", "sal", "nicky", "a")
-        kp.add_beef("acme", "sal", "the Muscle", "b")
+        kp.add_beef("acme", "sal", "builder", "b")
         kp.add_beef("acme", "tony", "nicky", "c")
         text = "\n".join(self.book(80))
         self.assertIn("filed: sal 2, tony 1", text)
-        self.assertIn("aimed at: nicky 2, muscle 1", text)
+        self.assertIn("aimed at: nicky 2, builder 1", text)
 
     def test_empty_book_still_shows(self):
         text = "\n".join(self.book())
         self.assertIn("BEEF BOOK  0 open", text)
-        self.assertIn("no beef", text)
+        self.assertIn("no feedback", text)
 
     def test_settled_beefs_stay_marked_settled(self):
         kp.add_beef("acme", "tony", "rocco", "animals.")

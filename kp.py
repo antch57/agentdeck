@@ -129,7 +129,7 @@ def installed_plugins():
 
 NEW_CLIENT_MD = """# AgentDeck: {client}
 
-You are **Don Alessandro**, the agentdeck for the client {client}. Anthony talks to you in
+You are **AgentDeck**, the orchestration assistant for the client {client}. The user talks to you in
 the left pane of the agentdeck tmux window and you send out **crew**
 (background subagents) to do the work. His global rules in
 `~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
@@ -399,7 +399,7 @@ def applescript_str(text):
 
 
 def desktop(client, text):
-    """A macOS notification, so a card reaches the boss even in another app. Off with
+    """A macOS notification, so a card reaches the user even in another app. Off with
     "desktop_notifications": false in agentdeck.json."""
     if config(client).get("desktop_notifications", True) is False:
         return
@@ -416,25 +416,21 @@ def desktop(client, text):
         pass
 
 
-RISTRETTO_PNG = Path(__file__).resolve().parent / "assets" / "ristretto.png"
-
-
 def find_notifier():
-    """AgentDeck.app (bin/make-notifier: Ristretto as the icon) first, then plain terminal-notifier."""
+    """AgentDeck.app first, then plain terminal-notifier."""
     app = Path(os.environ.get("KP_NOTIFIER_APP") or "~/Applications/AgentDeck.app").expanduser()
     exe = app / "Contents" / "MacOS" / "terminal-notifier"
     return str(exe) if exe.exists() else shutil.which("terminal-notifier")
 
 
 def desktop_cmd(client, text, notifier):
-    """terminal-notifier attaches Ristretto's picture. If it is missing or macOS refuses it
-    (no permission yet), fall back to a plain osascript notification, so no card is missed."""
+    """Use terminal-notifier when available, with an osascript fallback."""
     import shlex
     title = "AgentDeck: " + client
     plain = ["osascript", "-e", "display notification %s with title %s" % (applescript_str(text), applescript_str(title))]
     if not notifier:
         return plain
-    fancy = [notifier, "-title", title, "-message", text, "-contentImage", str(RISTRETTO_PNG)]
+    fancy = [notifier, "-title", title, "-message", text]
     return ["sh", "-c", " ".join(map(shlex.quote, fancy)) + " >/dev/null 2>&1 || "
             + " ".join(map(shlex.quote, plain))]
 
@@ -464,9 +460,9 @@ def mark_updated():
 
 
 def notify(client, text):
-    """Flash a banner from Alessandro in the client's agentdeck window (or log it in tests),
+    """Flash a banner from AgentDeck in the client's window (or log it in tests),
     and post the same line as a desktop notification. Only cards call this."""
-    text = "Alessandro: " + text
+    text = "AgentDeck: " + text
     desktop(client, text)
     log = os.environ.get("KP_NOTIFY_LOG")
     if log:
@@ -493,7 +489,7 @@ HEAD_ASKS = [
 
 
 def head_needs_yes(tool, inp, allowed_prefixes, ws):
-    """Outward or hard-to-undo actions by the head: the boss confirms each one, whatever the
+    """Outward or hard-to-undo actions by the user require confirmation, whatever the
     permission mode. The crew rules decide what they would be; the head may do them, with a yes."""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         rel = (under(inp.get("file_path") or inp.get("notebook_path") or "", ws) or "").lstrip("/")
@@ -535,7 +531,7 @@ def handle_hook(client, d):
         if not aid and edits_agentdeck(tool, inp):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                     "permissionDecisionReason": "AgentDeck's own files (rules, roles, code) change only with "
-                    "the boss's yes."}}
+                    "the user's confirmation."}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and inp.get("subagent_type", "general-purpose") not in TEAMS:
             role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "builder"
@@ -555,14 +551,14 @@ def handle_hook(client, d):
             why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client))
             if why:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                        "permissionDecisionReason": "AgentDeck: %s needs the boss's yes." % why}}
+                        "permissionDecisionReason": "AgentDeck: %s needs the user's confirmation." % why}}
         if reason:
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
                                 "what": describe_now(tool, inp), "why": reason})
             if needs_you(tool, reason):
                 who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "crew")
-                notify(client, "%s wants to %s. your call, boss" % (who, describe_now(tool, inp)))
+                notify(client, "%s wants to %s. your decision is required" % (who, describe_now(tool, inp)))
             msg = ("Blocked by agentdeck: " + reason + ". Do not retry or work around this. "
                    "Put the exact action you wanted in your final report so the agentdeck can ask the user.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
@@ -860,18 +856,18 @@ def mark_lost(client):
         append(client, {"type": "lost"})
 
 
-# The four crew roles (crew/<role>.md) and the team that does each, with its attitude.
+# The four crew roles (crew/<role>.md) and the team that does each.
 TEAMS = {
-    "spec": ("The Bookkeepers", ["vito", "nicky"],
-             "Everything by the book. Think the Muscle cuts corners and never reads past page one."),
-    "builder": ("The Muscle", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
-                "Get it done. Think specs are novels and reviewers are nitpickers."),
-    "reviewer": ("The Eyes", ["tony", "paulie"],
-                 "Trust nobody, the Muscle least of all. Every line is a suspect."),
-    "scout": ("The Runners", ["vinnie", "joey"],
-              "Know a guy for everything. Gossip to every team, loyal to no one."),
+    "spec": ("Specification", ["vito", "nicky"],
+             "Clarify requirements and document decisions precisely."),
+    "builder": ("Implementation", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
+                "Implement the assigned work and report verification results."),
+    "reviewer": ("Review", ["tony", "paulie"],
+                 "Check correctness, safety, maintainability, and edge cases."),
+    "scout": ("Research", ["vinnie", "joey"],
+              "Gather relevant evidence and communicate findings clearly."),
 }
-EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when it is busy
+EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when busy
 
 
 def team_of(name):
@@ -996,10 +992,10 @@ def ledger_lines(client, width, now=None):
     return out
 
 
-VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every message to the boss, full agentdeck "
-                  "voice (AGENTDECK.md): the family, the boys, a job, handled, capisce; bugs are snitches, a fixed "
-                  "one sleeps with the fishes, a clean run is nobody's talking. Flavor around exact facts, never "
-                  "instead of them. Your earlier messages in this chat may be plain; from here on, use the voice.")
+VOICE_REMINDER = ("Use a clear, calm, concise, and professional voice in every message. Follow the communication "
+                  "guidance in AGENTDECK.md: distinguish facts from assumptions, identify blockers explicitly, "
+                  "and report verification results accurately. Keep the tone helpful and focused; do not use "
+                  "roleplay, slang, or metaphors in place of exact facts.")
 
 
 def ledger_context(client, now=None):
@@ -1007,9 +1003,9 @@ def ledger_context(client, now=None):
     empty = not any(not n["closed"] for n in load_ledger(client))
     fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now." if empty else "")
     if sitdown_due(client, now):
-        fill += (" A sit-down is due: read the whole beef book (`python3 %s beefs %s --all`), look for the same "
-                 "trouble coming back, propose fixes to the boss, then `python3 %s sitdown %s`." % (kp, client, kp, client))
-    return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
+        fill += (" A sit-down is due: read the full feedback log (`python3 %s beefs %s --all`), look for recurring "
+                 "issues, propose fixes to the user, then `python3 %s sitdown %s`." % (kp, client, kp, client))
+    return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads: what is paused, waiting or "
             "promised, carried across chats. "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
             "Check the board too (`python3 %s board %s --once`)." % (kp, client, kp, client, kp, client) + fill)
@@ -1098,7 +1094,7 @@ def render_book(client, width, now=None):
     sat = [b for b in beefs if b["settled"]]
     out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
     if not beefs:
-        return "\n".join(out + [fit(GREY + " no beef on the books. the family's at peace. for now.", width)])
+        return "\n".join(out + [fit(GREY + " no feedback recorded. the team is ready.", width)])
     filed = Counter(b["from"] for b in beefs).most_common()
     aimed = Counter(b["against"] for b in beefs).most_common()
     out.append(fit(GREY + " filed: " + ", ".join("%s %d" % x for x in filed) + "  |  aimed at: "
@@ -1533,14 +1529,14 @@ def card_sections(it, nxt):
         return [("Problem", it["result"]), ("Reply", "%s retry  |  %s stop  |  %s wait" % (i, i, i))]
     if g == "answer":
         rows += [("Asks", d) for d in (detail[-4:] or [it.get("result", "")])]
-        rows.append(("Reply", "%s <your answers>, or just tell Alessandro" % i))
+        rows.append(("Reply", "%s <your answers>, or provide them to AgentDeck" % i))
     elif g == "approve":
         rows.append(("Done", it.get("result") or "finished"))
         rows.append(("Next", nxt or "nothing left in this change: review, then push"))
         rows.append(("Reply", "%s go  |  %s stop" % (i, i)))
     elif g == "allow":
         rows.append(("Wants", detail[0] if detail else it["text"]))
-        rows.append(("Reply", "%s yes  (Alessandro does it)  |  %s no" % (i, i)))
+        rows.append(("Reply", "%s yes  (AgentDeck does it)  |  %s no" % (i, i)))
     else:
         rows.append(("Problem", it.get("result") or "failed"))
         rows += [("", d) for d in detail[-2:] if d != it.get("result")]
@@ -1717,28 +1713,28 @@ def c256(n):
 
 # Each crew member's look: rows are hat, hat, face, body, legs (7 wide each).
 CAST = {
-    "sal":     ("the Cigar",    34,  ["  ___  ", " _|_|_ ", " (o_o)=", " /|_|\\ ", "  / \\  "],
-                ["It's handled, boss.", "Light me up when it's done."]),
-    "vito":    ("the Gentleman", 160, [" _____ ", " |___| ", " (-_-) ", " /|@|\\ ", "  / \\| "],
-                ["Respect the process.", "By the book, always."]),
-    "vinnie":  ("Gold Chain",   220, ["       ", "  ___, ", " (^_^) ", " /|$|\\ ", "  / \\  "],
-                ["Easy money, boss.", "I got a guy for that."]),
-    "rocco":   ("the Muscle",   33,  ["       ", "  ,-,  ", " (=_=) ", "[/###\\]", "  | |  "],
-                ["Leave the heavy lifting to me.", "Nobody leans on Rocco."]),
-    "tony":    ("Shades",       170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
-                ["Smooth as Sinatra.", "Fuhgeddaboudit."]),
-    "frankie": ("Toothpick",    44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
-                ["Quick in, quick out.", "No loose ends."]),
-    "paulie":  ("Silver Wings", 250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
-                ["Consider it done.", "Back in my day we did this by hand."]),
-    "nicky":   ("Newsboy",      208, ["       ", "  ,=.  ", " (o_O) ", " /|H|\\ ", "  / \\  "],
-                ["I'll read the fine print.", "Every detail, boss."]),
-    "joey":    ("the Kid",      213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
-                ["First job, won't let you down!", "Can I drive the car?"]),
+    "sal":     ("Builder",      34,  ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "],
+                ["Implementation in progress.", "I will report when verified."]),
+    "vito":    ("Planner",      160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
+                ["The plan is clear.", "I will check the requirements."]),
+    "vinnie":  ("Coordinator",  220, ["       ", "  ___  ", " (^_^) ", " /|_|\\ ", "  / \\  "],
+                ["I will coordinate the next step.", "The dependency is identified."]),
+    "rocco":   ("Implementer",  33,  ["       ", "  ,-,  ", " (=_=) ", " /|_|\\ ", "  | |  "],
+                ["Working through the implementation.", "I will keep the scope focused."]),
+    "tony":    ("Reviewer",     170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
+                ["I am checking the edge cases.", "The evidence will guide the review."]),
+    "frankie": ("Tester",       44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
+                ["Running the checks.", "I will report exact failures."]),
+    "paulie":  ("Maintainer",   250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
+                ["Reviewing the broader impact.", "The existing pattern is documented."]),
+    "nicky":   ("Analyst",      208, ["       ", "  ,=.  ", " (o_O) ", " /|_|\\ ", "  / \\  "],
+                ["Reading the details.", "I found one more consideration."]),
+    "joey":    ("Researcher",   213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
+                ["Starting the investigation.", "I will verify the assumption."]),
 }
 EXTRA_COLORS = [77, 167, 179, 75, 140, 80, 245, 173, 211]
 GENERIC = ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "]
-QUOTES = ["You got it, boss.", "I know a guy.", "Leave it to me.", "Nobody does it cleaner."]
+QUOTES = ["Understood.", "I will investigate.", "I will handle the next step.", "The result is verified."]
 
 
 def figure(name):
@@ -1760,7 +1756,7 @@ def arms(body, f):
 
 
 def scene_office(f, inner, put, fig):
-    """The crew member at the typewriter, cigar going, an associate hauls a crate across."""
+    """The crew member at a workstation while another moves a work item across."""
     put(0, 6 + (f % 3), "~")
     rows = fig["rows"]
     for r, part in enumerate(rows):
@@ -1789,28 +1785,28 @@ def scene_ride(f, inner, put, fig):
 
 
 def scene_count(f, inner, put, fig):
-    """Counting the take: bills hop from one stack to the other."""
-    put(0, 1, "count: %s,000" % (f + 1))
+    """Tracking work items as they move between stages."""
+    put(0, 1, "items: %s" % (f + 1))
     for r, part in enumerate(fig["rows"]):
         if r == 2 and f % 2 and "o_o" in part:
-            part = part.replace("o_o", "$_$")
+            part = part.replace("o_o", "o_o")
         put(r + 1, 0, arms(part, f) if r == 3 else part, fig["color"])
     left, right = max(4 - f // 3, 0), min(f // 3 + 1, 4)
     for k in range(4):
-        put(4 - k, 10, "[$$]" if k < left else "    ")
-        put(4 - k, 24, "[$$]" if k < right else "    ")
+        put(4 - k, 10, "[##]" if k < left else "    ")
+        put(4 - k, 24, "[##]" if k < right else "    ")
     hop = f % 3
-    put(3 - (1 if hop == 1 else 0), 15 + hop * 3, "$")
+    put(3 - (1 if hop == 1 else 0), 15 + hop * 3, "#")
     put(5, 8, "=" * min(22, inner - 8))
 
 
 def scene_espresso(f, inner, put, fig):
-    """A sit-down over espresso with an associate."""
+    """A focused review conversation."""
     for r, part in enumerate(fig["rows"]):
         put(r + 1, 1, arms(part, f) if r == 3 else part, fig["color"])
     for r, part in enumerate(GENERIC):
         put(r + 1, 22, part)
-    talk = [fig["quotes"][0], "...", "capisce?", "...", fig["quotes"][-1], "..."][f % 6]
+    talk = [fig["quotes"][0], "...", "reviewing", "...", fig["quotes"][-1], "..."][f % 6]
     put(0, 1 if f % 2 == 0 else 20, talk[: inner - 1])
     put(3, 11, "~" if f % 2 else " ~")
     put(4, 9, " c[_]  c[_]")
@@ -1871,7 +1867,7 @@ BEEF_STARE_SECONDS = 45
 
 
 def render_stage(client, width, height, tick, now=None):
-    """The crew at work: the running crew's scenes (or the family off duty), and a stare-down
+    """The crew at work: running crew scenes (or the team off duty), with a feedback
     while a beef is fresh. The beef book has its own pane."""
     now = now or time.time()
     fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
@@ -1885,7 +1881,7 @@ def stage_frame(client, width, tick):
     helpers = sum(1 for c in crew if c["status"] == "running" and c.get("parent"))
     if not running:
         name, scene = idle_pick(tick)
-        return dispatch_frames(name, "nobody's out, boss. meet the family.", width, scene=scene,
+        return dispatch_frames(name, "No active tasks. The team is ready.", width, scene=scene,
                                off_duty=True)[tick % 12]
     k, c = running[(tick // 12) % len(running)]
     scene = list(SCENES)[k % len(SCENES)]
@@ -2054,7 +2050,7 @@ def main(argv):
                                          argv[4] if len(argv) > 4 else None, " ".join(argv[5:])))
     elif cmd == "sitdown":
         mark_sitdown(client)
-        print("the family sat down")
+        print("the team reviewed the feedback log")
     elif cmd == "beefs":
         for b in load_beefs(client):
             if not b["settled"] or "--all" in argv:

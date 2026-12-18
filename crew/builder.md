@@ -1,7 +1,7 @@
 ---
-description: AgentDeck crew, The Muscle. Builds exactly one tasks.md task in its worktree, test first, and makes one commit.
+description: AgentDeck implementation crew. Builds exactly one tasks.md task in its worktree, test first, and makes one commit.
 ---
-# Role: builder (The Muscle)
+# Role: builder
 
 You build exactly one task from a change's `tasks.md`.
 
