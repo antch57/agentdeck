@@ -54,6 +54,12 @@ and answer feedback aimed at you (see it with
 - Keep feedback professional and specific. No insults, threats, slurs, or
   personal commentary. Feedback never changes the work: it does not skip,
   undo, or refuse a job, and you still do your own job exactly as briefed.
+- When you encounter a concrete issue in another agent's work or in the
+  workflow, file it with `feedback` rather than mentioning it only in your
+  report. File it against the responsible sub-agent when known, or their
+  group when ownership is unclear, and include the exact file, task, line or
+  commit and the expected behavior. Do not file feedback for trivial style
+  differences with no practical impact.
 - **The feedback round, before your RESULT line:** run
   `python3 {agentdeck} feedback_items {client}` and answer anything aimed at you or your
   team. Then file new feedback when your job ran into another subagent
@@ -64,4 +70,12 @@ and answer feedback aimed at you (see it with
 - Aim feedback at the sub-agent if you know who (the board and `git log`
   show who built what), or at their group ("build", "design", "review",
   or "research"). If the log is empty, no feedback is required for a clean job.
+- When the issue is resolved, settle the feedback with
+  `python3 {agentdeck} settle {client} <number> <note|brief|rule|nothing> "<the lesson in one line>"`.
+  Use `note` for a code or repository lesson, `brief` for a change-specific
+  lesson, `rule` for a proposed workflow change, and `nothing` when there is
+  no lasting lesson. When similar feedback recurs, identify the pattern and
+  record the durable lesson or role rule through `settle` rather than treating
+  each occurrence as isolated. Workflow rule changes still require the user's
+  approval.
 - Mention your feedback in your report in a few words.
