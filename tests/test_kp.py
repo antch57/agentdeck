@@ -101,8 +101,8 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(lab["task"], "task 3: add queue")
 
     def test_non_repo_work(self):
-        lab = kp.parse_label("d", "repo: - / change: - / task: look up FSMECH-88")
-        self.assertEqual((lab["repo"], lab["task"]), ("", "look up FSMECH-88"))
+        lab = kp.parse_label("d", "repo: - / change: - / task: look up TICKET-88")
+        self.assertEqual((lab["repo"], lab["task"]), ("", "look up TICKET-88"))
 
     def test_falls_back_to_description(self):
         lab = kp.parse_label("look up jira card", "Find the card")
@@ -280,7 +280,7 @@ class StackingTest(Base):
 
     def test_lookup_done_needs_no_decision(self):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent",
-                  tool_input={"description": "jira", "prompt": "repo: - / change: - / task: look up FSMECH-1"})
+                  tool_input={"description": "ticket", "prompt": "repo: - / change: - / task: look up TICKET-1"})
         self.hook(hook_event_name="SubagentStart", agent_id="j1")
         self.hook(hook_event_name="SubagentStop", agent_id="j1", last_assistant_message="RESULT: done - it is in review")
         self.assertEqual(kp.waiting_items("acme"), [])
@@ -938,16 +938,16 @@ class DesktopTest(Base):
         return str(f)
 
     def test_notification_carries_ristretto_when_the_tool_is_there(self):
-        cmd = kp.desktop_cmd("ooma", "sal's done", self.fake_notifier(0))
+        cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(0))
         subprocess.run(cmd, timeout=10)
         args = (self.root / "notifier.args").read_text()
         self.assertIn("-contentImage " + str(kp.RISTRETTO_PNG), args)
-        self.assertIn("-title AgentDeck: ooma", args)
+        self.assertIn("-title AgentDeck: acme", args)
         self.assertIn("-message sal's done", args)
         self.assertTrue(kp.RISTRETTO_PNG.exists())
 
     def test_falls_back_to_plain_when_the_tool_is_refused(self):
-        cmd = kp.desktop_cmd("ooma", "sal's done", self.fake_notifier(3))
+        cmd = kp.desktop_cmd("acme", "sal's done", self.fake_notifier(3))
         self.assertIn("||", cmd[-1])
         self.assertIn("osascript", cmd[-1])
 
@@ -962,7 +962,7 @@ class DesktopTest(Base):
             del os.environ["KP_NOTIFIER_APP"]
 
     def test_plain_notification_without_the_tool(self):
-        cmd = kp.desktop_cmd("ooma", "sal's done", None)
+        cmd = kp.desktop_cmd("acme", "sal's done", None)
         self.assertIn("osascript", " ".join(cmd))
         self.assertNotIn("contentImage", " ".join(cmd))
 
@@ -999,16 +999,16 @@ class PullRequestTest(Base):
         g("init", "-q", "-b", "main")
         g("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
         g("branch", "feat/base")
-        g("branch", "feat/fsmech-1-ooma-business-info")
-        ch = r / "openspec" / "changes" / "ooma-business-info"
+        g("branch", "feat/ticket-1-business-info")
+        ch = r / "openspec" / "changes" / "business-info"
         ch.mkdir(parents=True)
-        (ch / "tasks.md").write_text("- [ ] 1.1 work on `feat/fsmech-1-ooma-business-info` off `feat/base`,"
+        (ch / "tasks.md").write_text("- [ ] 1.1 work on `feat/ticket-1-business-info` off `feat/base`,"
                                      " see `docs/api.md`\n")
         return r, ch
 
     def test_branch_is_the_closest_named_one_mentioned(self):
         r, ch = self.repo()
-        self.assertEqual(kp.branch_for(r, ch), "feat/fsmech-1-ooma-business-info")
+        self.assertEqual(kp.branch_for(r, ch), "feat/ticket-1-business-info")
 
     def test_no_branch_mentioned(self):
         r, ch = self.repo()
@@ -1156,7 +1156,7 @@ class SameChangeTest(Base):
 
 class ContinueTest(Base):
     def test_chat_folder_name_matches_claude_code(self):
-        self.assertEqual(kp.chat_dir_name("/Users/cwise/da_lab/clients/ooma"), "-Users-cwise-da-lab-clients-ooma")
+        self.assertEqual(kp.chat_dir_name("/Users/example/clients/acme"), "-Users-example-clients-acme")
 
     def test_has_chat(self):
         projects = self.root / "projects"
@@ -1260,7 +1260,7 @@ class SetupTest(Base):
 class LedgerTest(Base):
     def test_note_close_and_render(self):
         self.assertEqual(kp.add_note("acme", "pause ai call assistants until the refactor lands"), "L1")
-        kp.add_note("acme", "Ooma alpha back Monday: rerun the 7.2 curl check")
+        kp.add_note("acme", "Client alpha back Monday: rerun the 7.2 curl check")
         self.assertIn("L1", kp.render_ledger("acme"))
         self.assertEqual(kp.close_note("acme", "L1"), 1)
         text = kp.render_ledger("acme")

@@ -12,12 +12,12 @@ event and `tasks.md` files), then the code.
       label, an id tying start to stop, the final report), and whether
       claude.ai connectors can be hidden per folder. Report findings.
       If something needed is missing, stop and decide with Anthony.
-- [ ] 3. Ooma profile: `clients/ooma/CLAUDE.md`, `.claude/settings.json`
-      (only superpowers on, deny rules) and `.mcp.json`
-      (Atlassian, Datadog, Ooma MCP, Slack). Check: a session started
-      there lists only those tools and plugins.
+- [ ] 3. Generic client profile: `clients/<client>/CLAUDE.md`,
+      `.claude/settings.json` (only explicitly enabled plugins, deny rules)
+      and `.mcp.json`. Check: a session started there lists only those
+      tools and plugins.
 - [ ] 4. Event hook: records crew started, now-doing, stopped and
-      result into `clients/ooma/state/`. Check: tests pass, and one
+      result into the client's state directory. Check: tests pass, and one
       real harmless crew member shows up correctly in the state file.
 - [x] 5. Guard hook: blocks crew members from anything outside the
       machine or outside their worktree, and logs a "Waiting on you"
@@ -31,7 +31,7 @@ event and `tasks.md` files), then the code.
       waiting count, time. Check: tests, then a look in tmux.
 - [ ] 9. tmux config (no emojis, titles, colors, mouse) and the
       `agentdeck` launcher, linked into `~/bin`. Check: `agentdeck` lists
-      clients with no default; `agentdeck ooma` opens the layout and
+      clients with no default; `agentdeck <client>` opens the layout and
       reattaches if already open.
 - [ ] 10. One-time folder trust, then an end-to-end run with a small,
       harmless real task. Check: every pane tells the truth throughout.
@@ -47,9 +47,9 @@ event and `tasks.md` files), then the code.
   Atlassian and Datadog show "approve" until the folder is trusted and
   they are approved once in `/mcp`. Not yet checked live: that a session
   there lists only these tools and plugins.
-- Ooma MCP and Slack stay as claude.ai connectors (their addresses are
-  account-managed). Every other connector is blocked by the guard hook,
-  for the agentdeck and the crew alike.
+- Client-specific claude.ai connectors stay account-managed. Every other
+  connector is blocked by the guard hook unless explicitly configured, for
+  the agentdeck and the crew alike.
 - Steps 3, 4 and 9 are built but left unticked: their live checks run in
   step 10.
 - Open risk: background crew cannot answer permission prompts. The

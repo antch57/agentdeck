@@ -21,8 +21,8 @@ rules. It does not loosen them.
 
 ## Goals
 
-- `agentdeck ooma` opens a tmux window with a fixed three-pane layout and
-  starts the Ooma agentdeck.
+- `agentdeck <client>` opens a tmux window with a fixed pane layout and
+  starts that client's agentdeck.
 - Left half: the agentdeck's Claude session. The only pane he types in.
 - Top right: live list of crew members, two lines each: repo, task and
   status (running, done, failed) with elapsed time, then what it is doing
@@ -53,7 +53,8 @@ rules. It does not loosen them.
 - The panes show something that is not true (a crew member listed as running
   after it stopped, a task shown done that is not ticked).
 - A crew member for one client can touch another client's repos or tools.
-- Shared memory services are missing from any client profile.
+- Client-specific services are not enabled unless they are explicitly
+  configured in that client's profile.
 
 ## Constraints
 
@@ -66,8 +67,8 @@ rules. It does not loosen them.
   been accepted once interactively. Setup includes one manual trust step
   per client folder.
 - Client profiles must contain only explicitly enabled plugins.
-- Ooma repos: `~/repos/fluentstream/` and `~/repos/mech/`.
-  `~/repos/toner-industries/` is not Ooma.
+- Client repositories are configured per profile and are not hard-coded
+  into AgentDeck.
 
 ## Approaches considered
 
@@ -99,11 +100,11 @@ Picked A.
 - `hooks/`: hook script(s) that append events to the client's state.
 - `panes/`: the two right-hand renderers (Python, stdlib only, ANSI
   colors, redraw about every 2 seconds, cope with narrow panes).
-- `clients/ooma/`: the Ooma profile and the folder the agentdeck starts in.
-  - `CLAUDE.md`: the agentdeck role and Ooma rules (below).
+- `clients/<client>/`: the default profile and configuration for a client.
+  - `CLAUDE.md`: the agentdeck role and client-specific rules.
   - `.claude/settings.json`: enabled plugins, permission rules, hooks.
-  - `.mcp.json`: any extra MCP servers for Ooma (may be empty).
-  - `repos.txt` (or a field in settings): the repo roots for Ooma.
+  - `.mcp.json`: any extra MCP servers for the client (may be empty).
+  - `repos.txt` (or a field in settings): the repo roots for the client.
   - `state/`: event log and waiting items. Never committed.
 
 The folder is a local git repo for history. No remote, nothing pushed.
@@ -200,18 +201,15 @@ the client's repo roots, and in their worktrees, and shows per change:
 repo, change name, done/total as a bar, next unchecked task. Nothing is
 cached; the files are the source of truth.
 
-### Client profile: Ooma
+### Client profiles
 
-Everything client-specific lives in `clients/<client>/`, so the tool can
-later be packaged as a plugin where you pick a client and it knows
-where to look.
+Everything client-specific lives in a profile directory, `clients/<client>/`
+by default or the location selected in `.agentdeck/config.json`.
 
 - Plugins: every plugin is off except `superpowers`, which is on in every
   profile. Mech Memory is off.
-- Connectors (MCP servers) for Ooma: Atlassian (Jira and Confluence,
-  current endpoint), Datadog, the Ooma MCP and Slack. They are declared
-  in the profile's `.mcp.json`. Anything that does not fit there is
-  left for later.
+- Connectors (MCP servers) are selected by each client in its `.mcp.json`.
+  Anything not explicitly configured is left off.
 - claude.ai connectors are attached to the account. Check during build
   whether they can be hidden per folder. If not, the profile denies
   every claude.ai connector not listed above by permission rule, which
@@ -219,12 +217,9 @@ where to look.
 - The OpenSpec skills in `~/.claude/skills` stay available (they are
   not plugins).
 - Client `CLAUDE.md` holds the agentdeck role and how this client's crew
-  works: the repo roots, the Jira project keys and ticket format, that
-  OpenSpec changes stay uncommitted (a FluentStream rule, not built
-  into the tool), and that the global rules apply in full. The agentdeck
+  works: the repo roots, project conventions, and the global rules. The agentdeck
   briefs each crew member from it, and crew members may read it
-  themselves. Running `agentdeck ooma` counts as Anthony naming the
-  client.
+  themselves. Running `agentdeck <client>` counts as naming the client.
 
 ### What crew members may do without asking
 
@@ -250,7 +245,7 @@ about once a minute; the rest every few seconds.
   for running, a check for done, an x for failed, a block bar for spec
   progress).
 - Two panes on the right, as sketched below. Pane borders carry titles
-  ("AgentDeck: ooma", "Crew", "Waiting on you / Specs"); the active pane
+  ("AgentDeck: acme", "Crew", "Waiting on you / Specs"); the active pane
   border is colored.
 - Mouse on, so panes can be scrolled and clicked.
 - Finished crew members stay listed, dimmed, until their item is
@@ -259,9 +254,9 @@ about once a minute; the rest every few seconds.
 ```
 +--------------------------+------------------------------+
 |                          | CREW                         |
-|                          | * fluentcloud-api . task 2   |
+|                          | * example-api . task 2       |
 |                          |   now: running npm test      |
-|   AgentDeck: ooma          | v sms-delivery . task 3      |
+|   AgentDeck: acme         | v sms-delivery . task 3      |
 |   (you talk here)        |   done: retry queue + 4 tests|
 |                          +------------------------------+
 |                          | WAITING ON YOU               |
@@ -270,7 +265,7 @@ about once a minute; the rest every few seconds.
 |                          | sms-delivery  ###.. 3/5      |
 |                          |   next: 4. dead-letter alarm |
 +--------------------------+------------------------------+
- ooma | atlassian ok  datadog ok  ooma ok  slack down | superpowers | 2 waiting | 14:32
+ acme | atlassian ok  datadog ok  crm ok  slack down | superpowers | 2 waiting | 14:32
 ```
 
 ## Left to the builder
@@ -312,9 +307,8 @@ interface to the crew, not a worker he watches.
 AgentDeck finds a client's workspace by name (override with `workspace` in
 `agentdeck.json`), reads specs from every project's repos, and lets crew
 write only in that workspace's worktrees and OpenSpec change folders.
-Ooma's folder was moved to `~/da_lab/clients/ooma` on 2026-12-16;
-`~/da_lab/fluentstream` is now a link to it so old paths keep working.
-`~/repos` was retired (moved to the Trash).
+Client workspaces are configurable through `AGENTDECK_WORKSPACES` or
+`.agentdeck/config.json`; no repository or organization paths are built in.
 
 ## Update 2026-12-16: agentdeck starts in the client workspace
 
@@ -596,8 +590,7 @@ no longer sits between the changes still moving.
 Per-client state/ledger.jsonl (gitignored, it holds client decisions):
 notes of kind decision, open or fact, numbered L1.., closed by number.
 `kp.py note <c> <kind> "<line>"`, `kp.py close <c> L4`, `kp.py ledger
-<c>`. A SessionStart hook (new in profile_hooks, added to the Ooma
-profile) returns the open notes as additionalContext on startup, resume
+<c>`. a SessionStart hook returns the open notes as additionalContext on startup, resume
 and compact, so the head keeps decisions across restarts, `fresh` chats
 and condensing. Checked that --settings SessionStart context reaches
 the chat.
