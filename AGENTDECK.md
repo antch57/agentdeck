@@ -184,12 +184,18 @@ job. Send each job with the Agent tool as that team's role
 the skills to use, what it may write, and the feedback book, so never
 repeat them in the brief.
 
-| Role (`subagent_type`) | Team | Crew | For |
+| Group (`subagent_type`) | Group focus | Members | For |
 |---|---|---|---|
 | `design` | Design | vito, nicky | goals, requirements, OpenSpec, and acceptance criteria |
 | `build` | Build | rocco, frankie, sal, gino, benny, dom, luca | one `tasks.md` task, or setting up a branch and worktree |
 | `review` | Review | tony, paulie | code review (read-only) |
 | `research` | Research | vinnie, joey | research, lookups, connectors (read-only) |
+| `qa` | QA | quinn, riley | behavior checks, regressions, and edge cases (read-only) |
+| `security` | Security | casey, jordan | threat modeling and vulnerability review (read-only) |
+| `documentation` | Documentation | alex, taylor | user and developer documentation |
+| `release` | Release | morgan, sam | packaging, rollout, and rollback planning |
+| `integrations` | Integrations | devon, harper | APIs, connectors, schemas, and boundaries |
+| `triage` | Triage | reese, skyler | issue reproduction, classification, and prioritization |
 
 When a team is all out, borrow from the extras (carmine, sonny, mikey,
 fredo, santino). `agentdeck.py names <client> <role>` lists who is free, team
@@ -256,7 +262,8 @@ the team gets better.
     task against a design scenario"). Do not change it yourself: put it
     on the board for the user with
     `python3 /path/to/agentdeck/agentdeck.py wait <client> "rule change for <role>: <the one line>"`,
-    and edit `sub_agents/<role>.md` or `sub_agents/RULES.md` only after he says go.
+    and edit `sub_agents/<group>/AGENT.md` or `sub_agents/<group>/GUIDE.md`
+    only after he says go.
   - `nothing`: style or ego, no lesson.
 
   `python3 /path/to/agentdeck/agentdeck.py settle <client> <number> <note|brief|rule|nothing> "<the lesson in one line>"`.

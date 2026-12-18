@@ -541,8 +541,9 @@ no longer sits between the changes still moving.
 
 - Crew roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
-  sub_agents/<role>.md (frontmatter: description, disallowedTools) plus the
-  shared sub_agents/RULES.md and the team table. Groups: design (Design:
+  sub_agents/<group>/AGENT.md (frontmatter: description, disallowedTools)
+  plus sub_agents/<group>/GUIDE.md, the shared sub_agents/RULES.md, and the
+  group table. Groups: design (Design:
   vito, nicky), build (Build: rocco, frankie, sal, gino, benny, dom,
   luca), review (Review: tony, paulie; no edit tools), research (Research:
   vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,

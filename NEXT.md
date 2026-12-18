@@ -5,11 +5,12 @@ first for how everything works today.
 
 ## Where things stand (2026-12-17)
 
-- One coordinator per client ( "AgentDeck") hands work
-  to crew; you only talk to him.
-- Sub-agents go out as four groups, one type of work each: design (Design),
-  build (Build), review (Review), research (Research, on
-  Sonnet). Rules live in `sub_agents/`, loaded with `claude --agents`.
+- One coordinator per client ("AgentDeck") hands work to sub-agent groups;
+  you only talk to it.
+- Sub-agents go out as ten groups, one type of work each: design (Design),
+  build (Build), review (Review), research (Research), QA, security,
+  documentation, release, integrations, and triage. Research may use Sonnet.
+  Group rules live in `sub_agents/`, loaded with `claude --agents`.
 - Go mode: an approved change's tasks run back to back; AgentDeck stops
   for failures, questions, outward or hard-to-undo steps, and the end.
 - Memory: open threads go to the ledger (board section OPEN THREADS), handed

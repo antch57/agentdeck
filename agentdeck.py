@@ -248,7 +248,9 @@ HEADER = re.compile(r"repo:\s*(?P<repo>[^/\n]+?)\s*/\s*change:\s*(?P<change>[^/\
 
 
 CREW_NAMES = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey",
-              "carmine", "sonny", "luca", "dom", "gino", "benny", "mikey", "fredo", "santino"]
+              "carmine", "sonny", "luca", "dom", "gino", "benny", "mikey", "fredo", "santino",
+              "quinn", "riley", "casey", "jordan", "alex", "taylor", "morgan", "sam",
+              "devon", "harper", "reese", "skyler"]
 CREW_TAG = re.compile(r"crew:\s*([A-Za-z]+)", re.I)
 
 
@@ -855,7 +857,7 @@ def mark_lost(client):
         append(client, {"type": "lost"})
 
 
-# The four sub-agent groups (sub_agents/<role>.md) and the group that does each.
+# The sub-agent groups (sub_agents/<group>/AGENT.md plus GUIDE.md).
 TEAMS = {
     "design": ("Design", ["vito", "nicky"],
              "Turn goals into a clear plan, acceptance criteria, and implementation notes."),
@@ -865,6 +867,18 @@ TEAMS = {
                  "Check correctness, safety, maintainability, and edge cases."),
     "research": ("Research", ["vinnie", "joey"],
               "Gather relevant evidence and communicate findings clearly."),
+    "qa": ("QA", ["quinn", "riley"],
+           "Validate behavior, regressions, and edge cases."),
+    "security": ("Security", ["casey", "jordan"],
+                 "Find exploitable risks and practical mitigations."),
+    "documentation": ("Documentation", ["alex", "taylor"],
+                      "Explain behavior accurately for users and developers."),
+    "release": ("Release", ["morgan", "sam"],
+                "Prepare packaging, rollout, and rollback safely."),
+    "integrations": ("Integrations", ["devon", "harper"],
+                     "Handle APIs, connectors, schemas, and external boundaries."),
+    "triage": ("Triage", ["reese", "skyler"],
+               "Reproduce, classify, and prioritize incoming work."),
 }
 EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when busy
 
@@ -885,15 +899,16 @@ def free_names(client, role=None):
 
 
 def agents_json(client):
-    """The four crew roles for `claude --agents`: each sub_agents/<role>.md (frontmatter plus body)
-    followed by the shared sub_agents/RULES.md and the team table."""
+    """Build one Claude agent definition per group from its AGENT.md and GUIDE.md."""
     d = Path(__file__).resolve().parent / "sub_agents"
     rules = (d / "RULES.md").read_text()
     teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
                       for role, (t, names, att) in TEAMS.items())
     out = {}
     for role in TEAMS:
-        text = (d / (role + ".md")).read_text()
+        group = d / role
+        text = (group / "AGENT.md").read_text()
+        guide = (group / "GUIDE.md").read_text()
         meta, body = {}, text
         if text.startswith("---\n"):
             head, body = text[4:].split("\n---\n", 1)
@@ -901,7 +916,8 @@ def agents_json(client):
                 k, _, v = ln.partition(":")
                 meta[k.strip()] = v.strip()
         agent = {"description": meta["description"],
-                 "prompt": body.strip() + "\n\n" + rules.strip() + "\n\n## The teams\n\n" + teams + "\n"}
+                 "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
+                 + rules.strip() + "\n\n## The groups\n\n" + teams + "\n"}
         if meta.get("model"):
             agent["model"] = meta["model"]
         if meta.get("disallowedTools"):

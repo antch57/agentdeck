@@ -1213,10 +1213,13 @@ class TeamsTest(Base):
         self.assertNotIn("rocco", names)
         self.assertIn("santino", names)
 
-    def test_agents_json_has_the_four_roles(self):
+    def test_agents_json_has_all_groups(self):
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertIn("feedback acme", agents["build"]["prompt"])
-        self.assertEqual(set(agents), {"design", "build", "review", "research"})
+        self.assertEqual(set(agents), {
+            "design", "build", "review", "research", "qa", "security",
+            "documentation", "release", "integrations", "triage",
+        })
         for a in agents.values():
             self.assertTrue(a["description"])
             self.assertIn("RESULT:", a["prompt"])        # shared crew rules are included

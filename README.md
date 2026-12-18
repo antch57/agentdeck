@@ -143,7 +143,13 @@ You
     ├── Research group  → facts, lookups, and read-only investigation
     ├── Design group    → plans, requirements, OpenSpec, and acceptance criteria
     ├── Build group     → implementation, tests, and commits in worktrees
-    └── Review group    → correctness, safety, and maintainability checks
+    ├── Review group    → correctness, safety, and maintainability checks
+    ├── QA group        → behavior checks, regressions, and edge cases
+    ├── Security group  → threat modeling and vulnerability review
+    ├── Documentation   → user and developer guidance
+    ├── Release group   → packaging, rollout, and rollback planning
+    ├── Integrations    → APIs, connectors, schemas, and boundaries
+    └── Triage group    → issue reproduction, classification, and prioritization
 ```
 
 You only need to talk to AgentDeck. It chooses the group, gives each
@@ -177,7 +183,7 @@ bin/update
 | `bin/agentdeck` | Main launcher and tmux layout |
 | `bin/update` | Dependency, notifier, and pane updater |
 | `clients/` | Default client profiles and local configuration |
-| `sub_agents/` | Design, research, build, and review groups |
+| `sub_agents/` | Group directories, each with `AGENT.md` and `GUIDE.md` |
 | `tests/` | Python test suite |
 | `DESIGN.md` | Architecture and behavior |
 | `NEXT.md` | Current handoff and priorities |
