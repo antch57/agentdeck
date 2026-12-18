@@ -52,12 +52,30 @@ export PATH="$HOME/bin:$PATH"
 
 Add that line to `~/.zprofile` or `~/.bash_profile` to keep it permanently.
 
+## Choose where data lives
+
+You do not need to keep client profiles inside the AgentDeck checkout.
+Configure the profile directory and workspace directory with environment
+variables:
+
+```sh
+export AGENTDECK_HOME="$HOME/.config/agentdeck"
+export AGENTDECK_WORKSPACES="$HOME/agentdeck-workspaces"
+mkdir -p "$AGENTDECK_WORKSPACES/my-client/projects"
+```
+
+Put those exports in `~/.zshrc` to make them permanent. `AGENTDECK_HOME`
+contains each client's profile, connector settings, and local state.
+`AGENTDECK_WORKSPACES` contains the client workspaces. If unset, AgentDeck
+keeps its backward-compatible defaults: profiles in `clients/` in the
+checkout and workspaces in `~/da_lab/clients/`.
+
 ## Start AgentDeck
 
 Create a client workspace, then launch the client:
 
 ```sh
-mkdir -p ~/da_lab/clients/<client>/projects
+mkdir -p "$AGENTDECK_WORKSPACES/<client>/projects"
 agentdeck                  # list clients
 agentdeck <client>         # open or reattach the client
 agentdeck <client> fresh   # start a new Claude conversation
@@ -65,8 +83,9 @@ agentdeck <client> stop    # stop the client session
 ```
 
 On first launch, AgentDeck creates a default client profile. Add connectors
-to the generated profile only when needed. Client state lives under
-`clients/*/state/` and is intentionally not committed.
+to the generated profile only when needed. With the settings above, profiles
+live under `~/.config/agentdeck/<client>/` and workspaces under
+`~/agentdeck-workspaces/<client>/`.
 
 ## Developer commands
 
@@ -93,7 +112,7 @@ bin/update
 | `kp.py` | Core state, hooks, panes, and command handlers |
 | `bin/agentdeck` | Main launcher and tmux layout |
 | `bin/update` | Dependency, notifier, and pane updater |
-| `clients/` | Client profiles and local configuration |
+| `clients/` | Default client profiles and local configuration |
 | `crew/` | Crew roles and operating rules |
 | `tests/` | Python test suite |
 | `DESIGN.md` | Architecture and behavior |
@@ -122,7 +141,7 @@ Install Claude Code using the official instructions, then rerun:
 Create its workspace directory and launch AgentDeck again:
 
 ```sh
-mkdir -p ~/da_lab/clients/<client>/projects
+mkdir -p "${AGENTDECK_WORKSPACES:-$HOME/da_lab/clients}/<client>/projects"
 agentdeck
 ```
 

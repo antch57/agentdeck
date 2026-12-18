@@ -31,8 +31,14 @@ def root():
     return Path(os.environ.get("KP_ROOT") or Path(__file__).resolve().parent)
 
 
+def profiles_home():
+    """Directory containing client profiles, state, and connector settings."""
+    return Path(os.path.expanduser(os.environ.get("AGENTDECK_HOME") or
+                                   str(root() / "clients")))
+
+
 def client_dir(client):
-    return root() / "clients" / client
+    return profiles_home() / client
 
 
 def state_dir(client):
@@ -47,7 +53,8 @@ def config(client):
 
 
 def workspaces_home():
-    return expand(os.environ.get("KP_WORKSPACES") or "~/da_lab/clients")
+    return expand(os.environ.get("AGENTDECK_WORKSPACES") or
+                  os.environ.get("KP_WORKSPACES") or "~/da_lab/clients")
 
 
 def expand(p):
@@ -62,7 +69,7 @@ def workspace(client):
 def clients():
     """Clients with a profile, plus any folder in the workspaces home."""
     names = set()
-    d = root() / "clients"
+    d = profiles_home()
     if d.exists():
         names |= {p.name for p in d.iterdir() if (p / "agentdeck.json").exists()}
     w = Path(workspaces_home())

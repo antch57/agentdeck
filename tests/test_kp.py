@@ -56,6 +56,8 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
         os.environ.pop("KP_ROOT", None)
+        os.environ.pop("AGENTDECK_HOME", None)
+        os.environ.pop("AGENTDECK_WORKSPACES", None)
 
 
 class SpecsTest(Base):
@@ -345,6 +347,14 @@ class NewClientTest(Base):
 
     def test_workspace_follows_client_name(self):
         self.assertEqual(kp.workspace("foobar"), str(self.ws_home / "foobar"))
+
+    def test_profiles_can_live_outside_the_repository(self):
+        profiles = self.root / "profiles"
+        os.environ["AGENTDECK_HOME"] = str(profiles)
+        kp.init_client("portable")
+        self.assertTrue((profiles / "portable" / "agentdeck.json").exists())
+        self.assertIn("portable", kp.clients())
+        self.assertEqual(kp.client_dir("portable"), profiles / "portable")
 
     def test_clients_include_workspaces_without_a_profile(self):
         self.assertEqual(kp.clients(), ["acme", "foobar"])

@@ -17,17 +17,20 @@ done
 HOME_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 KP="python3 $HOME_DIR/kp.py"
 TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
+PROFILE_HOME="${AGENTDECK_HOME:-$HOME_DIR/clients}"
+PROFILE_HOME="${PROFILE_HOME/#\~/$HOME}"
+WORKSPACES_HOME="${AGENTDECK_WORKSPACES:-${KP_WORKSPACES:-$HOME/da_lab/clients}}"
 
 if [ $# -eq 0 ]; then
-  echo "Clients (folders in ~/da_lab/clients):"; $KP clients | sed 's/^/  /'
+  echo "Clients (profiles in $PROFILE_HOME; workspaces in $WORKSPACES_HOME):"; $KP clients | sed 's/^/  /'
   echo; echo "Start one with: agentdeck <client>"
   exit 0
 fi
 if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
 client="$1"; shift
-cdir="$HOME_DIR/clients/$client"
+cdir="$PROFILE_HOME/$client"
 if [ ! -f "$cdir/agentdeck.json" ]; then
-  ws="${KP_WORKSPACES:-$HOME/da_lab/clients}/$client"
+  ws="$WORKSPACES_HOME/$client"
   if [ ! -d "$ws" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
