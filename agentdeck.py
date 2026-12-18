@@ -1623,8 +1623,11 @@ def ledger_context(client, now=None):
                  "issues, propose fixes to the user, then `python3 %s review-session %s`." % (agentdeck, client, agentdeck, client))
     context = (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads: what is paused, waiting or "
             "promised, carried across chats. "
-            "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
-            "Check the board too (`python3 %s board %s --once`)." % (agentdeck, client, agentdeck, client, agentdeck, client) + fill)
+            "Keep the threads current with `python3 %s thread %s save \"<one line>\"`, "
+            "review them with `python3 %s thread %s list`, and close completed ones with "
+            "`python3 %s thread %s close <L number>`. The older `note`, `ledger`, and `close` "
+            "forms remain compatibility aliases. Check the board too (`python3 %s board %s --once`)." %
+            (agentdeck, client, agentdeck, client, agentdeck, client, agentdeck, client) + fill)
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     return context + ("\n\n" + lessons if lessons else "")
 

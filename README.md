@@ -329,7 +329,15 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
    **Needs Your Attention**. Read the requested action and reply in the head
    agent pane; the card's reply hint shows the expected response. **Open
    Threads** are the ledger directly below that section. Keep them current
-   when work is paused, promised, or waiting on a decision.
+   when work is paused, promised, or waiting on a decision:
+
+   ```sh
+   python3 agentdeck.py thread acme save "waiting for the API decision"
+   python3 agentdeck.py thread acme list
+   python3 agentdeck.py thread acme close L1
+   ```
+
+   The legacy `note`, `ledger`, and `close` commands remain compatible aliases.
 
 6. **Recover safely.** If the dashboard is stale, use `restart`; use `stop`
    to close a client cleanly, then launch it again. If the launcher or

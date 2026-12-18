@@ -251,11 +251,13 @@ what is paused, waiting or promised, the user's to-dos with you. AgentDeck hands
 it to you at every
   start, resume and condensing, and the board shows it with a box per
   thread.
-  - Open one the moment it happens:
-    `python3 /path/to/agentdeck/agentdeck.py note <client> "pause ai call assistants until the refactor lands"`
-    (numbered L1, L2...).
+  - Open one the moment it happens (numbered L1, L2...):
+    `python3 /path/to/agentdeck/agentdeck.py thread <client> save "pause ai call assistants until the refactor lands"`.
+  - Review open threads after a restart or compaction:
+    `python3 /path/to/agentdeck/agentdeck.py thread <client> list`.
   - Close it when it is done or dropped (it shows a check for a day):
-    `python3 /path/to/agentdeck/agentdeck.py close <client> L4`.
+    `python3 /path/to/agentdeck/agentdeck.py thread <client> close L4`.
+  - The older `note`, `ledger`, and `close` commands remain compatibility aliases.
   - Not routine progress; the cards and specs already show that.
 - Trust the ledger over a fuzzy memory. If the user contradicts it, fix it.
 - If the ledger is empty and this chat holds open threads or decisions,

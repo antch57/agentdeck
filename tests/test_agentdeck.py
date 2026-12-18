@@ -1620,6 +1620,9 @@ class LedgerTest(Base):
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
         ctx = agentdeck.ledger_context("acme")
         self.assertIn("clear, calm, concise, and professional", ctx)
+        self.assertIn("thread acme save", ctx)
+        self.assertIn("thread acme list", ctx)
+        self.assertIn("thread acme close", ctx)
         self.assertIn("empty", ctx)
         agentdeck.add_note("acme", "x")
         self.assertNotIn("empty", agentdeck.ledger_context("acme"))
