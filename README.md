@@ -77,8 +77,15 @@ Run the same packaging checks locally with:
 
 ```sh
 python3 scripts/package.py --check
+python3 scripts/package.py --check --tag v0.1.0
 python3 scripts/package.py --output-dir dist
 ```
+
+The release workflow intentionally uses native tag-triggered GitHub Actions
+instead of semantic-release. Version changes are explicit in the manifests,
+the tag is checked against them, and the archives are built deterministically;
+this avoids adding a Node-based release tool and keeps the existing
+`vMAJOR.MINOR.PATCH` contract.
 
 If your shell cannot find `agentdeck`, add `~/bin` to your `PATH`:
 

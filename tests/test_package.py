@@ -34,6 +34,14 @@ class PackageTest(unittest.TestCase):
     def test_package_rejects_semver_leading_zeroes(self):
         self.assertIsNone(package.SEMVER.fullmatch("01.2.3"))
 
+    def test_release_tag_matches_package_version(self):
+        manifest = json.loads((ROOT / "plugin.json").read_text())
+        self.assertEqual(package.validate_tag(f"v{manifest['version']}"), manifest["version"])
+        with self.assertRaisesRegex(ValueError, "does not match package version"):
+            package.validate_tag("v9.9.9")
+        with self.assertRaisesRegex(ValueError, "vMAJOR.MINOR.PATCH"):
+            package.validate_tag("release-0.1.0")
+
     def test_build_contains_installable_source_files(self):
         output = ROOT / "dist" / "test-package"
         shutil.rmtree(output, ignore_errors=True)

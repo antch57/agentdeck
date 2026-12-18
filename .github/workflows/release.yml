@@ -22,20 +22,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          python3 scripts/package.py --check
-          python3 - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          tag = os.environ["RELEASE_TAG"]
-          if not re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", tag):
-              raise SystemExit(f"invalid release tag: {tag}")
-          version = json.loads(Path("plugin.json").read_text())["version"]
-          if tag != f"v{version}":
-              raise SystemExit(f"tag {tag} does not match package version {version}")
-          PY
+          python3 scripts/package.py --check --tag "$RELEASE_TAG"
       - name: Run tests
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Validate shell scripts
