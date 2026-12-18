@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Validate release metadata
+        run: python3 scripts/package.py --check
+      - name: Run tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - name: Validate shell scripts
+        run: bash -n install.sh uninstall.sh bin/agentdeck bin/update bin/make-notifier hooks/agentdeck-hook.sh
+      - name: Validate JSON manifests
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          for path in Path(".").rglob("*.json"):
+              if ".git" not in path.parts:
+                  json.loads(path.read_text())
+          PY

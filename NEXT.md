@@ -154,5 +154,5 @@ Run the test suite from the checkout:
 python3 -m unittest tests.test_agentdeck
 ```
 
-Client state (`clients/*/state/`: board events, ledger, feedback book) is not in
+Client state (`clients/*/state/`: board events, ledger, Team Learning) is not in
 git; it starts empty.

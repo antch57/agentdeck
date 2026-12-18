@@ -2,6 +2,7 @@ import json
 import time
 import os
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,9 @@ class Base(unittest.TestCase):
         os.environ.pop("AGENTDECK_ROOT", None)
         os.environ.pop("AGENTDECK_CONFIG", None)
         os.environ.pop("AGENTDECK_HOME", None)
+        os.environ.pop("AGENTDECK_NOTIFY_LOG", None)
+        os.environ.pop("AGENTDECK_DESKTOP_LOG", None)
+        os.environ.pop("AGENTDECK_POPUP_LOG", None)
         os.environ.pop("AGENTDECK_WORKSPACES", None)
 
 
@@ -75,12 +79,26 @@ class SpecsTest(Base):
         self.write_tasks("api", "finished-one", "- [x] 1 a\n- [x] 2 b\n")
         self.write_tasks("api", "working-one", "- [x] 1 a\n- [ ] 2 next thing\n")
         text = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
-        prog, done = text.index("IN PROGRESS  1"), text.index("DONE  1")
+        prog, done = text.index("ACTIVE CHANGES  1"), text.index("COMPLETED CHANGES  1")
         self.assertLess(prog, done)
         self.assertLess(prog, text.index("working-one"))
         self.assertLess(text.index("working-one"), done)
         self.assertLess(done, text.index("finished-one"))
         self.assertIn("next thing", text)
+
+    def test_change_cards_keep_progress_and_pr_status_together(self):
+        self.write_tasks("api", "working-one", "- [x] 1 a\n- [ ] 2 next thing\n")
+        agentdeck.save_pr_cache("acme", {"api/working-one": {
+            "branch": "feat/working-one", "pushed": True,
+            "pr": {"number": 12, "state": "OPEN", "isDraft": False},
+            "checks": {"pass": 2, "fail": 0, "pending": 0},
+        }})
+        lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 60)).splitlines()
+        text = "\n".join(lines)
+        self.assertIn("next thing", text)
+        self.assertIn("PR #12 open", text)
+        self.assertLess(text.index("next thing"), text.index("PR #12 open"))
+        self.assertTrue(all(len(line) <= 60 for line in lines), lines)
 
     def test_counts_done_and_next_and_skips_archive(self):
         self.write_tasks("sms", "add-retry", "## 1\n- [x] 1.1 one\n- [X] 1.2 two\n- [ ] 1.3 three\n- [ ] 1.4 four\n")
@@ -94,6 +112,14 @@ class SpecsTest(Base):
     def test_finished_change_has_no_next(self):
         self.write_tasks("api", "c", "- [x] a\n")
         self.assertIsNone(agentdeck.find_specs("acme")[0]["next"])
+
+    def test_specs_load_from_direct_checkout_workspace(self):
+        tasks = Path(agentdeck.workspace("acme")) / "openspec" / "changes" / "local" / "tasks.md"
+        tasks.parent.mkdir(parents=True)
+        tasks.write_text("- [ ] 1. implement local change\n")
+        specs = agentdeck.find_specs("acme")
+        self.assertEqual([(s["repo"], s["change"], s["next"]) for s in specs],
+                         [(Path(agentdeck.workspace("acme")).name, "local", "1. implement local change")])
 
 
 class LabelTest(unittest.TestCase):
@@ -111,6 +137,19 @@ class LabelTest(unittest.TestCase):
         lab = agentdeck.parse_label("look up jira card", "Find the card")
         self.assertEqual(lab["repo"], "")
         self.assertEqual(lab["task"], "look up jira card")
+
+
+class PaletteTest(unittest.TestCase):
+    def test_engineering_palette_keeps_state_colors_distinct(self):
+        self.assertEqual(agentdeck.ACTIVE, "\033[38;2;37;99;235m")
+        self.assertEqual(agentdeck.HEADING, "\033[38;2;96;165;250m")
+        self.assertEqual(agentdeck.MUTED, "\033[38;2;148;163;184m")
+        self.assertEqual(agentdeck.SUCCESS, "\033[38;2;20;184;166m")
+        self.assertEqual(agentdeck.WAITING, "\033[38;2;245;158;11m")
+        self.assertEqual(agentdeck.FAILURE, "\033[38;2;239;68;68m")
+        self.assertEqual(len({agentdeck.HEADING, agentdeck.ACTIVE, agentdeck.SUCCESS,
+                              agentdeck.WAITING, agentdeck.FAILURE, agentdeck.MUTED}), 6)
+
 
 
 class GuardTest(unittest.TestCase):
@@ -181,6 +220,27 @@ class HookFlowTest(Base):
         run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a2"})
         self.assertEqual(agentdeck.waiting_items("acme"), [])
 
+    def test_generic_start_uses_functional_role_in_pane_and_waiting_card(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "research task",
+                                    "prompt": "subagent: charlie / repo: api / change: c / task 1: look up facts"}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a1",
+                     "agent_type": "general-purpose"})
+        row = agentdeck.subagent_state("acme")[0]
+        self.assertEqual(row["agent_type"], "research")
+        pane = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100))
+        self.assertIn("research - charlie: task 1: look up facts", pane)
+        self.assertNotIn("research - charlie - task 1", pane)
+
+        run_hook(r, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                     "last_assistant_message": "RESULT: done - facts found"})
+        card = agentdeck.waiting_items("acme")[0]
+        self.assertIn("research api task 1: look up facts", card["text"])
+        board = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
+        self.assertIn("APPROVE - charlie: task 1: look up facts", board)
+        self.assertNotIn("APPROVE - charlie - task 1", board)
+
     def test_failed_result(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a9"})
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a9",
@@ -193,6 +253,107 @@ class HookFlowTest(Base):
         d = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
+
+    def test_copilot_nested_ids_update_head_and_helper(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"}})
+        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"},
+                     "tool_response": {"result": {"agent": {"id": "agent-c1"}}}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent": {"id": "agent-c1"}, "agent_type": "build"})
+        run_hook(r, {"hook_event_name": "PreToolUse", "agent": {"id": "c1"}, "tool_name": "Agent",
+                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"}})
+        run_hook(r, {"hook_event_name": "PostToolUse", "agentId": "c1", "tool_name": "Agent",
+                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"},
+                     "tool_response": {"response": {"subagentId": "agent-c2"}}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "subagent": {"subagent_id": "agent-c2"}})
+        run_hook(r, {"hook_event_name": "PreToolUse", "agentId": "c2", "tool_name": "Bash",
+                     "tool_input": {"command": "pytest"}})
+        run_hook(r, {"hook_event_name": "SubagentStop", "subagent": {"id": "c2"},
+                     "last_assistant_message": "RESULT: done - helper complete"})
+        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
+        self.assertEqual(rows["c1"]["repo"], "api")
+        self.assertEqual(rows["c2"]["parent"], "c1")
+        self.assertIn("pytest", " ".join(f["now"] for f in rows["c2"]["feed"]))
+        self.assertEqual(rows["c2"]["status"], "done")
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
+
+    def test_identifierless_copilot_starts_match_launches_fifo(self):
+        r = self.root
+        for description, task in (("first", "one"), ("second", "two")):
+            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                         "tool_input": {"description": description,
+                                        "prompt": "repo: api / change: c / task: %s" % task}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
+        rows = agentdeck.subagent_state("acme")
+        self.assertEqual([c["task"] for c in rows], ["one", "two"])
+        self.assertEqual(len({c["id"] for c in rows}), 2)
+        run_hook(r, {"hook_event_name": "SubagentStop", "last_assistant_message": "RESULT: done - first"})
+        by_id = {c["id"]: c for c in agentdeck.subagent_state("acme")}
+        self.assertEqual(by_id["copilot-1"]["status"], "running")
+        self.assertEqual(by_id["copilot-2"]["status"], "running")
+        self.assertEqual(len(by_id), 2)
+
+    def test_identifierless_stop_matches_the_only_active_agent(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "only", "prompt": "repo: api / change: c / task: only"}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
+        run_hook(r, {"hook_event_name": "SubagentStop",
+                     "last_assistant_message": "RESULT: done - only"})
+        rows = agentdeck.subagent_state("acme")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["id"], rows[0]["status"]), ("copilot-1", "done"))
+
+    def test_identifierless_stop_with_concurrent_agents_is_ignored(self):
+        r = self.root
+        for description, task in (("first", "one"), ("second", "two")):
+            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                         "tool_input": {"description": description,
+                                        "prompt": "repo: api / change: c / task: %s" % task}})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
+        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
+        run_hook(r, {"hook_event_name": "SubagentStop",
+                     "last_assistant_message": "RESULT: done - ambiguous"})
+        rows = agentdeck.subagent_state("acme")
+        self.assertEqual([(c["id"], c["status"]) for c in rows],
+                         [("copilot-1", "running"), ("copilot-2", "running")])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
+
+    def test_copilot_envelope_populates_custom_pane(self):
+        r = self.root
+        run_hook(r, {"sessionId": "s1", "toolCalls": [{
+            "toolName": "task",
+            "toolArgs": {"description": "copilot task",
+                         "prompt": "repo: api / change: c / Task 1: build pane"},
+        }]})
+        run_hook(r, {"sessionId": "s1", "agentType": "build"})
+        run_hook(r, {"sessionId": "s1", "toolCalls": [{
+            "toolName": "Bash", "toolArgs": {"command": "pytest"},
+        }]})
+        rows = agentdeck.subagent_state("acme")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["repo"], rows[0]["task"], rows[0]["status"]),
+                         ("api", "Task 1: build pane", "running"))
+        self.assertIn("pytest", rows[0]["now"])
+        run_hook(r, {"sessionId": "copilot-1", "toolCalls": [{
+            "toolName": "Bash", "toolArgs": {"command": "python -V"},
+        }]})
+        self.assertIn("python -V", agentdeck.subagent_state("acme")[0]["now"])
+        run_hook(r, {"sessionId": "s1", "agentType": "build",
+                     "lastAssistantMessage": "RESULT: done - pane is live"})
+        self.assertEqual(agentdeck.subagent_state("acme")[0]["status"], "done")
+
+    def test_unrelated_response_id_does_not_bind_launch(self):
+        r = self.root
+        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "x", "prompt": "repo: api / change: c / task: x"}})
+        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                     "tool_input": {"description": "x", "prompt": "repo: api / change: c / task: x"},
+                     "tool_response": {"id": "request-1"}})
+        self.assertEqual([e["type"] for e in agentdeck.read_events("acme")], ["launch"])
 
     def test_bind_overrides_fifo_label(self):
         r = self.root
@@ -221,6 +382,20 @@ class HookFlowTest(Base):
         agentdeck.add_wait("acme", "proposal add-retry ready")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
         agentdeck.clear_items("acme", ["k1"])
+        self.assertEqual(agentdeck.waiting_items("acme"), [])
+
+    def test_yes_or_no_prompt_clears_one_approval_card(self):
+        agentdeck.add_wait("acme", "approve proposal")
+        agentdeck.add_wait("acme", "answer design question")
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit", "prompt": "yes"})
+        items = agentdeck.waiting_items("acme")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["text"], "answer design question")
+
+    def test_yes_all_prompt_clears_all_approval_cards(self):
+        agentdeck.add_wait("acme", "approve one")
+        agentdeck.add_wait("acme", "approve two")
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit", "user_prompt": "no all"})
         self.assertEqual(agentdeck.waiting_items("acme"), [])
 
 
@@ -436,10 +611,20 @@ class NewClientTest(Base):
         self.assertEqual(agentdeck.harness_command("acme", prompt),
                          ["opencode", "--prompt", "head prompt"])
 
+    def test_clients_can_select_different_harnesses_concurrently(self):
+        (self.client / "agentdeck.json").write_text(json.dumps({"harness": "copilot"}))
+        other = self.root / "clients" / "other"
+        (other / "state").mkdir(parents=True)
+        (other / "agentdeck.json").write_text(json.dumps({"harness": "claude"}))
+        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+        self.assertEqual(agentdeck.harness_name("other"), "claude")
+
     def test_copilot_uses_persistent_interactive_mode(self):
         (self.client / "agentdeck.json").write_text(json.dumps({"harness": "copilot"}))
         self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md"),
-                         ["copilot", "--add-dir", agentdeck.workspace("acme")])
+                         ["copilot", "--autopilot", "--continue", "--add-dir", agentdeck.workspace("acme")])
+        self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md", fresh=True),
+                         ["copilot", "--autopilot", "--add-dir", agentdeck.workspace("acme")])
 
     def test_legacy_workspaces_dir_is_supported(self):
         config = self.root / "settings.json"
@@ -550,107 +735,22 @@ class SubagentNamesTest(Base):
         self.start("a1", "subagent: echo / repo: api / change: c / task 1: t")
         self.stop("a1", "RESULT: failed - " + long)
         lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 50)).splitlines()
-        card = [ln for ln in lines if ln.startswith(("\u250c", "\u2502", "\u2514"))]
-        self.assertTrue(card[0].startswith("\u250c") and "FIX" in card[0] and "echo" in card[0])
-        self.assertTrue(card[-1].startswith("\u2514"))
+        card = [ln for ln in lines if ln.startswith(("│ ┌", "│ │", "│ └"))]
+        self.assertTrue(card[0].startswith("│ ┌") and "FIX" in card[0] and "echo" in card[0])
+        self.assertTrue(card[-1].startswith("│ └"))
         self.assertTrue(all(len(ln) == 50 for ln in card), [len(ln) for ln in card])
-        self.assertTrue(all(ln.endswith(("\u2510", "\u2502", "\u2518")) for ln in card))
+        self.assertTrue(all(ln.endswith(("│", "┐", "┘")) for ln in card))
         body = " ".join(card)
         self.assertIn("Problem", body)
         self.assertIn("1 retry", body)
 
 
-class DispatchAnimationTest(Base):
-    def test_frames_are_fixed_size_plain_text(self):
-        frames = agentdeck.dispatch_frames("bravo", "sms-delivery . task 4: dead-letter alarm", 44)
-        self.assertGreaterEqual(len(frames), 10)
-        sizes = {(len(f), max(len(agentdeck.strip_ansi(ln)) for ln in f)) for f in frames}
-        self.assertEqual(len(sizes), 1)
-        self.assertLessEqual(max(w for _, w in sizes), 44)
-        text = "".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
-        self.assertIn("BRAVO", text)
-        self.assertIn("dead-letter alarm", text)
-        self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
-        self.assertNotEqual(frames[0], frames[1])  # it actually moves
-
-    def test_every_scene_moves_and_fits(self):
-        self.assertGreaterEqual(len(agentdeck.SCENES), 4)
-        self.assertIn("ride", agentdeck.SCENES)
-        for scene in agentdeck.SCENES:
-            frames = agentdeck.dispatch_frames("alpha", "api . task 1: x", 44, scene=scene)
-            self.assertEqual(len({len(f) for f in frames}), 1, scene)
-            self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for f in frames for ln in f), 44, scene)
-            self.assertGreater(len({tuple(f) for f in frames}), 3, scene)
-            text = "".join("".join(f) for f in frames)
-            self.assertFalse(any(ord(ch) > 0x1F000 for ch in text), scene)
-
-    def start(self, aid, header):
-        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                             "tool_input": {"description": "d", "prompt": header}})
-        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
-
-    def test_each_named_subagent_member_looks_different(self):
-        named = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
-        figs = [tuple(agentdeck.figure(n)["rows"]) for n in named]
-        self.assertEqual(len(set(figs)), len(named))
-        faces = [agentdeck.figure(n)["rows"][2].strip() for n in named]
-        self.assertEqual(len(set(faces)), len(named))
-        self.assertEqual(len({agentdeck.figure(n)["color"] for n in named}), len(named))
-        for n in named + ["romeo"]:
-            f = agentdeck.figure(n)
-            self.assertEqual({len(r) for r in f["rows"]}, {7}, n)
-            self.assertTrue(f["quotes"], n)
-
-    def test_scenes_show_that_subagent_members_face_in_color(self):
-        for scene in agentdeck.SCENES:
-            frames = agentdeck.dispatch_frames("echo", "api . task 1: x", 46, scene=scene)
-            plain = "\n".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
-            self.assertIn("B_B", plain, scene)
-            raw = "".join("".join(f) for f in frames)
-            self.assertIn(agentdeck.figure("echo")["color"], raw, scene)
-            self.assertIn("REVIEWER", plain.upper(), scene)
-
-    def test_stage_idles_when_nobody_is_out(self):
-        text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, 0)))
-        self.assertIn("No active tasks", text)
-        self.assertIn("OFF DUTY", text.upper())
-
-    def test_idle_stage_shows_the_whole_cast_in_different_scenes(self):
-        named = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
-        seen, scenes = set(), set()
-        for t in range(0, 12 * 9, 12):
-            text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))
-            seen |= {n for n in named if n.upper() + " '" in text}
-            scenes.add(agentdeck.idle_pick(t)[1])
-        self.assertEqual(seen, set(named))
-        self.assertEqual(scenes, set(agentdeck.SCENES))
-        a = agentdeck.render_stage("acme", 46, 13, 0)
-        b = agentdeck.render_stage("acme", 46, 13, 1)
-        self.assertNotEqual(a, b)  # idle scenes move too
-
-    def test_stage_plays_running_subagent_and_fits(self):
-        self.start("a1", "subagent: bravo / repo: sms / change: c / task 4: alarm")
-        frames = [agentdeck.render_stage("acme", 46, 13, t) for t in range(4)]
-        self.assertIn("BRAVO", agentdeck.strip_ansi("\n".join(frames[0])))
-        self.assertNotEqual(frames[0], frames[1])
-        for f in frames:
-            self.assertLessEqual(len(f), 13)
-            self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for ln in f), 46)
-
-    def test_stage_rotates_between_running_subagent(self):
-        self.start("a1", "subagent: bravo / repo: sms / change: c / task 1: x")
-        self.start("a2", "subagent: alpha / repo: api / change: c / task 1: y")
-        seen = {n for t in range(0, 60, 4) for n in ("BRAVO", "ALPHA")
-                if n in agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))}
-        self.assertEqual(seen, {"BRAVO", "ALPHA"})
-
-    def test_subagent_start_no_longer_pops_up(self):
-        log = self.root / "popup.log"
-        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
-        self.assertFalse(log.exists())
-
-
 class HelpersTest(Base):
+
+    def test_subagent_colors_are_stable_for_helpers(self):
+        self.assertEqual(agentdeck.subagent_color("alpha"), agentdeck.subagent_color("alpha III"))
+        self.assertNotEqual(agentdeck.subagent_color("alpha"), agentdeck.subagent_color("bravo"))
+
     def hook(self, **kw):
         return run_hook(self.root, kw)
 
@@ -750,15 +850,15 @@ class HelpersTest(Base):
         c = self.by_id()
         self.assertEqual([c["h%d" % k]["name"] for k in range(1, 4)], ["alpha II", "alpha III", "alpha IV"])
         self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("alpha V", "alpha VI"))
-        self.assertEqual(agentdeck.figure("alpha VI")["rows"], agentdeck.figure("alpha")["rows"])
-        self.assertEqual(agentdeck.figure("alpha III")["color"], agentdeck.figure("alpha")["color"])
+        self.assertEqual(agentdeck.subagent_color("alpha VI"), agentdeck.subagent_color("alpha"))
+        self.assertEqual(agentdeck.subagent_color("alpha III"), agentdeck.subagent_color("alpha"))
 
     def test_long_names_keep_a_space_before_the_task(self):
         self.boss_sends("a1", "subagent: romeo / repo: api / change: c / task 1: review")
         for k in range(1, 4):
             self.subagent_sends("a1", "h%d" % k, "job number %d" % k)
         lines = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100)).splitlines()
-        rows = [ln for ln in lines if "+- romeo" in ln]
+        rows = [ln for ln in lines if " - romeo " in ln and "job number" in ln]
         self.assertEqual(len(rows), 3)
         starts = {ln.index("job number") for ln in rows}
         self.assertEqual(len(starts), 1, rows)   # tasks line up
@@ -766,13 +866,6 @@ class HelpersTest(Base):
             name_end = ln.index("job number")
             self.assertEqual(ln[name_end - 1], " ", ln)
 
-    def test_stage_counts_helpers_but_shows_subagent(self):
-        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 1: x")
-        self.subagent_sends("a1", "h1")
-        text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 60, 13, 0)))
-        self.assertIn("ALPHA", text)
-        self.assertNotIn("ALPHA II", text)
-        self.assertIn("1 helper", text)
 
 
 class RestartSafetyTest(Base):
@@ -849,7 +942,7 @@ class HeadTest(Base):
         self.assertIn("1 go", rows["Reply"])
         self.assertNotIn("bravo go", rows["Reply"])
         card = agentdeck.strip_ansi("\n".join(agentdeck.render_card(it, 60, "", it["ts"])))
-        self.assertIn("#1", card)
+        self.assertIn("APPROVE - bravo: task 2: x", card)
         self.assertIn("bravo", card)  # who is on it still shows, as flavor
 
     def test_subagent_names_still_clear(self):
@@ -954,8 +1047,8 @@ class QuietTest(Base):
 
     def test_quiet_colors(self):
         self.assertEqual(agentdeck.quiet_color(60, 600), "")
-        self.assertEqual(agentdeck.quiet_color(6 * 60, 600), agentdeck.YELLOW)
-        self.assertEqual(agentdeck.quiet_color(11 * 60, 600), agentdeck.RED)
+        self.assertEqual(agentdeck.quiet_color(6 * 60, 600), agentdeck.WAITING)
+        self.assertEqual(agentdeck.quiet_color(11 * 60, 600), agentdeck.FAILURE)
 
 
 class DesktopTest(Base):
@@ -1042,6 +1135,35 @@ class UpdateTest(Base):
         finally:
             del os.environ["AGENTDECK_UPDATE_STAMP"]
 
+    def test_notification_logo_asset_is_wired_into_notifier_build(self):
+        asset = HERE.parent / "assets" / "notification-logo.png"
+        self.assertTrue(asset.is_file())
+        self.assertEqual(asset.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertIn(b"\x00\x00\x04\x00", asset.read_bytes()[16:24])  # 1024px width
+        script = (HERE.parent / "bin" / "make-notifier").read_text()
+        self.assertIn("assets/notification-logo.png", script)
+        self.assertIn("--cropToHeightWidth 700 700", script)
+        self.assertIn("for size in 16 32 128 256 512", script)
+        self.assertNotIn("for size in 16 32 64 128 256 512 1024", script)
+        self.assertIn("iconutil -c icns", script)
+
+    @unittest.skipUnless(shutil.which("sips") and shutil.which("iconutil"), "macOS icon tools required")
+    def test_notifier_iconset_builds_with_cropped_asset(self):
+        iconset = self.root / "AgentDeck.iconset"
+        iconset.mkdir()
+        source = self.root / "cropped-logo.png"
+        subprocess.run(["sips", "--cropToHeightWidth", "700", "700", str(HERE.parent / "assets" / "notification-logo.png"),
+                        "--out", str(source)], check=True, stdout=subprocess.DEVNULL)
+        for size in (16, 32, 128, 256, 512):
+            subprocess.run(["sips", "-z", str(size), str(size), str(source), "--out",
+                            str(iconset / f"icon_{size}x{size}.png")], check=True, stdout=subprocess.DEVNULL)
+            double = size * 2
+            subprocess.run(["sips", "-z", str(double), str(double), str(source), "--out",
+                            str(iconset / f"icon_{size}x{size}@2x.png")], check=True, stdout=subprocess.DEVNULL)
+        icns = self.root / "AgentDeck.icns"
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icns)], check=True)
+        self.assertGreater(icns.stat().st_size, 0)
+
     def test_desktop_command_from_the_shell(self):
         p = subprocess.run([sys.executable, str(AGENTDECK), "desktop", "update", "update failed: tests"],
                            env=dict(os.environ, AGENTDECK_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
@@ -1098,7 +1220,7 @@ class PullRequestTest(Base):
                            "checks": {"pass": 2, "fail": 1, "pending": 0}})
         self.assertIn("PR #412 open", agentdeck.strip_ansi(line))
         self.assertIn("1 failing", agentdeck.strip_ansi(line))
-        self.assertIn(agentdeck.RED, line)
+        self.assertIn(agentdeck.FAILURE, line)
         ok = agentdeck.pr_line({"branch": "feat/a", "pushed": True, "pr": {"number": 9, "state": "MERGED", "isDraft": False},
                          "checks": {"pass": 3, "fail": 0, "pending": 0}})
         self.assertIn("merged", agentdeck.strip_ansi(ok))
@@ -1124,7 +1246,7 @@ class PullRequestTest(Base):
         self.assertIsNone(agentdeck.web_url(""))
 
     def test_link_spans_by_column(self):
-        ln = "  code: " + agentdeck.link("https://b", agentdeck.GREY + "feat/a" + agentdeck.RESET) + "  " + agentdeck.link("https://p", "PR #9")
+        ln = "  code: " + agentdeck.link("https://b", agentdeck.MUTED + "feat/a" + agentdeck.RESET) + "  " + agentdeck.link("https://p", "PR #9")
         self.assertEqual(agentdeck.link_spans(ln), [(8, 14, "https://b"), (16, 21, "https://p")])
 
     def test_click_finds_the_link(self):
@@ -1261,7 +1383,7 @@ class TeamsTest(Base):
     def test_every_cast_member_is_on_one_team(self):
         seen = [n for _, names, _ in agentdeck.TEAMS.values() for n in names]
         self.assertEqual(len(seen), len(set(seen)))
-        self.assertTrue(set(agentdeck.CAST) <= set(seen))
+        self.assertTrue(set(agentdeck.SUBAGENT_COLORS) <= set(seen))
         self.assertEqual(agentdeck.team_of("echo"), "review")
         self.assertEqual(agentdeck.team_of("delta II"), "build")
         self.assertIsNone(agentdeck.team_of("romeo"))
@@ -1292,7 +1414,7 @@ class RoleRowTest(Base):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
             "description": "d", "subagent_type": "review", "prompt": "subagent: echo / repo: api / change: c / task: review"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "review"})
-        self.assertIn("echo    review . api . review", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100)))
+        self.assertIn("review - echo: review", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100)))
 
 
 class SetupTest(Base):
@@ -1313,6 +1435,8 @@ class SetupTest(Base):
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertEqual(agents["research"]["model"], "sonnet")
         self.assertNotIn("model", agents["build"])
+        self.assertNotIn("model", agents["review"])
+        self.assertNotIn("model", agents["security"])
         self.assertIn("brief.md", agents["design"]["prompt"])
         self.assertIn("brief.md", agents["build"]["prompt"])
         self.assertIn("at most 3 helpers", agents["build"]["prompt"])
@@ -1334,9 +1458,9 @@ class LedgerTest(Base):
         agentdeck.close_note("acme", "L1")
         text = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
         self.assertIn("OPEN THREADS  1", text)
-        self.assertIn("[ ] L2 rerun the curl check Monday", text)
-        self.assertIn("[\u2713] L1 pause ai call assistants", text)
-        self.assertLess(text.index("OPEN THREADS"), text.index("SPECS"))
+        self.assertIn("○ L2 · rerun the curl check Monday", text)
+        self.assertIn("\u2713 L1 · pause ai call assistants", text)
+        self.assertLess(text.index("OPEN THREADS"), text.index("ACTIVE CHANGES"))
         later = time.time() + 2 * 86400            # a day on, the closed one is gone
         self.assertNotIn("L1", agentdeck.strip_ansi("\n".join(agentdeck.ledger_lines("acme", 100, later))))
 
@@ -1348,6 +1472,11 @@ class LedgerTest(Base):
             self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "SessionStart")
             self.assertIn("pause ai call assistants", ctx)
 
+    def test_malformed_ledger_lines_do_not_hide_open_threads(self):
+        ledger = agentdeck.ledger_file("acme")
+        ledger.write_text("not json\n{}\n" + json.dumps({"type": "note", "text": "keep this", "ts": time.time()}) + "\n")
+        self.assertIn("keep this", agentdeck.render_ledger("acme"))
+
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
         ctx = agentdeck.ledger_context("acme")
         self.assertIn("clear, calm, concise, and professional", ctx)
@@ -1355,8 +1484,10 @@ class LedgerTest(Base):
         agentdeck.add_note("acme", "x")
         self.assertNotIn("empty", agentdeck.ledger_context("acme"))
 
-    def test_profile_registers_session_start(self):
-        self.assertIn("SessionStart", agentdeck.profile_hooks("acme"))
+    def test_profile_registers_session_and_prompt_hooks(self):
+        hooks = agentdeck.profile_hooks("acme")
+        self.assertIn("SessionStart", hooks)
+        self.assertIn("UserPromptSubmit", hooks)
 
 
 class RoleRequiredTest(Base):
@@ -1508,23 +1639,33 @@ class FeedbackTest(Base):
         self.assertEqual(agentdeck.settle_feedback("acme", "1"), 1)
         self.assertTrue(agentdeck.load_feedback_items("acme")[0]["settled"])
 
+    def test_feedback_names_are_normalized_without_corrupting_group_names(self):
+        agentdeck.add_feedback("acme", " Delta ", " the build ", "the task is missing a queue.")
+        b = agentdeck.load_feedback_items("acme")[0]
+        self.assertEqual((b["from"], b["against"]), ("delta", "build"))
+
+    def test_invalid_reply_does_not_create_a_future_reply(self):
+        with self.assertRaises(SystemExit):
+            agentdeck.reply_feedback("acme", "#99", "bravo", "orphaned reply")
+        agentdeck.add_feedback("acme", "delta", "bravo", "real issue")
+        self.assertEqual(agentdeck.load_feedback_items("acme")[0]["replies"], [])
+
+    def test_corrupt_feedback_events_are_ignored(self):
+        f = agentdeck.feedback_file("acme")
+        f.write_text("\n".join([
+            '{"type": "feedback", "from": "delta", "against": "build", "text": "valid"}',
+            '{"type": "reply", "num": "not-a-number", "who": "build", "text": "bad"}',
+            '{"type": "unknown"}',
+            '[]',
+            'not json',
+        ]) + "\n")
+        items = agentdeck.load_feedback_items("acme")
+        self.assertEqual([(b["num"], b["text"], b["replies"]) for b in items],
+                         [(1, "valid", [])])
+        self.assertIn("valid", agentdeck.render_book("acme", 60))
+
     def book(self, width=60, now=None):
         return [agentdeck.strip_ansi(l) for l in agentdeck.render_book("acme", width, now).splitlines()]
-
-    def test_the_book_has_its_own_pane_and_the_corner_is_animation_only(self):
-        agentdeck.add_feedback("acme", "echo", "delta", "four-space indents in a two-space file. animals.")
-        old = time.time() + 120          # past the fresh-feedback glare
-        corner = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 46, 13, 0, now=old))
-        self.assertIn("OFF DUTY", corner)
-        self.assertNotIn("FEEDBACK BOOK", corner)
-        text = "\n".join(self.book())
-        self.assertIn("FEEDBACK BOOK  1 open", text)
-        self.assertIn("echo vs delta", text)
-
-    def test_fresh_feedback_gets_a_highlight(self):
-        agentdeck.add_feedback("acme", "echo", "delta", "animals.")
-        text = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0))
-        self.assertIn("FEEDBACK: ECHO VS DELTA", text)
 
     def test_long_feedback_items_wrap_instead_of_cutting(self):
         long = "the design says one thing and tasks.md says another and nobody told me " * 3
@@ -1558,16 +1699,27 @@ class FeedbackTest(Base):
 
     def test_empty_book_still_shows(self):
         text = "\n".join(self.book())
-        self.assertIn("FEEDBACK BOOK  0 open", text)
+        self.assertIn("TEAM LEARNING  0 open", text)
         self.assertIn("no feedback", text)
+
+    def test_team_learning_label_reaches_render_and_help(self):
+        agentdeck.add_feedback("acme", "echo", "delta", "animals.")
+        self.assertIn("TEAM LEARNING", "\n".join(self.book()))
+        self.assertNotIn("FEEDBACK BOOK", "\n".join(self.book()))
+        self.assertIn("Team Learning", (HERE.parent / "bin" / "agentdeck").read_text())
+        self.assertIn("Team Learning", json.loads(agentdeck.agents_json("acme"))["build"]["prompt"])
+
+    def test_feedback_book_uses_the_dark_red_theme_token(self):
+        agentdeck.add_feedback("acme", "echo", "delta", "animals.")
+        raw = agentdeck.render_book("acme", 60)
+        self.assertIn(agentdeck.FEEDBACK, raw)
 
     def test_settled_feedback_items_stay_marked_settled(self):
         agentdeck.add_feedback("acme", "echo", "delta", "animals.")
         agentdeck.settle_feedback("acme", "all")
         text = "\n".join(self.book())
-        self.assertIn("FEEDBACK BOOK  0 open, 1 settled", text)
-        self.assertIn("settled #1 echo vs delta", text)
-        self.assertNotIn("FEEDBACK:", "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0)))
+        self.assertIn("TEAM LEARNING  0 open, 1 settled", text)
+        self.assertIn("settled 1 echo vs delta", text)
         self.assertIn("echo vs delta", "\n".join(self.book(now=time.time() + 30 * 86400)))
 
 
@@ -1578,6 +1730,87 @@ class RenderTest(Base):
             for line in text.splitlines():
                 self.assertLessEqual(len(agentdeck.strip_ansi(line)), 30, line)
             self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
+
+    def test_board_sections_have_stable_empty_states_and_outer_frames(self):
+        lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 50)).splitlines()
+        text = "\n".join(lines)
+        headings = ["NEEDS YOUR ATTENTION  0", "OPEN THREADS  0", "ACTIVE CHANGES  0",
+                    "COMPLETED CHANGES  0"]
+        positions = [text.index(heading) for heading in headings]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("nothing, all clear", text)
+        self.assertIn("nothing pending", text)
+        self.assertIn("nothing in progress", text)
+        self.assertIn("nothing recent; review/push/archive", text)
+        for heading in ("ACTIVE CHANGES  0", "COMPLETED CHANGES  0"):
+            index = next(i for i, line in enumerate(lines) if heading in line)
+            self.assertTrue(lines[index - 1].startswith("┌"))
+            self.assertTrue(lines[index + 1].startswith("├"))
+
+    def test_open_threads_empty_state_is_rendered(self):
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 70))
+        self.assertIn("OPEN THREADS  0", text)
+        self.assertIn("nothing pending", text)
+
+    def test_open_threads_populated_items_stay_in_their_section(self):
+        agentdeck.add_note("acme", "pause ai call assistants")
+        agentdeck.add_note("acme", "rerun the curl check Monday")
+        agentdeck.close_note("acme", "L1")
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 70))
+        self.assertIn("OPEN THREADS  1", text)
+        self.assertIn("○ L2 · rerun the curl check Monday", text)
+        self.assertIn("✓ L1 · pause ai call assistants", text)
+        self.assertLess(text.index("OPEN THREADS"), text.index("ACTIVE CHANGES"))
+
+    def test_active_and_completed_change_groups_keep_outer_frame_without_inner_cards(self):
+        for change, body in (("active", "- [ ] 1 next\n"), ("completed", "- [x] 1 done\n")):
+            path = self.repos / "api" / "openspec" / "changes" / change
+            path.mkdir(parents=True)
+            (path / "tasks.md").write_text(body)
+        lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 70)).splitlines()
+        text = "\n".join(lines)
+        active = text.index("ACTIVE CHANGES  1")
+        completed = text.index("COMPLETED CHANGES  1")
+        active_text = text[active:completed]
+        completed_text = text[completed:]
+        self.assertIn("┌", text[:active])
+        self.assertIn("├", active_text)
+        self.assertIn("└", active_text)
+        self.assertIn("├", completed_text)
+        self.assertIn("└", completed_text)
+        self.assertIn("next:", active_text)
+        self.assertNotIn("│ ┌", active_text)
+        self.assertNotIn("│ └", active_text)
+        self.assertNotIn("│ ┌", completed_text)
+        self.assertNotIn("│ └", completed_text)
+        self.assertIn("- api / active", text)
+        self.assertIn("- api / completed", text)
+
+    def test_change_rows_keep_separator_and_complete_progress_counter(self):
+        for change, body in (("active-change", "- [ ] 1 next\n- [ ] 2 later\n- [ ] 3 last\n- [ ] 4 final\n"),
+                             ("completed-change", "- [x] 1 done\n- [x] 2 done\n- [x] 3 done\n- [x] 4 done\n")):
+            path = self.repos / "api" / "openspec" / "changes" / change
+            path.mkdir(parents=True)
+            (path / "tasks.md").write_text(body)
+        for width in (70, 24):
+            text = agentdeck.strip_ansi(agentdeck.render_board("acme", width))
+            self.assertIn("0/4", text)
+            self.assertIn("4/4", text)
+            self.assertTrue(all(len(line) <= width for line in text.splitlines()), (width, text))
+        text = agentdeck.strip_ansi(agentdeck.render_board("acme", 70))
+        self.assertIn("api / active-change", text)
+        self.assertIn("api / completed-change", text)
+
+    def test_long_waiting_card_title_stays_inside_narrow_board(self):
+        agentdeck.add_wait("acme", "approve " + "very-long-change-name " * 8)
+        lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 30)).splitlines()
+        self.assertTrue(all(len(line) <= 30 for line in lines), lines)
+        self.assertIn("1 yes", "\n".join(lines))
+
+    def test_status_bar_theme_keeps_exit_red_and_badge_distinct(self):
+        launcher = (HERE.parent / "bin" / "agentdeck").read_text()
+        self.assertIn("bg=#DC2626,fg=#FFFFFF,bold", launcher)
+        self.assertIn("bg=#1E293B,fg=#FFFFFF,bold", launcher)
 
     def test_status_bar(self):
         (self.client / "state" / "mcp.json").write_text(json.dumps(

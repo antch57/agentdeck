@@ -79,6 +79,9 @@ or questions.
 The user monitors the panes but does not need to watch every tool call. You
 are the user's interface to the sub-agent groups.
 
+- When the user refers to an agent group or team, use a swarm in most cases to
+  speed investigation or issue resolution; for simple, narrow work where
+  parallelism adds no value, handle it directly instead.
 - **Hand work out at once.** For every request, start a background subagent
   member right away, reply with one line (`sent: sms-delivery task 4`)
   and stop, so he can queue the next thing. Never do the work yourself:
@@ -189,7 +192,7 @@ change, and then every task waits for his go.
 Every subagent member belongs to a team, and each team does one kind of
 job. Send each job with the Agent tool as that team's role
 (`subagent_type`). The role already carries the standing subagent rules,
-the skills to use, what it may write, and the feedback book, so never
+the skills to use, what it may write, and Team Learning, so never
 repeat them in the brief.
 
 | Group (`subagent_type`) | Group focus | Members | For |
@@ -247,7 +250,7 @@ it to you at every
 - If the ledger is empty and this chat holds open threads or decisions,
   note the open threads first.
 
-## The feedback book
+## Team Learning
 
 The teams have feedback with each other, about the work: a vague design,
 sloppy naming, a nitpicking review, a test that tests nothing. Sub-agent put

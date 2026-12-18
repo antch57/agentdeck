@@ -4,6 +4,7 @@
 # and removes the Homebrew copy again if it was not installed before.
 set -euo pipefail
 fetched=""
+HOME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if ! brew list terminal-notifier >/dev/null 2>&1; then
   brew install terminal-notifier >/dev/null && fetched=1
 else
@@ -14,6 +15,20 @@ dst="$HOME/Applications/AgentDeck.app"
 mkdir -p "$HOME/Applications"
 rm -rf "$dst"
 cp -R "$src" "$dst"
+
+# Use a centered crop so the violet mark remains legible at notification size.
+source="$dst/Contents/Resources/.AgentDeck-logo.png"
+sips --cropToHeightWidth 700 700 "$HOME_DIR/assets/notification-logo.png" \
+  --out "$source" >/dev/null
+iconset="$dst/Contents/Resources/AgentDeck.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$source" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z "$double" "$double" "$source" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$dst/Contents/Resources/AgentDeck.icns"
+rm -rf "$iconset" "$source"
 
 plist="$dst/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.agentdeck.notifier' "$plist"

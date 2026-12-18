@@ -29,9 +29,9 @@ rules. It does not loosen them.
   now (from the hooks: the command it is running or the file it is
   editing). When it finishes, the second line becomes its one-line
   result.
-- Bottom right: "Waiting on you" at the top (highlighted), then every
-  OpenSpec change in progress across the client's repos, read from each
-  change's `tasks.md` checkboxes, with the next open task.
+- Bottom right: a Board pane with decisions needing attention, open threads,
+  active changes, and completed changes, read from waiting state, the ledger,
+  and each change's `tasks.md` checkboxes.
 - One profile per client: which MCP servers (tool connectors) are on,
   client rules, and which repo folders belong to the client. Switching
   client means running `agentdeck <other-client>`, in its own tmux session.
@@ -192,7 +192,9 @@ choosing a fallback.
 - A blocked outside action from a subagent member (cleared when the agentdeck runs
   that action, or Anthony clears it).
 - A subagent member failed.
-- `agentdeck clear <n>` (or similar) clears an item by hand.
+- `agentdeck clear <n>` (or similar) clears an item by hand. A bare yes/no
+  response in the head chat clears the oldest approval card; `yes all` and
+  `no all` clear every approval card.
 
 ### Spec progress pane
 
@@ -245,7 +247,7 @@ about once a minute; the rest every few seconds.
   for running, a check for done, an x for failed, a block bar for design
   progress).
 - Two panes on the right, as sketched below. Pane borders carry titles
-  ("AgentDeck: acme", "Sub-agent", "Waiting on you / Specs"); the active pane
+  ("AgentDeck: acme", "Sub-agent", "Board"); the active pane
   border is colored.
 - Mouse on, so panes can be scrolled and clicked.
 - Finished subagent members stay listed, dimmed, until their item is
@@ -336,53 +338,26 @@ passed with `--settings` were checked to run.
   first), or `agentdeck <client> stop`. `agentdeck <client> restart` reopens
   it fresh.
 
-## Update 2026-12-17: dispatch animation
-
-When a subagent member starts, the hook opens a tmux pop-up (`agentdeck.py
-dispatch`) for about three seconds: a terminal animation of a subagent member
-at a workstation and another moving a work item, with the subagent member's
-name, a status line and the job. It closes by itself
-or on any key, and never blocks the hook.
-
-Scenes rotate one per dispatch: office (typewriter and crate), ride (the
-car rolls across), count (counting the take) and espresso (a review session).
-
-## Update 2026-12-17: animation moves to a corner pane
-
-The pop-up got in the way (it took the keyboard). The animation now
-lives in a fourth pane, bottom right, "The subagent at work" (`agentdeck.py stage`):
-it loops the running subagent's scenes, rotating between subagent members every
-few seconds, and shows an idle social-club frame when nobody is out.
-
 ## Update 2026-12-17: subagent can bring in helpers
 
 Sub-agent members may start helpers (Claude Code allows three levels below
 the main session) for parallel pieces of their own task or research.
 Helpers are named after their subagent member (`alpha II`, `alpha III`, numbered in order across all levels), shown
-indented under it in the Sub-agent pane, counted in the corner pane, and
-make no cards: they report to their subagent member. A helper's blocked
+indented under it in the Sub-agent pane, and make no cards: they report to their subagent member. A helper's blocked
 outside action becomes a card under its subagent member's name. The guard
 applies to helpers exactly as to subagent.
 
 ## Update 2026-12-17: terminal theme
 
 Black background in every pane. Pane borders use contrasting colors, with
-the active pane highlighted. Status bar black with an AGENTDECK badge;
+the active pane highlighted. Status bar navy with an AGENTDECK badge;
 messages use the same high-contrast palette.
 
-## Update 2026-12-17: the cast
+## Update 2026-12-17: subagent colors
 
-Each named subagent member has their own look, color, role label and lines:
-build, planner, coordinator, implementer, review, tester, maintainer,
-analyst and researcher. Others get a generic figure in a rotating color.
-They appear, in their color, in every scene of the corner pane, and
-their name is colored to match in the Sub-agent pane. Helpers (alpha II, alpha III) look
-like their user.
-
-Helpers of helpers (third level) show nested under their helper (alpha IV),
-and their blocked actions file under the top subagent member.
-
-Helper limits follow Claude Code's defaults (3 levels deep, at least 20 at once); profiles set neither.
+Named subagent members keep stable colors in the Sub-agent and Team Learning
+panes. Helpers inherit their parent member's color; unknown names use a stable
+fallback color.
 
 ## Update 2026-12-17: restart safety
 
@@ -432,10 +407,10 @@ posted as a macOS notification via `osascript`, titled "AgentDeck:
 "desktop_notifications": false in agentdeck.json. Routine progress posts
 nothing.
 Notifications go through terminal-notifier (Homebrew) when installed,
-with a generic AgentDeck application icon
-JXA) attached; otherwise plain osascript. macOS no longer lets a tool
-change the notification's app icon, so the picture shows as an
-attachment.
+using `assets/notification-logo.png` as the AgentDeck app icon; otherwise
+plain osascript. The notifier build makes a centered 700px crop before
+creating the multi-size iconset so the violet mark remains legible at small
+notification sizes.
 If terminal-notifier is refused (macOS permission not granted yet), the
 same notification is sent through osascript, so no card is missed.
 
@@ -531,12 +506,12 @@ Clicking a PR link on the board still opens it.
 
 ## Update 2026-12-17: specs split
 
-The board's Specs section is two: SPECS IN PROGRESS (changes with
-unticked tasks, with next task and code line) first, then SPECS DONE
-(every task ticked; one line each plus its code line), so finished work
-no longer sits between the changes still moving.
+The board groups work into four framed sections: NEEDS YOUR ATTENTION,
+OPEN THREADS, ACTIVE CHANGES, and COMPLETED CHANGES. Waiting cards remain
+individually boxed, while each change keeps its progress, next task, and
+code line together.
 
-## Update 2026-12-17: teams, subagent roles and the feedback book
+## Update 2026-12-17: teams, subagent roles and Team Learning
 
 - Sub-agent roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
@@ -553,12 +528,11 @@ no longer sits between the changes still moving.
   the method; the role files only name which one to use. Note: a
   review or research still has Bash, so "read-only" there is a rule, not
   a lock.
-- The feedback book: sub-agents record feedback about another's work with
+- Team Learning: sub-agents record feedback about another's work with
   `agentdeck.py feedback <client> <from> <against> "<text>"`, answer with
   `feedback-reply`, AgentDeck settles with `settle`. Stored in
-  state/feedback_items.jsonl. The fun corner (pane 4, now 19 lines) shows a
-  feedback highlight for 45 seconds after a new feedback, and the open feedback items under
-  the animation. Flavor only: movie-level heat, never changes the work.
+  state/feedback_items.jsonl. Team Learning pane shows open and settled items,
+  with member colors and replies. It is informational only and never changes the work.
 
 ## Update 2026-12-17: speed
 
@@ -571,8 +545,8 @@ no longer sits between the changes still moving.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- Scouts run on sonnet (`model:` in sub_agents/research.md); everyone else on
-  Claude's default.
+- Scouts run on sonnet (`model:` in sub_agents/research/AGENT.md); everyone else
+  on Claude's default.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
   to back. AgentDeck stops and asks on failure, questions, blocks, red
   tests, anything outside the machine or hard to undo (push, deploy,
@@ -594,7 +568,7 @@ the chat.
 
 The ledger keeps only open threads (paused, waiting, promised):
 `agentdeck.py note <c> "<line>"`, `agentdeck.py close <c> L4`. The board shows an OPEN
-THREADS section between Waiting on you and the specs:
+THREADS section between decisions needing attention and the changes:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
 
@@ -635,11 +609,9 @@ Update: five role subagent ran the feedback round after the restart, found the b
 
 Update: the first feedback (alpha vs hotel, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled feedback items now stay in the book for a day, greyed and marked settled; the header counts both.
 
-Update: the feedback book is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
+Update: Team Learning is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the Team Learning pane scrolls with the mouse wheel.
 
-Update: the feedback book has its own pane (pane 5, "The feedback book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-feedback highlight only.
-
-## Update 2026-12-17: the feedback book teaches
+## Update 2026-12-17: Team Learning teaches
 
 - Sub-agent write feedback as the real issue first (file, task, line or commit,
   what it should have been), followed by relevant context.

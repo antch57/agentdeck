@@ -4,7 +4,7 @@
 Usage:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
-  agentdeck.py board <client> [--once]  Waiting on you / Specs pane
+  agentdeck.py board <client> [--once]  Board pane
   agentdeck.py status <client>          tmux status bar text
   agentdeck.py refresh-mcp <client>     Refresh connector status cache
   agentdeck.py wait <client> <text>     Add a "Waiting on you" item
@@ -272,7 +272,11 @@ def harness_command(client, prompt_file, fresh=False):
         return args
     if name == "copilot" and not (config(client).get("harness_command") or
                                   settings().get("harness_command")):
-        return ["copilot", "--add-dir", workspace(client)]
+        args = ["copilot", "--autopilot"]
+        if not fresh:
+            args.append("--continue")
+        args += ["--add-dir", workspace(client)]
+        return args
     command = config(client).get("harness_command") or settings().get("harness_command")
     if not command:
         raise RuntimeError("harness %r needs a harness_command in AgentDeck config" % name)
@@ -299,6 +303,7 @@ def profile_hooks(client):
         "SubagentStart": [{"type": "command", "command": command, "timeoutSec": 10}],
         "SubagentStop": [{"type": "command", "command": command, "timeoutSec": 10}],
         "SessionStart": [{"type": "command", "command": command, "timeoutSec": 10}],
+        "UserPromptSubmit": [{"type": "command", "command": command, "timeoutSec": 10}],
     }
 
 
@@ -315,7 +320,7 @@ def install_copilot_hooks():
                       **({"matcher": ".*"} if event == "PreToolUse" else {}),
                       "timeoutSec": 10}]
              for event in ("PreToolUse", "PostToolUse", "SubagentStart",
-                           "SubagentStop", "SessionStart")}
+                           "SubagentStop", "SessionStart", "UserPromptSubmit")}
     destination.write_text(json.dumps({"version": 1, "hooks": hooks}, indent=2) + "\n")
     return destination
 
@@ -339,7 +344,7 @@ def handle_auto_hook(raw):
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
         return None
-    return handle_hook(client, data)
+    return handle_hook(client, normalize_hook_payload(client, data))
 
 
 def init_client(client):
@@ -351,7 +356,7 @@ def init_client(client):
     harness = settings().get("harness") or "claude"
     files = {
         "agentdeck.json": {"harness": harness,
-                           "quiet_minutes": 10, "desktop_notifications": True,
+                           "quiet_minutes": 10,
                            "connectors": [], "allowed_mcp_prefixes": []},
         ".mcp.json": {"mcpServers": {}},
     }
@@ -423,6 +428,193 @@ def read_events(client):
 def norm_id(a):
     a = str(a or "")
     return a[len("agent-"):] if a.startswith("agent-") else a
+
+
+AGENT_ID_KEYS = {"agent_id", "agentId", "agentID", "subagent_id", "subagentId", "subagentID"}
+AGENT_CONTAINER_KEYS = {"agent", "subagent", "assistant", "result", "response", "data", "payload"}
+SESSION_ID_KEYS = {"session_id", "sessionId"}
+
+
+def lifecycle_id(value):
+    """Extract only known agent identifiers from Claude/Copilot hook payloads."""
+    if isinstance(value, dict):
+        for key in AGENT_ID_KEYS:
+            if key in value and isinstance(value[key], (str, int)):
+                return norm_id(value[key])
+        for key in AGENT_CONTAINER_KEYS:
+            child = value.get(key)
+            if key in {"agent", "subagent"} and isinstance(child, (str, int)):
+                return norm_id(child)
+            if isinstance(child, dict):
+                found = lifecycle_id(child)
+                if found:
+                    return found
+                if key in {"agent", "subagent"} and isinstance(child.get("id"), (str, int)):
+                    return norm_id(child["id"])
+        return ""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            return lifecycle_id(parsed)
+        m = re.search(r"\b(?:agentId|agent_id|subagentId|subagent_id)\b[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)", value)
+        return norm_id(m.group(1)) if m else ""
+    return ""
+
+
+def _session_id(value):
+    if not isinstance(value, dict):
+        return ""
+    for key in SESSION_ID_KEYS:
+        if isinstance(value.get(key), (str, int)):
+            return str(value[key])
+    return ""
+
+
+def _agent_for_session(client, session_id):
+    if not session_id:
+        return ""
+    for event in reversed(read_events(client)):
+        if ((event.get("session_id") == session_id or event.get("agent") == session_id)
+                and event.get("agent")):
+            return event["agent"]
+    return ""
+
+
+def normalize_hook_payload(client, payload):
+    """Translate Copilot hook envelopes into the Claude-shaped hook contract."""
+    if not isinstance(payload, dict):
+        return payload
+    d = dict(payload)
+    event = d.get("hook_event_name") or d.get("hookEventName") or d.get("eventName") or d.get("event")
+    if event:
+        d["hook_event_name"] = {
+            "pretooluse": "PreToolUse", "posttooluse": "PostToolUse",
+            "subagentstart": "SubagentStart", "subagentstop": "SubagentStop",
+            "sessionstart": "SessionStart", "userpromptsubmit": "UserPromptSubmit",
+        }.get(str(event).replace("_", "").lower(), event)
+
+    calls = d.get("toolCalls")
+    call = calls[-1] if isinstance(calls, list) and calls and isinstance(calls[-1], dict) else None
+    if call is None and isinstance(d.get("toolName"), str):
+        call = d
+    if call is not None:
+        d["_copilot"] = True
+        tool = call.get("tool_name") or call.get("toolName") or ""
+        if isinstance(tool, str) and tool.lower() in ("agent", "task"):
+            tool = "Agent"
+        d["tool_name"] = tool
+        args = call.get("tool_input")
+        if args is None:
+            args = call.get("toolArgs")
+        if isinstance(args, dict):
+            d["tool_input"] = args
+        if "tool_response" in call:
+            d["tool_response"] = call["tool_response"]
+        elif "toolResult" in call:
+            d["tool_response"] = call["toolResult"]
+        if not d.get("hook_event_name"):
+            d["hook_event_name"] = "PostToolUse" if ("toolResult" in call or "tool_response" in call) else "PreToolUse"
+
+    if not d.get("agent_id"):
+        for key in ("agentId", "agentID", "subagentId", "subagentID"):
+            if key in d:
+                d["agent_id"] = d[key]
+                break
+    if not d.get("agent_type") and d.get("agentType"):
+        d["agent_type"] = d["agentType"]
+    if not d.get("last_assistant_message"):
+        for key in ("lastAssistantMessage", "lastAssistantMessageText"):
+            if d.get(key):
+                d["last_assistant_message"] = d[key]
+                break
+    if not d.get("hook_event_name"):
+        if d.get("last_assistant_message") or (d.get("result") and not call):
+            d["hook_event_name"] = "SubagentStop"
+        elif d.get("agentType") or d.get("agent_type"):
+            d["hook_event_name"] = "SubagentStart"
+    session_id = _session_id(d)
+    if session_id and not lifecycle_id(d):
+        known = _agent_for_session(client, session_id)
+        if known:
+            d["agent_id"] = known
+        else:
+            sessions = []
+            for event in read_events(client):
+                sid = event.get("session_id")
+                if sid and sid not in sessions:
+                    sessions.append(sid)
+            if session_id not in sessions:
+                sessions.append(session_id)
+            d["agent_id"] = "copilot-%d" % (sessions.index(session_id) + 1)
+    if not lifecycle_id(d) and d.get("hook_event_name") in ("SubagentStart", "SubagentStop"):
+        events = read_events(client)
+        starts = [e.get("agent") for e in events if e.get("type") == "start" and e.get("agent")]
+        if d["hook_event_name"] == "SubagentStart":
+            d["agent_id"] = "copilot-%d" % (len(starts) + 1)
+        else:
+            stopped = {e.get("agent") for e in events if e.get("type") == "stop"}
+            active = [a for a in starts if a not in stopped]
+            if len(active) == 1:
+                d["agent_id"] = active[0]
+    return d
+
+
+def _queued_lifecycle_candidates(events):
+    launches, early, started = [], {}, set()
+    for e in events:
+        t = e.get("type")
+        if t in ("launch", "sublaunch"):
+            launches.append(e)
+        elif t == "bind":
+            launches = [x for x in launches if not (
+                x.get("parent") == e.get("parent") and x.get("description") == e.get("description")
+            )]
+            early[e.get("agent", "")] = e
+        elif t == "start":
+            started.add(e.get("agent"))
+            if e.get("agent") in early:
+                early.pop(e["agent"], None)
+            elif launches:
+                launches.pop(0)
+    return launches, [e for e in early.values() if e.get("agent") not in started]
+
+
+def correlate_lifecycle_id(client, payload, event):
+    """Return a stable ID for payloads whose harness omitted one."""
+    found = lifecycle_id(payload)
+    if found:
+        return found
+    session_id = _session_id(payload)
+    if session_id:
+        found = _agent_for_session(client, session_id)
+        if found:
+            return found
+    events = read_events(client)
+    active = []
+    for e in events:
+        if e.get("type") == "start":
+            active.append(e.get("agent"))
+        elif e.get("type") == "stop":
+            active = [a for a in active if a != e.get("agent")]
+    if event == "stop" and len(active) == 1:
+        # A lone active agent is safe to infer. Once concurrent agents are
+        # active, an identifier-less stop cannot be correlated reliably.
+        return active[0]
+    if event == "start":
+        queued, early = _queued_lifecycle_candidates(events)
+        candidates = sorted(queued + early, key=lambda e: e.get("ts", 0))
+        if candidates:
+            bound = candidates[0].get("agent")
+            if bound:
+                return norm_id(bound)
+        for n in range(1, len(events) + 2):
+            candidate = "copilot-%d" % n
+            if candidate not in active and not any(e.get("agent") == candidate for e in events):
+                return candidate
+    return ""
 
 
 # ---------- labels ----------
@@ -619,6 +811,8 @@ def desktop_cmd(client, text, notifier):
             + " ".join(map(shlex.quote, plain))]
 
 
+
+
 def chat_dir_name(path):
     """How Claude Code names a folder's chat history: every non-alphanumeric becomes '-'."""
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
@@ -643,6 +837,7 @@ def mark_updated():
     update_stamp().write_text(time.ctime() + "\n")
 
 
+
 def notify(client, text):
     """Flash a banner from AgentDeck in the client's window (or log it in tests),
     and post the same line as a desktop notification. Only cards call this."""
@@ -659,6 +854,8 @@ def notify(client, text):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
     except (OSError, subprocess.SubprocessError):
         pass
+
+
 
 
 AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
@@ -704,13 +901,24 @@ MAX_HELPERS = 3   # per subagent member (or helper), for the whole job
 
 
 def handle_hook(client, d):
+    d = normalize_hook_payload(client, d)
     ev = d.get("hook_event_name")
     tool = d.get("tool_name", "")
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
+    if (not aid and ev in ("PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop")
+            and (ev == "SubagentStop" or lifecycle_id(d) or _session_id(d))):
+        aid = correlate_lifecycle_id(client, d, "start" if ev == "SubagentStart" else
+                                     "stop" if ev == "SubagentStop" else "")
+    if ev == "SubagentStop" and not aid:
+        return None
+    session_id = _session_id(d)
     if ev == "SessionStart":
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": ledger_context(client)}}
+    if ev == "UserPromptSubmit":
+        clear_response_cards(client, d.get("prompt") or d.get("user_prompt"))
+        return None
     if ev == "PreToolUse":
         if not aid and edits_agentdeck(tool, inp):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
@@ -759,18 +967,20 @@ def handle_hook(client, d):
                 if not HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]):
                     first = (inp.get("prompt") or "").strip().split("\n")[0][:80]
                     lab["task"] = first or inp.get("description", "")
-                append(client, {"type": "sublaunch", "parent": aid, "description": inp.get("description", ""), **lab})
+                append(client, {"type": "sublaunch", "parent": aid, "description": inp.get("description", ""),
+                                "session_id": session_id, **lab})
         elif tool in ("Agent", "Task"):
             append(client, {"type": "launch", "description": inp.get("description", ""),
-                            **parse_label(inp.get("description"), inp.get("prompt"))})
+                                "session_id": session_id, **parse_label(inp.get("description"), inp.get("prompt"))})
     elif ev == "PostToolUse" and tool in ("Agent", "Task"):
-        m = AGENT_ID.search(json.dumps(d.get("tool_response")).replace('\\"', '"'))
-        if m:
-            append(client, {"type": "bind", "agent": norm_id(m.group(1)), "parent": aid,
+        bound = lifecycle_id(d.get("tool_response"))
+        if bound:
+            append(client, {"type": "bind", "agent": bound, "parent": aid,
                             "description": inp.get("description", ""),
                             **parse_label(inp.get("description"), inp.get("prompt"))})
     elif ev == "SubagentStart":
-        append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", "")})
+        append(client, {"type": "start", "agent": aid, "agent_type": d.get("agent_type", ""),
+                        "session_id": session_id})
     elif ev == "SubagentStop":
         msg = d.get("last_assistant_message") or ""
         if not RESULT_LINE.search(msg):
@@ -794,6 +1004,8 @@ def handle_hook(client, d):
                 "questions": "%s's got questions on %s"}[kind]
         notify(client, line % (c.get("name") or "sub-agent", c.get("task", "")))
     return None
+
+
 
 
 # ---------- state folding ----------
@@ -835,6 +1047,15 @@ def fold(client):
         live = {c["name"] for c in subagent.values() if c["status"] == "running"}
         return live | {it["id"] for it in items if it["key"] not in cleared}
 
+    def pop_queued(parent=None):
+        choices = [(e, q) for q in (launches, sublaunches) for e in q
+                   if parent is None or e.get("parent") == parent]
+        if not choices:
+            return {}
+        chosen, queue = min(choices, key=lambda pair: pair[0].get("ts", 0))
+        queue.remove(chosen)
+        return chosen
+
     for e in read_events(client):
         t = e.get("type")
         if t == "launch":
@@ -853,10 +1074,14 @@ def fold(client):
         elif t == "start":
             lab = early.pop(e["agent"], None)
             if lab is None:
-                # The start belongs to whichever kind of launch happened last (boss or subagent).
-                queues = [q for q in (launches, sublaunches) if q]
-                q = max(queues, key=lambda q: q[-1]["ts"]) if queues else None
-                lab = q.pop(0) if q else {}
+                if str(e.get("agent", "")).startswith("copilot-"):
+                    # Identifier-less Copilot callbacks use a global FIFO queue.
+                    lab = pop_queued()
+                else:
+                    # A known lifecycle ID preserves Claude's helper-vs-head queue behavior.
+                    queues = [q for q in (launches, sublaunches) if q]
+                    q = max(queues, key=lambda q: q[-1]["ts"]) if queues else None
+                    lab = q.pop(0) if q else {}
             boss = subagent.get(lab.get("parent") or "")
             if boss:
                 name = helper_name(subagent, boss)
@@ -866,9 +1091,11 @@ def fold(client):
                 out_now = {x["name"] for x in subagent.values() if x["status"] == "running"}
                 name = want if want and want not in out_now else next(
                     (n for n in SUBAGENT_NAMES if n not in used), "subagent%d" % (len(order) + 1))
-            c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
+            role = e.get("agent_type", "") if e.get("agent_type", "") in TEAMS else team_of(lab.get("subagent", ""))
+            agent_type = role or e.get("agent_type", "")
+            c = {"id": e["agent"], "name": name, "agent_type": agent_type, "start": e["ts"],
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
-                 "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", ""),
+                 "change": lab.get("change", ""), "task": lab.get("task", "") or agent_type,
                  "parent": boss["id"] if boss else "", "last": e["ts"]}
             subagent[e["agent"]] = c
             touch(subagent, c, e["ts"])
@@ -882,14 +1109,18 @@ def fold(client):
                         cleared.add(it["key"])
         elif t == "bind":
             c = subagent.get(e["agent"])
-            if e.get("parent"):
-                sublaunches = [x for x in sublaunches if not (x.get("parent") == e["parent"]
-                                                              and x.get("description") == e.get("description"))]
-            else:
-                launches = [x for x in launches if x.get("description") != e.get("description")]
+            queue = sublaunches if e.get("parent") else launches
+            for index, queued in enumerate(queue):
+                if ((not e.get("parent") or queued.get("parent") == e.get("parent"))
+                        and queued.get("description") == e.get("description")):
+                    del queue[index]
+                    break
             if not c:
                 early[e["agent"]] = e  # the launch result can arrive before SubagentStart
             else:
+                role = team_of(e.get("subagent", ""))
+                if role and c.get("agent_type") not in TEAMS:
+                    c["agent_type"] = role
                 c.update(repo=e.get("repo", ""), change=e.get("change", ""), task=e.get("task", "") or c["task"])
                 for it in items:
                     if it.get("agent") == c["id"]:
@@ -991,9 +1222,9 @@ def quiet_limit(client):
 
 def quiet_color(seconds, limit):
     if seconds >= limit:
-        return RED
+        return FAILURE
     if seconds >= min(300, limit / 2):
-        return YELLOW
+        return WAITING
     return ""
 
 
@@ -1008,7 +1239,8 @@ def check_quiet(client, now=None):
         if (c["id"], c["last"]) in seen:
             continue
         append(client, {"type": "quiet", "agent": c["id"], "since": c["last"], "ts": now})
-        notify(client, "%s's gone quiet, %s on %s. say retry or stop" % (c["name"], ago(now - c["last"]), c["task"]))
+        notify(client, "%s's gone quiet, %s on %s. say retry or stop" %
+               (c["name"], ago(now - c["last"]), c["task"]))
 
 
 def subagent_out(client):
@@ -1143,11 +1375,13 @@ def load_ledger(client):
     for line in (f.read_text().splitlines() if f.exists() else []):
         try:
             e = json.loads(line)
-        except ValueError:
+        except (TypeError, ValueError):
             continue
-        if e["type"] == "note":
+        if not isinstance(e, dict):
+            continue
+        if e.get("type") == "note" and e.get("text"):
             notes.append(dict(e, id="L%d" % (len(notes) + 1)))
-        elif e["type"] == "close":
+        elif e.get("type") == "close" and e.get("id") and e.get("ts"):
             closed[e["id"]] = e["ts"]
     for n in notes:
         n["closed"] = closed.get(n["id"])
@@ -1172,24 +1406,31 @@ def close_note(client, *ids):
 def render_ledger(client):
     rows = ["- %s (%s) %s" % (n["id"], time.strftime("%m-%d", time.localtime(n["ts"])), n["text"])
             for n in load_ledger(client) if not n["closed"]]
-    return "\n".join(["# Open threads: %s" % client, ""] + (rows or ["- none"]))
+    return "\n".join(["Open threads · %s" % client, ""] + (rows or ["none"]))
 
 
 def ledger_lines(client, width, now=None):
-    """The board's OPEN THREADS section: open ones boxed, ones closed in the last day ticked."""
+    """The board's OPEN THREADS section, including recently settled checks."""
     now = now or time.time()
     notes = load_ledger(client)
     open_ = [n for n in notes if not n["closed"]]
     done = [n for n in notes if n["closed"] and now - n["closed"] < 86400]
-    out = [header("OPEN THREADS  %d" % len(open_), width)]
+    import textwrap
+    body = []
     for n in open_:
-        out.append(fit(YELLOW + " [ ] " + RESET + BOLD + n["id"] + RESET + " " + n["text"]
-                       + GREY + "  " + ago(now - n["ts"]) + RESET, width))
+        prefix = WAITING + "○ " + RESET + BOLD + n["id"] + RESET + " · "
+        suffix = MUTED + "  " + ago(now - n["ts"]) + RESET
+        room = max(width - 4 - len(strip_ansi(prefix)) - len(strip_ansi(suffix)), 1)
+        wrapped = textwrap.wrap(n["text"], room) or [""]
+        body.append(prefix + wrapped[0] + suffix)
+        body.extend(" " * len(strip_ansi(prefix)) + part for part in wrapped[1:])
     for n in done:
-        out.append(fit(GREEN + " [\u2713] " + RESET + GREY + n["id"] + " " + n["text"] + RESET, width))
-    if not (open_ or done):
-        out.append(GREY + "  nothing pending" + RESET)
-    return out
+        prefix = SUCCESS + "\u2713 " + RESET + MUTED + n["id"] + " · " + RESET
+        room = max(width - 4 - len(strip_ansi(prefix)), 1)
+        wrapped = textwrap.wrap(n["text"], room) or [""]
+        body.append(prefix + wrapped[0])
+        body.extend(" " * len(strip_ansi(prefix)) + part for part in wrapped[1:])
+    return render_section("OPEN THREADS", len(open_), width, body, "nothing pending")
 
 
 VOICE_REMINDER = ("Use a clear, calm, concise, and professional voice in every message. Follow the communication "
@@ -1211,7 +1452,7 @@ def ledger_context(client, now=None):
             "Check the board too (`python3 %s board %s --once`)." % (agentdeck, client, agentdeck, client, agentdeck, client) + fill)
 
 
-# ---------- the feedback book ----------
+# ---------- Team Learning ----------
 
 
 def feedback_file(client):
@@ -1224,34 +1465,68 @@ def feedback_event(client, ev):
         f.write(json.dumps(ev) + "\n")
 
 
+def feedback_timestamp(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 def load_feedback_items(client):
     f = feedback_file(client)
     feedback_items = []
     for line in (f.read_text().splitlines() if f.exists() else []):
         try:
             e = json.loads(line)
-        except ValueError:
+        except (TypeError, ValueError):
             continue
-        if e["type"] == "feedback":
+        if not isinstance(e, dict):
+            continue
+        kind = e.get("type")
+        if kind == "feedback":
+            if not all(isinstance(e.get(k), str) for k in ("from", "against", "text")):
+                continue
             feedback_items.append({"num": len(feedback_items) + 1, "from": e["from"], "against": e["against"], "text": e["text"],
-                          "ts": e["ts"], "replies": [], "settled": False, "taught": None, "lesson": ""})
-        elif 0 < e.get("num", 0) <= len(feedback_items):
-            b = feedback_items[e["num"] - 1]
-            if e["type"] == "reply":
+                          "ts": feedback_timestamp(e.get("ts")), "replies": [], "settled": False, "taught": None, "lesson": ""})
+            continue
+        try:
+            num = int(e.get("num", 0))
+        except (TypeError, ValueError):
+            continue
+        if not (0 < num <= len(feedback_items)):
+            continue
+        b = feedback_items[num - 1]
+        if kind == "reply":
+            if isinstance(e.get("who"), str) and isinstance(e.get("text"), str):
                 b["replies"].append((e["who"], e["text"]))
-            elif e["type"] == "settle":
-                b["settled"] = e["ts"]
-                b["taught"], b["lesson"] = e.get("taught"), e.get("lesson", "")
+        elif kind == "settle":
+            b["settled"] = feedback_timestamp(e.get("ts"))
+            b["taught"], b["lesson"] = e.get("taught"), e.get("lesson", "")
     return feedback_items
 
 
+def feedback_name(name, strip_the=False):
+    name = str(name).strip().lower()
+    if strip_the and name.startswith("the "):
+        name = name[4:].strip()
+    return name
+
+
 def add_feedback(client, who, against, text):
-    feedback_event(client, {"type": "feedback", "from": who.lower(), "against": against.lower().replace("the ", ""), "text": text})
+    feedback_event(client, {"type": "feedback", "from": feedback_name(who),
+                            "against": feedback_name(against, strip_the=True), "text": text})
     return len(load_feedback_items(client))
 
 
 def reply_feedback(client, num, who, text):
-    feedback_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
+    try:
+        num = int(str(num).lstrip("#"))
+    except (TypeError, ValueError):
+        raise SystemExit("feedback number must be an integer")
+    items = load_feedback_items(client)
+    if not 0 < num <= len(items):
+        raise SystemExit("feedback #%d does not exist" % num)
+    feedback_event(client, {"type": "reply", "num": num, "who": feedback_name(who), "text": text})
 
 
 LESSONS = ("note", "brief", "rule", "nothing")   # where a settled feedback's lesson went
@@ -1285,50 +1560,38 @@ def review_session_due(client, now=None):
 
 
 def render_book(client, width, now=None):
-    """The feedback book pane, a running tally: open feedback_items first, then settled ones, newest first,
+    """Team Learning pane, a running tally: open feedback_items first, then settled ones, newest first,
     wrapped to the pane. The pane's loop scrolls it."""
     import textwrap
     from collections import Counter
     feedback_items = load_feedback_items(client)[::-1]
     open_ = [b for b in feedback_items if not b["settled"]]
     sat = [b for b in feedback_items if b["settled"]]
-    out = [RED + BOLD + " FEEDBACK BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
+    out = [FEEDBACK + BOLD + " TEAM LEARNING  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
     if not feedback_items:
-        return "\n".join(out + [fit(GREY + " no feedback recorded. the team is ready.", width)])
+        return "\n".join(out + [fit(MUTED + " no feedback recorded. the team is ready.", width)])
     filed = Counter(b["from"] for b in feedback_items).most_common()
     aimed = Counter(b["against"] for b in feedback_items).most_common()
-    out.append(fit(GREY + " filed: " + ", ".join("%s %d" % x for x in filed) + "  |  aimed at: "
+    out.append(fit(MUTED + " filed: " + ", ".join("%s %d" % x for x in filed) + "  |  aimed at: "
                    + ", ".join("%s %d" % x for x in aimed) + RESET, width))
     wrap = lambda text, lead: textwrap.wrap(text, max(width - len(lead), 10)) or [""]
     for b in open_ + sat:
-        who = "#%d %s vs %s" % (b["num"], b["from"], b["against"])
+        who = "%d %s vs %s" % (b["num"], b["from"], b["against"])
         lines = wrap(("settled " if b["settled"] else "") + who + ": " + b["text"], " ")
         rest = wrap(" ".join(lines[1:]), "   ") if len(lines) > 1 else []
         if b["settled"]:
-            chunk = [GREY + " " + lines[0] + RESET] + [GREY + "   " + ln + RESET for ln in rest]
+            chunk = [MUTED + " " + lines[0] + RESET] + [MUTED + "   " + ln + RESET for ln in rest]
         else:
-            head = (" #%d " % b["num"] + figure(b["from"])["color"] + b["from"] + RESET + " vs "
-                    + figure(b["against"])["color"] + b["against"] + RESET + lines[0][len(who):])
+            head = (FEEDBACK + " %d · " % b["num"] + subagent_color(b["from"]) + b["from"] + RESET + " vs "
+                    + subagent_color(b["against"]) + b["against"] + RESET + lines[0][len(who):] + FEEDBACK)
             chunk = [head] + ["   " + ln for ln in rest]
         for name, text in b["replies"][-1:]:
-            chunk += [GREY + "    " + ln + RESET for ln in wrap(name + ": " + text, "    ")]
+            chunk += [MUTED + "    " + ln + RESET for ln in wrap(name + ": " + text, "    ")]
         if b.get("taught") and b["taught"] != "nothing":
-            chunk += [GREEN + "    " + ln + RESET for ln in
+            chunk += [SUCCESS + "    " + ln + RESET for ln in
                       wrap("taught %s: %s" % (b["taught"], b["lesson"]) if b["lesson"] else "taught " + b["taught"], "    ")]
         out += [fit(ln, width) for ln in chunk]
     return "\n".join(out)
-
-
-def feedback_frame(feedback, width, tick):
-    """A fresh feedback highlight showing both sides."""
-    a, b = figure(feedback["from"]), figure(feedback["against"])
-    sparks = ["!!", "#$", "%!", "@!"][tick % 4]
-    title = " FEEDBACK: %s VS %s" % (feedback["from"].upper(), feedback["against"].upper())
-    lines = [RED + BOLD + title[:width] + RESET, GREY + ' "%s"' % feedback["text"][:width - 4] + RESET, ""]
-    for ra, rb in zip(a["rows"], b["rows"]):
-        lines.append("  " + a["color"] + ra + RESET + "  " + RED + (sparks if ra.strip().startswith("(") else "  ")
-                     + RESET + "  " + b["color"] + rb + RESET)
-    return lines
 
 
 PROFILE_BLOCK = "this connector is not in this client's profile"
@@ -1340,7 +1603,8 @@ def needs_you(tool, why):
 
 
 def item_text(c, it):
-    who = c.get("repo") or c.get("agent_type") or "sub-agent"
+    role = c.get("agent_type") if c.get("agent_type") in TEAMS else ""
+    who = " ".join(part for part in (role, c.get("repo")) if part) or c.get("agent_type") or "sub-agent"
     task = c.get("task", "")
     if it.get("status") == "questions":
         return "%s %s has questions for you" % (who, task)
@@ -1380,6 +1644,20 @@ def add_wait(client, text):
     append(client, {"type": "wait", "text": text})
 
 
+def clear_response_cards(client, prompt):
+    """Clear the current approval card when the head answers yes/no in chat."""
+    text = str(prompt or "").strip().lower()
+    match = re.fullmatch(r"(?:yes|y|no|n)(?:\s+all)?[.!]?", text)
+    if not match:
+        return 0
+    approvals = [it for it in waiting_items(client) if it.get("group") == "approve"]
+    if not approvals:
+        return 0
+    keys = [it["key"] for it in approvals] if re.search(r"\ball\b", text) else [approvals[0]["key"]]
+    append(client, {"type": "clear", "keys": keys})
+    return len(keys)
+
+
 def clear_items(client, which):
     """Clear items by card number (2 or #2), subagent name, agentdeck id (k1), or "all"."""
     items = waiting_items(client)
@@ -1404,7 +1682,7 @@ def summary(client):
     for key, cs in groups.items():
         out.append(key)
         for c in cs:
-            mark = {"done": "v", "failed": "x", "questions": "?"}.get(c["status"], "-")
+            mark = {"done": "\u2713", "failed": "\u00d7", "questions": "?"}.get(c["status"], "\u00b7")
             out.append("  %s %s: %s" % (mark, c["task"], c["now"]))
     return "\n".join(out)
 
@@ -1416,9 +1694,17 @@ BOX = re.compile(r"^\s*[-*]\s+\[([ xX])\]\s+(.*)$")
 
 def find_specs(client):
     out = []
-    bases = [Path(b) for b in sorted(glob.glob(os.path.join(workspace(client), "projects", "*", "repos")))]
-    for base in bases:
-        for tasks in sorted(base.glob("*/openspec/changes/*/tasks.md")):
+    ws = Path(workspace(client)).expanduser()
+    bases = [Path(b) for b in sorted(glob.glob(os.path.join(str(ws), "projects", "*", "repos")))]
+    # A client may point directly at a repository checkout during development.
+    # Include its root OpenSpec changes as well as the normal workspace layout.
+    direct_changes = ws / "openspec" / "changes"
+    roots = [(base, False) for base in bases]
+    if direct_changes.is_dir():
+        roots.append((ws, True))
+    for base, direct in roots:
+        pattern = "openspec/changes/*/tasks.md" if direct else "*/openspec/changes/*/tasks.md"
+        for tasks in sorted(base.glob(pattern)):
             change = tasks.parent
             if change.parent.name != "changes":
                 continue
@@ -1432,8 +1718,9 @@ def find_specs(client):
                         done += 1
                     elif nxt is None:
                         nxt = m.group(2).strip()
-            out.append({"repo": change.parents[2].name, "change": change.name, "done": done,
-                        "total": total, "next": nxt, "path": str(change.parents[2]), "dir": str(change)})
+            repo_path = ws if direct else change.parents[2]
+            out.append({"repo": repo_path.name, "change": change.name, "done": done,
+                        "total": total, "next": nxt, "path": str(repo_path), "dir": str(change)})
     return out
 
 
@@ -1535,7 +1822,7 @@ def scroll_view(lines, off, height):
     when there is more. Returns (lines to show, the offset actually used)."""
     if len(lines) <= height:
         return lines, 0
-    note = lambda text: GREY + "  -- %s --" % text + RESET
+    note = lambda text: MUTED + "  -- %s --" % text + RESET
     off = max(0, min(off, len(lines) - (height - 1)))
     top = [note("%d above, scroll up for the top" % off)] if off else []
     room = height - len(top)
@@ -1558,20 +1845,20 @@ def web_url(remote):
 
 def pr_line(st):
     web = st.get("web")
-    br = link(web + "/tree/" + st["branch"] if web and st.get("pushed") else None, GREY + st["branch"] + RESET)
+    br = link(web + "/tree/" + st["branch"] if web and st.get("pushed") else None, MUTED + st["branch"] + RESET)
     pr = st.get("pr")
     if not pr:
-        return br + "  " + (YELLOW + "pushed, no pull request" if st.get("pushed") else GREY + "not pushed") + RESET
+        return br + "  " + (WAITING + "pushed, no pull request" if st.get("pushed") else MUTED + "not pushed") + RESET
     state = {"OPEN": "draft" if pr.get("isDraft") else "open", "MERGED": "merged", "CLOSED": "closed"}.get(
         pr.get("state"), pr.get("state", "").lower())
     out = br + "  " + BOLD + link(pr.get("url"), "PR #%s" % pr["number"]) + " " + state + RESET
     ch = st.get("checks") or {}
     if ch.get("fail"):
-        out += "  " + RED + "%d failing" % ch["fail"] + RESET
+        out += "  " + FAILURE + "%d failing" % ch["fail"] + RESET
     elif ch.get("pending"):
-        out += "  " + YELLOW + "%d running" % ch["pending"] + RESET
+        out += "  " + WAITING + "%d running" % ch["pending"] + RESET
     elif ch.get("pass"):
-        out += "  " + GREEN + "%d passed" % ch["pass"] + RESET
+        out += "  " + SUCCESS + "%d passed" % ch["pass"] + RESET
     return out
 
 
@@ -1619,7 +1906,14 @@ def refresh_prs_soon(client, every=60):
 # ---------- rendering ----------
 
 RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
-GREEN, YELLOW, RED, CYAN, GREY = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[90m"
+# Navy-and-slate engineering palette.
+ACTIVE = "\033[38;2;37;99;235m"
+WAITING = "\033[38;2;245;158;11m"
+SUCCESS = "\033[38;2;20;184;166m"
+FAILURE = "\033[38;2;239;68;68m"
+FEEDBACK = "\033[38;2;153;27;27m"
+HEADING = "\033[38;2;96;165;250m"
+MUTED = "\033[38;2;148;163;184m"
 ANSI = re.compile(r"\033\[[0-9;]*[A-Za-z]|\033\]8;[^\033\a]*(?:\033\\|\a)")
 LINK_END = "\033]8;;\033\\"
 
@@ -1660,7 +1954,7 @@ def ago(seconds):
 
 
 def header(title, width):
-    return BOLD + CYAN + title + RESET + " " + GREY + "-" * max(width - len(title) - 1, 0) + RESET
+    return BOLD + HEADING + title + RESET + " " + MUTED + "-" * max(width - len(title) - 1, 0) + RESET
 
 
 def render_subagent(client, width):
@@ -1670,52 +1964,49 @@ def render_subagent(client, width):
     running = sum(1 for c in subagent if c["status"] == "running")
     lines = [header("SUBAGENT  %d running" % running, width)]
     if not subagent:
-        lines.append(GREY + "  no subagent out" + RESET)
-    # Name columns fit the longest name shown, always with a space before the task.
-    top_w = max([8] + [len(c["name"]) + 1 for c in subagent if not c.get("parent")])
-    help_w = max([10] + [len(c["name"]) + 1 for c in subagent if c.get("parent")])
+        lines.append(MUTED + "  no subagent out" + RESET)
+
+    def label_parts(c):
+        role = c.get("agent_type") if c.get("agent_type") in TEAMS else team_of(c.get("name", "")) or "subagent"
+        member = c.get("name") or "sub-agent"
+        task = c.get("task") or c.get("agent_type") or "task"
+        return "%s - %s: " % (role, member), task
+
+    prefix_width = max([0] + [len(label_parts(c)[0]) for c in subagent])
     for c in subagent:
-        sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
-               "questions": YELLOW + "?", "lost": RED + "!"}[c["status"]]
-        if c.get("settled"):
-            sym = GREY + "-"
         dim = DIM if c.get("dim") else ""
-        if c.get("parent"):
-            name = "   " * (c.get("depth", 1) - 1) + "+- " + c.get("name", "").ljust(help_w) + (c["task"] or c["agent_type"])
-        else:
-            role = c.get("agent_type") if c.get("agent_type") in TEAMS else ""
-            name = (figure(c.get("name", ""))["color"] + c.get("name", "").ljust(top_w) + RESET + dim
-                    + (GREY + role + " . " + RESET + dim if role else "") + BOLD
-                    + (c["repo"] + " . " if c["repo"] else "") + (c["task"] or c["agent_type"]))
+        prefix, task = label_parts(c)
+        name = "  " * max(c.get("depth", 1) - 1, 0) + prefix.ljust(prefix_width) + task
         t = ago((c["end"] or now) - c["start"])
-        left = fit(dim + sym + RESET + dim + " " + BOLD + name, max(width - len(t) - 1, 1))
+        left = fit(dim + BOLD + name, max(width - len(t) - 1, 1))
         pad = max(width - len(strip_ansi(left)) - len(t), 1)
-        lines.append(left + " " * pad + GREY + t + RESET)
+        lines.append(left + " " * pad + MUTED + t + RESET)
         if c["status"] == "running" and c.get("feed"):
             for i, f in enumerate(c["feed"][:1] if c.get("parent") else c["feed"]):
                 quiet = now - c.get("last", f["ts"])
                 age = (" " + quiet_color(quiet, limit) + "(quiet %s)" % ago(quiet)
                        if i == 0 and quiet >= 60 else (" (%ds)" % int(now - f["ts"]) if i == 0 else ""))
-                color = "" if i == 0 else GREY
-                lines.append(fit(color + "    " + f["now"] + GREY + age, width))
+                color = "" if i == 0 else MUTED
+                lines.append(fit(color + "    " + f["now"] + MUTED + age, width))
             continue
-        label = {"running": "now: ", "done": "done: ", "failed": "failed: ", "questions": "asks: ", "lost": "lost: "}[c["status"]]
+        label_text = {"running": "now: ", "done": "done: ", "failed": "failed: ",
+                      "questions": "asks: ", "lost": "lost: "}[c["status"]]
         if c.get("settled"):
-            label = "answered: " if c["status"] == "questions" else "handled: "
-        lines.append(fit(dim + GREY + "  " + label + RESET + dim + (c["now"] or ""), width))
+            label_text = "answered: " if c["status"] == "questions" else "handled: "
+        lines.append(fit(dim + MUTED + "  " + label_text + RESET + dim + (c["now"] or ""), width))
     return "\n".join(fit(ln, width) for ln in lines)
 
 
 def bar(done, total, n=10):
     k = round(n * done / total) if total else 0
-    return GREEN + "#" * k + GREY + "." * (n - k) + RESET
+    return SUCCESS + "#" * k + MUTED + "." * (n - k) + RESET
 
 
 GROUPS = [("answer", "ANSWER"), ("approve", "APPROVE"), ("allow", "ALLOW"), ("fix", "FIX")]
 
 
 def age_color(seconds):
-    return GREY if seconds < 300 else (YELLOW if seconds < 900 else RED)
+    return MUTED if seconds < 300 else (WAITING if seconds < 900 else FAILURE)
 
 
 def card_sections(it, nxt):
@@ -1746,11 +2037,14 @@ def card_sections(it, nxt):
 
 def render_card(it, width, nxt, now):
     import textwrap
-    color = {"answer": YELLOW, "approve": GREEN, "allow": YELLOW, "fix": RED}[it["group"]]
-    width = max(width, 24)
-    inner = width - 4
+    color = {"answer": WAITING, "approve": SUCCESS, "allow": WAITING, "fix": FAILURE}[it["group"]]
+    width = max(width, 8)
+    inner = max(width - 4, 4)
     age = ago(now - it["ts"])
-    title = " #%s %s . %s " % (it.get("num", "?"), it["group"].upper(), it["id"])
+    title = " %s - %s: %s " % (it["group"].upper(), it["id"], it.get("task") or it.get("text", ""))
+    title_room = max(width - len(age) - 5, 1)
+    if len(title) > title_room:
+        title = title[:max(title_room - 3, 1)] + "..."
     fill = max(width - 2 - len(title) - len(age) - 2, 1)
     out = [color + "\u250c" + BOLD + title + RESET + color + "\u2500" * fill + " "
            + age_color(now - it["ts"]) + age + color + " \u2510" + RESET]
@@ -1765,15 +2059,15 @@ def render_card(it, width, nxt, now):
             row(ln, BOLD)
     labw = 8
     for label, text in card_sections(it, nxt):
-        lines = textwrap.wrap(text, inner - labw) or [""]
+        lines = textwrap.wrap(text, max(inner - labw, 1)) or [""]
         if len(lines) > 3:
             lines = lines[:3]
-            lines[-1] = lines[-1][: inner - labw - 3] + "..."
+            lines[-1] = lines[-1][: max(inner - labw - 3, 1)] + "..."
         for k, ln in enumerate(lines):
             lab = (label + ":").ljust(labw) if (k == 0 and label) else " " * labw
-            style = GREY if label == "Reply" else ""
-            out.append(color + "\u2502 " + RESET + GREY + lab + RESET + style + ln + RESET
-                       + " " * (inner - labw - len(ln)) + color + " \u2502" + RESET)
+            style = MUTED if label == "Reply" else ""
+            out.append(color + "\u2502 " + RESET + MUTED + lab + RESET + style + ln + RESET
+                       + " " * max(inner - labw - len(ln), 0) + color + " \u2502" + RESET)
     out.append(color + "\u2514" + "\u2500" * (width - 2) + "\u2518" + RESET)
     return out
 
@@ -1781,55 +2075,94 @@ def render_card(it, width, nxt, now):
 def spec_title(s, width):
     count = "%d/%d" % (s["done"], s["total"])
     name = "%s / %s" % (s["repo"], s["change"])
-    room = max(width - len(count) - 13, 4)
-    return fit(BOLD + name[:room].ljust(room) + RESET + " " + bar(s["done"], s["total"]) + " " + count, width)
+    # Reserve the complete progress counter before allocating space to the
+    # repository/change label.  The old fixed budget dropped the denominator
+    # at ordinary pane widths (for example, rendering `4/` instead of `4/4`).
+    bar_width = min(10, max(0, width - len(count) - 2 - 1))
+    room = max(width - len(count) - bar_width - 2, 1)
+    if len(name) > room:
+        name = name[:max(room - 1, 0)] + ("…" if room > 1 else "")
+    return BOLD + name.ljust(room) + RESET + " " + bar(s["done"], s["total"], bar_width) + " " + count
+
+
+def render_section(title, count, width, body, empty, framed=True):
+    """Render one board section while keeping every visible line at `width`."""
+    width = max(width, 8)
+    if not framed:
+        heading = fit(BOLD + HEADING + "%s  %d" % (title, count) + RESET, width)
+        out = [heading]
+        if not body:
+            return out + [fit(MUTED + "  " + empty + RESET, width)]
+        out.append("")
+        out.extend(fit(line, width) for line in body)
+        return out
+
+    inner = width - 4
+    heading = "%s  %d" % (title, count)
+    out = ["\u250c" + "\u2500" * (width - 2) + "\u2510"]
+    heading_line = fit(BOLD + HEADING + heading + RESET, inner)
+    out.append("\u2502 " + heading_line + " " * max(inner - len(strip_ansi(heading_line)), 0) + " \u2502")
+    out.append("\u251c" + "\u2500" * (width - 2) + "\u2524")
+    if not body:
+        body = [MUTED + "  " + empty + RESET]
+    for line in body:
+        rendered = fit(line, inner)
+        visible = len(strip_ansi(rendered))
+        out.append("\u2502 " + rendered + " " * max(inner - visible, 0) + " \u2502")
+    out.append("\u2514" + "\u2500" * (width - 2) + "\u2518")
+    return out
+
+
+def render_change_group(s, st, width):
+    """Render a change as an unboxed, readable group."""
+    import textwrap
+    width = max(width, 8)
+    inner = max(width - 2, 1)
+    # The row prefix consumes four columns; reserve them before budgeting the
+    # title so its progress counter is not clipped by the outer section.
+    out = [fit("  - " + spec_title(s, max(inner - 4, 8)), width)]
+    wrapped = textwrap.wrap(s["next"] or "", max(inner - 10, 1))
+    for k, ln in enumerate(wrapped[:2]):
+        out.append(fit(MUTED + ("    next: " if k == 0 else "          ") + RESET + ln, width))
+    if st:
+        out.append(fit(MUTED + "    code: " + RESET + pr_line(st), width))
+    out.append("")
+    return out
 
 
 def render_board(client, width):
     now = time.time()
-    lines = []
     items = waiting_items(client)
-    oldest = ago(now - min(it["ts"] for it in items)) if items else ""
-    title = "WAITING ON YOU  %d" % len(items)
-    pad = max(width - len(title) - len(oldest) - 8, 1)
-    lines.append(BOLD + CYAN + title + RESET + " " * pad + (GREY + "oldest " + oldest + RESET if items else ""))
-    if not items:
-        lines.append(GREY + "  nothing, all clear" + RESET)
+    attention = []
     nexts = {(s["repo"], s["change"]): s["next"] for s in find_specs(client)}
-    colors = {"answer": YELLOW, "approve": GREEN, "allow": YELLOW, "fix": RED}
     for group, label in GROUPS:
         for it in [it for it in items if it["group"] == group]:
-            lines += render_card(it, width, nexts.get((it.get("repo"), it.get("change"))), now)
-    lines.append("")
-    lines += ledger_lines(client, width, now)
-    lines.append("")
+            attention.extend(render_card(it, max(width - 4, 8),
+                                          nexts.get((it.get("repo"), it.get("change"))), now))
     specs = find_specs(client)
     prs = load_pr_cache(client)
     going = [x for x in specs if x["done"] < x["total"] or not x["total"]]
     done = [x for x in specs if x not in going]
-    lines.append(header("SPECS IN PROGRESS  %d" % len(going), width))
-    if not going:
-        lines.append(GREY + "  nothing in progress" + RESET)
-    import textwrap
+    active = []
     for s in going:
-        lines.append(spec_title(s, width))
-        wrapped = textwrap.wrap(s["next"] or "", max(width - 8, 10))
-        if len(wrapped) > 2:
-            wrapped = wrapped[:2]
-            wrapped[-1] = wrapped[-1][: max(width - 11, 1)] + "..."
-        for k, ln in enumerate(wrapped):
-            lines.append(fit(GREY + ("  next: " if k == 0 else "        ") + RESET + ln, width))
         st = prs.get("%s/%s" % (s["repo"], s["change"]))
-        if st:
-            lines.append(fit(GREY + "  code: " + RESET + pr_line(st), width))
-    if done:
-        lines.append("")
-        lines.append(header("SPECS DONE  %d  (all ticked: review, push or archive)" % len(done), width))
-        for s in done:
-            lines.append(spec_title(s, width))
-            st = prs.get("%s/%s" % (s["repo"], s["change"]))
-            if st:
-                lines.append(fit(GREY + "  code: " + RESET + pr_line(st), width))
+        active.extend(render_change_group(s, st, max(width - 4, 8)))
+    completed = []
+    for s in done:
+        st = prs.get("%s/%s" % (s["repo"], s["change"]))
+        completed.extend(render_change_group(s, st, max(width - 4, 8)))
+    sections = [
+        render_section("NEEDS YOUR ATTENTION", len(items), width, attention, "nothing, all clear"),
+        ledger_lines(client, width, now),
+        render_section("ACTIVE CHANGES", len(going), width, active, "nothing in progress"),
+        render_section("COMPLETED CHANGES", len(done), width, completed,
+                       "nothing recent; review/push/archive"),
+    ]
+    lines = []
+    for section in sections:
+        if lines:
+            lines.append("")
+        lines.extend(section)
     return "\n".join(fit(ln, width) for ln in lines)
 
 
@@ -1849,7 +2182,7 @@ def render_status(client):
     parts = []
     for name in cfg.get("connectors", []):
         st = servers.get(name, "?")
-        color = {"ok": "green", "auth": "yellow", "pending": "yellow"}.get(st, "red" if st != "?" else "colour244")
+        color = {"ok": "#2563EB", "auth": "#FBBF24", "pending": "#FBBF24"}.get(st, "#EF4444" if st != "?" else "#94A3B8")
         word = {"ok": "ok", "auth": "login", "pending": "approve", "off": "off"}.get(st, "down" if st != "?" else "...")
         parts.append("%s #[fg=%s]%s#[fg=default]" % (short_name(name), color, word))
     settings = {}
@@ -1862,9 +2195,9 @@ def render_status(client):
         pass
     plugins = [k.split("@")[0] for k, v in settings.get("enabledPlugins", {}).items() if v]
     n = len(waiting_items(client))
-    wait = "#[fg=colour214,bold]%d waiting#[default]" % n if n else "#[fg=colour244]0 waiting#[default]"
-    sep = " #[fg=colour240]|#[default] "
-    return sep.join(["  ".join(parts) or "no connectors", "#[fg=colour110]" + " ".join(plugins) + "#[default]", wait])
+    wait = "#[fg=#FBBF24,bold]%d waiting#[default]" % n if n else "#[fg=#A9A1B8]0 waiting#[default]"
+    sep = " #[fg=#A9A1B8]|#[default] "
+    return sep.join(["  ".join(parts) or "no connectors", "#[fg=#7C3AED]" + " ".join(plugins) + "#[default]", wait])
 
 
 def parse_mcp_list(out):
@@ -1909,210 +2242,30 @@ def refresh_mcp(client):
             lock.unlink()
 
 
-# ---------- dispatch animation ----------
-
-def c256(n):
-    return "\033[38;5;%dm" % n
+# ---------- subagent colors ----------
 
 
-# Each subagent member's look: rows are hat, hat, face, body, legs (7 wide each).
-CAST = {
-    "alpha":     ("Builder",      34,  ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "],
-                ["Implementation in progress.", "I will report when verified."]),
-    "bravo":    ("Designer",     160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
-                ["The plan is clear.", "I will check the requirements."]),
-    "charlie":  ("Coordinator",  220, ["       ", "  ___  ", " (^_^) ", " /|_|\\ ", "  / \\  "],
-                ["I will coordinate the next step.", "The dependency is identified."]),
-    "delta":   ("Implementer",  33,  ["       ", "  ,-,  ", " (=_=) ", " /|_|\\ ", "  | |  "],
-                ["Working through the implementation.", "I will keep the scope focused."]),
-    "echo":    ("Reviewer",     170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
-                ["I am checking the edge cases.", "The evidence will guide the review."]),
-    "foxtrot": ("Tester",       44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
-                ["Running the checks.", "I will report exact failures."]),
-    "golf":  ("Maintainer",   250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
-                ["Reviewing the broader impact.", "The existing pattern is documented."]),
-    "hotel":   ("Analyst",      208, ["       ", "  ,=.  ", " (o_O) ", " /|_|\\ ", "  / \\  "],
-                ["Reading the details.", "I found one more consideration."]),
-    "india":    ("Researcher",   213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
-                ["Starting the investigation.", "I will verify the assumption."]),
+def c256(color):
+    if isinstance(color, tuple):
+        return "\033[38;2;%d;%d;%dm" % color
+    return "\033[38;5;%dm" % color
+
+
+SUBAGENT_COLORS = {
+    "alpha": (124, 58, 237), "bravo": (109, 40, 217), "charlie": (124, 58, 237),
+    "delta": (109, 40, 217), "echo": (124, 58, 237), "foxtrot": (109, 40, 217),
+    "golf": (124, 58, 237), "hotel": (109, 40, 217), "india": (124, 58, 237),
 }
-EXTRA_COLORS = [77, 167, 179, 75, 140, 80, 245, 173, 211]
-GENERIC = ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "]
-QUOTES = ["Understood.", "I will investigate.", "I will handle the next step.", "The result is verified."]
+EXTRA_COLORS = [(124, 58, 237), (109, 40, 217)]
 
 
-def figure(name):
-    """A subagent member's look, nickname, color and lines. Helpers (alpha II, alpha III) look like their boss."""
+def subagent_color(name):
+    """Return the stable ANSI color for a subagent and its helpers."""
     base = name.lower().split(" ")[0]
-    if base in CAST:
-        nick, color, rows, quotes = CAST[base]
-    else:
-        k = sum(map(ord, base))
-        nick, color, rows, quotes = "", EXTRA_COLORS[k % len(EXTRA_COLORS)], GENERIC, QUOTES
-    return {"nick": nick, "color": c256(color), "rows": rows, "quotes": quotes}
-
-
-def arms(body, f):
-    """Swap the arms every other frame (typing, counting, talking)."""
-    if f % 2 and len(body) == 7 and body[1] == "/" and body[5] == "\\":
-        return body[0] + "\\" + body[2:5] + "/" + body[6]
-    return body
-
-
-def scene_office(f, inner, put, fig):
-    """The subagent member at a workstation while another moves a work item across."""
-    put(0, 6 + (f % 3), "~")
-    rows = fig["rows"]
-    for r, part in enumerate(rows):
-        put(r + 1, 0, arms(part, f) if r == 3 else part, fig["color"])
-    put(4, 7, "[]")
-    put(5, 7, "|_|")
-    x = 14 + (f * 2) % max(inner - 21, 1)
-    for r, part in enumerate(["  ___  ", " _|_|_ ", " (o_o) ", " [###] ", "  / \\  " if f % 2 else "  | |  "]):
-        put(r + 1, x, part)
-
-
-def scene_ride(f, inner, put, fig):
-    """The subagent member drives the car across, wheels turning."""
-    x = -18 + f * 5
-    wheel = "(o)" if f % 2 else "(_)"
-    face = fig["rows"][2].strip()
-    put(0, x + 6, fig["rows"][1].strip(), fig["color"])
-    put(1, x, "     .---------.    ")
-    put(2, x, "  __/ ")
-    put(2, x + 6, face.ljust(7), fig["color"])
-    put(2, x + 13, " \\___ ")
-    put(3, x, " |  _    AGENTDECK    _  ) ")
-    put(4, x, " '-%s--------%s-' " % (wheel, wheel))
-    put(4, x - 2 - (f % 2), "~" if f % 2 else "~~")
-    put(5, 0, "".join("=" if (k + f) % 4 else " " for k in range(inner)))
-
-
-def scene_count(f, inner, put, fig):
-    """Tracking work items as they move between stages."""
-    put(0, 1, "items: %s" % (f + 1))
-    for r, part in enumerate(fig["rows"]):
-        if r == 2 and f % 2 and "o_o" in part:
-            part = part.replace("o_o", "o_o")
-        put(r + 1, 0, arms(part, f) if r == 3 else part, fig["color"])
-    left, right = max(4 - f // 3, 0), min(f // 3 + 1, 4)
-    for k in range(4):
-        put(4 - k, 10, "[##]" if k < left else "    ")
-        put(4 - k, 24, "[##]" if k < right else "    ")
-    hop = f % 3
-    put(3 - (1 if hop == 1 else 0), 15 + hop * 3, "#")
-    put(5, 8, "=" * min(22, inner - 8))
-
-
-def scene_espresso(f, inner, put, fig):
-    """A focused review conversation."""
-    for r, part in enumerate(fig["rows"]):
-        put(r + 1, 1, arms(part, f) if r == 3 else part, fig["color"])
-    for r, part in enumerate(GENERIC):
-        put(r + 1, 22, part)
-    talk = [fig["quotes"][0], "...", "reviewing", "...", fig["quotes"][-1], "..."][f % 6]
-    put(0, 1 if f % 2 == 0 else 20, talk[: inner - 1])
-    put(3, 11, "~" if f % 2 else " ~")
-    put(4, 9, " c[_]  c[_]")
-    put(5, 8, "_" * 13)
-
-
-SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "espresso": scene_espresso}
-
-
-def dispatch_frames(name, task, width=44, count=12, scene="office", off_duty=False):
-    """Frames for a subagent member at work. Plain text plus color, fixed size."""
-    import textwrap
-    inner = width - 2
-    fig = figure(name)
-    quote = fig["quotes"][sum(map(ord, name)) % len(fig["quotes"])]
-    title = (" %s '%s' IS ON THE JOB" % (name.upper(), fig["nick"].upper()) if fig["nick"]
-             else " %s'S ON THE JOB" % name.upper())
-    if off_duty:
-        title = " %s '%s', OFF DUTY" % (name.upper(), fig["nick"].upper())
-    head = [fig["color"] + BOLD + title[:inner] + RESET, GREY + (' "%s"' % quote)[:inner] + RESET, ""]
-    lines = textwrap.wrap(task, inner - 2)[:2]
-    foot = [""] + [" " + ln for ln in lines] + [""] * (2 - len(lines))
-    draw = SCENES.get(scene, scene_office)
-    frames = []
-    for f in range(count):
-        chars = [[" "] * inner for _ in range(6)]
-        colors = [[""] * inner for _ in range(6)]
-
-        def put(row, x, text, color=""):
-            for k, ch in enumerate(text):
-                if 0 <= row < 6 and 0 <= x + k < inner:
-                    chars[row][x + k] = ch
-                    colors[row][x + k] = color
-
-        draw(f, inner, put, fig)
-        scene_lines = []
-        for r in range(6):
-            out, cur = [], ""
-            for ch, col in zip(chars[r], colors[r]):
-                if col != cur:
-                    out.append(RESET + col if col else RESET)
-                    cur = col
-                out.append(ch)
-            scene_lines.append("".join(out) + (RESET if cur else ""))
-        frames.append(head + scene_lines + foot)
-    return frames
-
-
-# ---------- stage (bottom-right animation pane) ----------
-
-def idle_pick(tick):
-    """Who is on screen, and in which scene, while nobody is out: the whole cast takes turns."""
-    k = tick // 12
-    return list(CAST)[k % len(CAST)], list(SCENES)[k % len(SCENES)]
-
-
-FEEDBACK_HIGHLIGHT_SECONDS = 45
-
-
-def render_stage(client, width, height, tick, now=None):
-    """The subagent at work: running subagent scenes (or the team off duty), with a feedback
-    while a feedback is fresh. The feedback book has its own pane."""
-    now = now or time.time()
-    fresh = [b for b in load_feedback_items(client) if not b["settled"] and now - b["ts"] < FEEDBACK_HIGHLIGHT_SECONDS]
-    top = feedback_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)
-    return [fit(ln, width) for ln in top][:height]
-
-
-def stage_frame(client, width, tick):
-    subagent = fold(client)[0]
-    running = [(k, c) for k, c in enumerate(subagent) if c["status"] == "running" and not c.get("parent")]
-    helpers = sum(1 for c in subagent if c["status"] == "running" and c.get("parent"))
-    if not running:
-        name, scene = idle_pick(tick)
-        return dispatch_frames(name, "No active tasks. The team is ready.", width, scene=scene,
-                               off_duty=True)[tick % 12]
-    k, c = running[(tick // 12) % len(running)]
-    scene = list(SCENES)[k % len(SCENES)]
-    what = (c["repo"] + " . " if c["repo"] else "") + (c["task"] or "")
-    frame = dispatch_frames(c["name"], what, width, scene=scene)[tick % 12]
-    extra = (["%d out" % len(running)] if len(running) > 1 else []) + (
-        ["+%d helper%s" % (helpers, "" if helpers == 1 else "s")] if helpers else [])
-    if extra:
-        frame[0] += GREY + "  (" + ", ".join(extra) + ")" + RESET
-    return frame
-
-
-def stage_loop(client):
-    sys.stdout.write("\033[?25l")
-    tick = 0
-    try:
-        while True:
-            size = shutil.get_terminal_size((46, 13))
-            lines = render_stage(client, size.columns, size.lines, tick)
-            sys.stdout.write("\033[H" + "\n".join(ln + "\033[K" for ln in lines) + "\033[J")
-            sys.stdout.flush()
-            tick += 1
-            time.sleep(0.25)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        sys.stdout.write("\033[?25h")
+    color = SUBAGENT_COLORS.get(base)
+    if color is None:
+        color = EXTRA_COLORS[sum(map(ord, base)) % len(EXTRA_COLORS)]
+    return c256(color)
 
 
 # ---------- loops ----------
@@ -2208,6 +2361,9 @@ def main(argv):
     if cmd == "install-hooks":
         print(install_copilot_hooks())
         return 0
+    if cmd == "desktop":
+        desktop(argv[2], " ".join(argv[3:]))
+        return 0
     if cmd == "hook-auto":
         raw = sys.stdin.read()
         try:
@@ -2222,7 +2378,7 @@ def main(argv):
     if cmd == "hook":
         raw = sys.stdin.read()
         try:
-            out = handle_hook(client, json.loads(raw))
+            out = handle_hook(client, normalize_hook_payload(client, json.loads(raw)))
             if out:
                 print(json.dumps(out))
         except Exception as exc:
@@ -2248,11 +2404,8 @@ def main(argv):
         refresh_mcp(client)
     elif cmd == "wait":
         add_wait(client, " ".join(argv[3:]))
-        notify(client, " ".join(argv[3:]))
     elif cmd == "book":
         loop(render_book, client, "--once" in argv)
-    elif cmd == "stage":
-        stage_loop(client)
     elif cmd == "out":
         print("\n".join(subagent_out(client)))
     elif cmd == "exit-prompt":
@@ -2263,8 +2416,6 @@ def main(argv):
                         "kill-session -t =" + client])
     elif cmd == "mark-lost":
         mark_lost(client)
-    elif cmd == "desktop":
-        desktop(client, " ".join(argv[3:]))
     elif cmd == "has-chat":
         return 0 if has_chat(client) else 1
     elif cmd == "update-due":

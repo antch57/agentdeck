@@ -11,7 +11,7 @@ AgentDeck has two supported installation modes:
 
 | Mode | Install with | Includes |
 | --- | --- | --- |
-| Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, feedback book, notifications, hooks, and harness integration |
+| Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, Team Learning, notifications, hooks, and harness integration |
 | Harness plugin | Install through Copilot or Claude's plugin system | Head agent, groups, skills, personality, and harness hooks without the tmux dashboard |
 
 ### Full package installation
@@ -49,6 +49,31 @@ To also remove the optional desktop notifier:
 
 ```sh
 bash uninstall.sh --remove-notifier
+```
+
+### Versioned releases
+
+Release metadata is kept in the plugin manifests and must remain at the same
+numeric `major.minor.patch` version. To cut a release, update these files:
+
+- `plugin.json`
+- `.claude-plugin/plugin.json`
+- `.claude-plugin/marketplace.json`
+- `.github/plugin/marketplace.json`
+
+Commit that change, then create and push a matching annotated tag such as
+`v0.1.0`. GitHub Actions validates pull requests and builds reproducible
+`.tar.gz` and `.zip` source archives for the tag, then publishes them on the
+GitHub release using the repository-provided `GITHUB_TOKEN`. No additional
+secret is required. The release workflow needs the `contents: write`
+permission; repository settings must allow GitHub Actions to create releases.
+No release or tag is created by local scripts.
+
+Run the same packaging checks locally with:
+
+```sh
+python3 scripts/package.py --check
+python3 scripts/package.py --output-dir dist
 ```
 
 If your shell cannot find `agentdeck`, add `~/bin` to your `PATH`:
@@ -239,14 +264,19 @@ shell-like string split with `shlex`); shell operators, pipes, and command
 substitution are not evaluated. The executable must be installed and available
 on `PATH`.
 
-The harness must provide its own agent/tool capabilities. AgentDeck supplies
+Each client may select its own harness, so separate tmux sessions can run
+Claude and Copilot at the same time. Their state, prompts, hooks, and
+conversation history remain client-scoped; use different client profiles when
+you want both adapters open concurrently. The harness must provide its own agent/tool capabilities. AgentDeck supplies
 the head-agent prompt and workspace context while retaining the same group
 structure, personality, approvals, and reporting rules. Claude-specific hooks,
 MCP status, and native agent definitions are only active for the Claude
 adapter.
 
 For Copilot, omit `harness_command`. AgentDeck starts Copilot in persistent
-interactive mode with `--add-dir` and writes the client-specific prompt to
+autopilot mode with `--autopilot --add-dir`; a normal launch or `restart`
+adds `--continue` to resume the latest conversation, while `fresh` omits it.
+It writes the client-specific prompt to
 the workspace's native `AGENTS.md`. Do not use Copilot's `--prompt` option for
 the head launcher; that mode is one-shot and exits after answering.
 
