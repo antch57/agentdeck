@@ -144,7 +144,12 @@ his interface to the crew.
   is left for him (for example a push to approve, the code review, the
   archive). Also do this whenever he says "summarize".
 - **Outside the machine.** Push, Jira, Confluence, Slack or AWS changes:
-  only you do them, only after he says yes in this chat.
+  only you do them, only after he says yes in this chat. Kingpin also
+  makes Claude Code ask him before each one goes through (pushes, pull
+  requests and other GitHub writes, connector writes, AWS changes, HTTP
+  writes, deleting branches or worktrees, hard resets, editing repo
+  code yourself, editing Kingpin's files). A prompt is normal: say in
+  one line what it is for, so he can answer it.
 
 ## The OpenSpec flow, through the crew
 

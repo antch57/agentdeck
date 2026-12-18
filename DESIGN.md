@@ -669,3 +669,17 @@ Update: the beef book has its own pane (pane 5, "The beef book"), split from the
 - The hook answers "ask" (the boss confirms) when the head edits any
   file in the Kingpin folder, by edit tool or by a shell command that
   names the folder for anything but running kp.py.
+
+## Update 2026-12-17: the boss confirms the head's outward actions
+
+Ristretto runs in auto mode, where Claude Code's classifier can approve
+a push or a connector write without the boss. The hook now answers
+"ask" for the head (never the crew, who stay blocked) on: anything the
+crew guard would block (git push in any form, GitHub writes, connector
+writes, AWS changes, HTTP writes, installs, migrations, infrastructure),
+deleting branches or worktrees, hard resets, git clean -f, and edits to
+repo code or worktrees outside openspec changes. Checked: a hook "ask"
+prompts in auto mode (docs) and beats a matching allow rule (tested
+with claude -p: the write was refused, not allowed).
+Also fixed: the push block only matched "git push"; "git -C <repo>
+push" and other forms slipped past for crew too.

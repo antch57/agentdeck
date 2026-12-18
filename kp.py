@@ -245,7 +245,7 @@ READ_VERBS = {"get", "list", "search", "read", "query", "fetch", "describe", "lo
               "check", "status"}
 
 BASH_BLOCKS = [
-    (r"\bgit\s+push\b", "git push"),
+    (r"\bgit(\s+(-C|-c)\s+\S+|\s+--[\w-]+(=\S+)?)*\s+push\b", "git push"),
     (r"\b(npm|pnpm|yarn|bun)\s+(i|install|add|ci|publish)\b", "package install or publish"),
     (r"\bpip3?\s+install\b|\buv\s+(add|pip\s+install)\b|\bpoetry\s+add\b", "package install"),
     (r"\bbrew\s+(install|upgrade|reinstall|uninstall)\b|\bgem\s+install\b|\bcargo\s+(install|add)\b"
@@ -449,6 +449,31 @@ def notify(client, text):
 AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
 
 
+HEAD_ASKS = [
+    (r"\bgit\b.*\bbranch\s+(-D|-d|--delete)\b", "deleting a branch"),
+    (r"\bgit\b.*\bworktree\s+remove\b", "removing a worktree"),
+    (r"\bgit\b.*\breset\s+--hard\b", "throwing away local commits or changes"),
+    (r"\bgit\b.*\bclean\s+-\w*f", "deleting untracked files"),
+]
+
+
+def head_needs_yes(tool, inp, allowed_prefixes, ws):
+    """Outward or hard-to-undo actions by the head: the boss confirms each one, whatever the
+    permission mode. The crew rules decide what they would be; the head may do them, with a yes."""
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        rel = (under(inp.get("file_path") or inp.get("notebook_path") or "", ws) or "").lstrip("/")
+        if re.match(r"projects/[^/]+/(repos|worktrees)/", rel) and not OPENSPEC_CHANGE.search(rel):
+            return "editing repo code yourself (that is crew work)"
+        return None
+    if tool == "Bash":
+        for pat, why in HEAD_ASKS:
+            if re.search(pat, inp.get("command", "")):
+                return why
+    if tool == "Bash" or tool.startswith("mcp__"):
+        return guard(tool, inp, True, allowed_prefixes, ws)
+    return None
+
+
 def edits_kingpin(tool, inp):
     """Is the head about to change Kingpin's own files (anything beyond running kp.py)?"""
     root = str(Path(__file__).resolve().parent)
@@ -491,6 +516,11 @@ def handle_hook(client, d):
                         "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
         reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
+        if not aid and not reason:
+            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client))
+            if why:
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                        "permissionDecisionReason": "Kingpin: %s needs the boss's yes." % why}}
         if reason:
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,

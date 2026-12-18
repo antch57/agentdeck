@@ -1364,6 +1364,56 @@ class LearningTest(Base):
             self.assertIn("then the joke", a["prompt"])
 
 
+class GitPushFormsTest(unittest.TestCase):
+    def test_every_push_form_is_blocked_for_crew(self):
+        for c in ["git push", "git -C /r/api push origin x", "git -c user.name=x push", "git --no-pager push",
+                  "cd /r && git push -u origin x", "git -C repo push --force-with-lease"]:
+            self.assertEqual(kp.guard("Bash", {"command": c}, True, [], "/ws"), "git push", c)
+        for c in ["git -C repo log --grep push", "git log --oneline", "echo pushing"]:
+            self.assertIsNone(kp.guard("Bash", {"command": c}, True, [], "/ws"), c)
+
+
+class HeadAsksTest(Base):
+    def decide(self, tool, inp, agent=None):
+        payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)
+        if agent:
+            payload["agent_id"] = agent
+        out = run_hook(self.root, payload, as_sent=True)
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else None
+
+    def test_outward_and_destructive_actions_ask_the_boss(self):
+        cases = [("Bash", {"command": "git -C repo push -u origin feat/x"}),
+                 ("Bash", {"command": "gh pr create --title x --body y"}),
+                 ("Bash", {"command": "git -C repo push --force"}),
+                 ("Bash", {"command": "aws s3 rm s3://b/k"}),
+                 ("Bash", {"command": "curl -X POST https://alpha.example/agents"}),
+                 ("Bash", {"command": "git -C repo branch -D feat/x"}),
+                 ("Bash", {"command": "git -C repo worktree remove /ws/x"}),
+                 ("Bash", {"command": "git -C repo reset --hard origin/alpha"}),
+                 ("mcp__atlassian__createJiraIssue", {}),
+                 ("mcp__atlassian__addCommentToJiraIssue", {}),
+                 ("mcp__atlassian__createConfluencePage", {}),
+                 ("Edit", {"file_path": str(self.root / "ws/projects/p1/worktrees/api/feat/x/a.php")}),
+                 ("Write", {"file_path": str(self.root / "ws/projects/p1/repos/api/b.php")})]
+        for tool, inp in cases:
+            self.assertEqual(self.decide(tool, inp), "ask", (tool, inp))
+
+    def test_dispatcher_work_does_not_ask(self):
+        cases = [("Bash", {"command": "git -C repo log --oneline -5"}),
+                 ("Bash", {"command": "gh pr view 12 --json state"}),
+                 ("Bash", {"command": "gh api repos/a/b/pulls/1/comments"}),
+                 ("Bash", {"command": "aws s3 ls --profile fsprod-read"}),
+                 ("mcp__atlassian__getJiraIssue", {}),
+                 ("Edit", {"file_path": str(self.root / "ws/projects/p1/docs/review.md")})]
+        for tool, inp in cases:
+            self.assertIsNone(self.decide(tool, inp), (tool, inp))
+
+    def test_crew_are_unchanged(self):
+        self.assertIsNone(self.decide("Edit", {"file_path": str(self.root / "ws/projects/p1/worktrees/api/feat/x/a.php")},
+                                      agent="a1"))
+        self.assertEqual(self.decide("Bash", {"command": "git push"}, agent="a1"), "deny")
+
+
 class BeefTest(Base):
     def test_file_reply_settle(self):
         n = kp.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")
