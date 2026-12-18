@@ -18,5 +18,13 @@ You build exactly one task from a change's `tasks.md`.
 - Verify before you claim anything (superpowers
   verification-before-completion): run the tests and read the output.
 - Tick the box, then make one Conventional Commit in the worktree with
-  code files only, never `openspec/`.
+  code files only, never `openspec/`. Use the title format
+  `type(scope): description` (the scope is optional), with an imperative,
+  concise subject. Allowed types are `feat`, `fix`, `docs`, `chore`,
+  `refactor`, `test`, `build`, `ci`, `perf`, and `revert`; prefer
+  `feat(scope): ...` for new functionality. Mark breaking changes with
+  `!` in the header and/or a `BREAKING CHANGE` footer.
+- Preserve the required `Co-authored-by: Copilot
+  <223556219+Copilot@users.noreply.github.com>` trailer, and never amend
+  the commit.
 - Never push.

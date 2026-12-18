@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tarfile
 import zipfile
@@ -19,6 +20,7 @@ VERSION_FILES = (
     ROOT / ".claude-plugin" / "marketplace.json",
     ROOT / ".github" / "plugin" / "marketplace.json",
 )
+SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
 
 
 def version() -> str:
@@ -35,9 +37,8 @@ def version() -> str:
         details = ", ".join(f"{path.relative_to(ROOT)}={value}" for path, value in versions)
         raise ValueError(f"version mismatch: {details}")
     value = versions[0][1]
-    parts = value.split(".")
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
-        raise ValueError(f"version must be numeric major.minor.patch: {value}")
+    if not SEMVER.fullmatch(value):
+        raise ValueError(f"version must be semantic major.minor.patch: {value}")
     return value
 
 

@@ -1,3 +1,4 @@
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "scripts" / "package.py"
+SPEC = importlib.util.spec_from_file_location("package", PACKAGE)
+package = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(package)
 
 
 class PackageTest(unittest.TestCase):
@@ -25,7 +29,10 @@ class PackageTest(unittest.TestCase):
 
     def test_package_version_matches_plugin_manifest(self):
         manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+        self.assertRegex(manifest["version"], r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
+
+    def test_package_rejects_semver_leading_zeroes(self):
+        self.assertIsNone(package.SEMVER.fullmatch("01.2.3"))
 
     def test_build_contains_installable_source_files(self):
         output = ROOT / "dist" / "test-package"

@@ -54,15 +54,19 @@ bash uninstall.sh --remove-notifier
 ### Versioned releases
 
 Release metadata is kept in the plugin manifests and must remain at the same
-numeric `major.minor.patch` version. To cut a release, update these files:
+semantic `MAJOR.MINOR.PATCH` version (non-negative integers without leading
+zeroes). Increment MAJOR for breaking changes, MINOR for backward-compatible
+features, and PATCH for backward-compatible fixes or release-worthy
+documentation-only changes. To cut a release, update these files:
 
 - `plugin.json`
 - `.claude-plugin/plugin.json`
 - `.claude-plugin/marketplace.json`
 - `.github/plugin/marketplace.json`
 
-Commit that change, then create and push a matching annotated tag such as
-`v0.1.0`. GitHub Actions validates pull requests and builds reproducible
+Commit that change, then create and push a matching annotated tag in the exact
+`vMAJOR.MINOR.PATCH` form, such as `v0.1.0`. GitHub Actions validates pull
+requests and builds reproducible
 `.tar.gz` and `.zip` source archives for the tag, then publishes them on the
 GitHub release using the repository-provided `GITHUB_TOKEN`. No additional
 secret is required. The release workflow needs the `contents: write`
