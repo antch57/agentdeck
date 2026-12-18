@@ -87,6 +87,64 @@ the tag is checked against them, and the archives are built deterministically;
 this avoids adding a Node-based release tool and keeps the existing
 `vMAJOR.MINOR.PATCH` contract.
 
+### Conventional Commit release automation
+
+`.github/workflows/semantic-version.yml` provides the semantic-release-style
+flow without a Node dependency. After a release tag exists, it reads commits
+since that tag and applies these rules:
+
+- `feat` -> MINOR
+- `fix`, `perf`, `refactor`, `revert`, and release-worthy `docs` -> PATCH
+- `!` or a `BREAKING CHANGE:` footer -> MAJOR
+- other types, such as `chore`, `ci`, `test`, and `style`, do not release
+
+The workflow opens a concise `chore/release-vMAJOR.MINOR.PATCH` release PR
+with all four manifest updates. A separate merge-controlled workflow creates
+and pushes the matching annotated tag only after that PR is merged. The
+existing tag workflow then validates the tag and builds the deterministic
+Python archives. The first `v0.1.0` tag remains a manual bootstrap;
+subsequent releases can be automated. Run
+`python3 scripts/release_version.py --dry-run` locally to inspect the next
+release without changing files.
+
+After a successful GitHub Release, the release workflow downloads the tarball,
+calculates its SHA-256, and opens a pull request in `antch57/homebrew-tap`
+updating the root-level `agentdeck.rb` formula (creating it from the local
+scaffold on the first release). Configure a fine-grained
+`HOMEBREW_TAP_TOKEN` secret with access to that repository and Contents
+read/write plus Pull requests read/write permissions. An equivalent GitHub App
+token may be used by adapting the checkout and `GH_TOKEN` steps. The
+semantic-version workflow needs `contents: write` and
+`pull-requests: write` to push its release branch and open the release PR.
+The merge-controlled tag workflow and release workflow need `contents: write`;
+no token is stored in the repository.
+
+### Homebrew distribution
+
+`agentdeck.rb` is tap scaffolding for a macOS Homebrew formula. The
+formula installs the released deterministic source archive under `libexec`
+and exposes `bin/agentdeck`; it depends on Homebrew's `gh`, `git`, `python`,
+and `tmux` formulas. `terminal-notifier`, Claude, and Copilot remain optional,
+matching the installer behavior and the existing `osascript` fallback.
+
+The existing tap is `antch57/homebrew-tap`. Its current convention places
+formula files at the tap root, so the expected integration path is
+`antch57/homebrew-tap/agentdeck.rb`; the local scaffold mirrors that path.
+The workflow seeds this file only when the tap does not already contain it,
+then updates the URL and checksum before opening the tap pull request.
+For a local dry run, calculate the artifact checksum with
+`shasum -a 256 dist/agentdeck-<version>.tar.gz`. This is an expected value
+only for an archive built from the same commit; the tap update must verify the
+downloaded GitHub release asset independently.
+
+The formula is intentionally excluded from release archives because it belongs
+in a tap, not in the application payload. After publishing a tagged release,
+download its
+`agentdeck-MAJOR.MINOR.PATCH.tar.gz` asset, calculate its SHA-256, update the
+URL, version tag, and checksum together, and submit the formula change to the
+tap; the
+formula's `test` block verifies that the installed launcher is exposed.
+
 If your shell cannot find `agentdeck`, add `~/bin` to your `PATH`:
 
 ```sh
@@ -311,6 +369,14 @@ The hook is global to Copilot, then routes events to the matching AgentDeck
 client by workspace path. This keeps hook behavior out of individual
 repositories while still allowing each client to have separate state and
 rules.
+
+When AgentDeck launches Copilot, it writes the canonical group agent profiles
+to the client's ignored `state/copilot-home/agents/` directory and sets
+`COPILOT_HOME` for that process. This uses Copilot's supported user-level
+agent discovery without placing generated `.github/agents/*.agent.md` files
+in a repository. The session-local home also receives the routing hook; the
+tradeoff is that Copilot launched outside AgentDeck will not see these
+client-specific role profiles.
 
 Copilot also supports native `AGENTS.md` instructions if you add them to a
 project. Claude-specific

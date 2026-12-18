@@ -20,6 +20,8 @@ VERSION_FILES = (
     ROOT / ".claude-plugin" / "marketplace.json",
     ROOT / ".github" / "plugin" / "marketplace.json",
 )
+ARCHIVE_EXCLUDED_TOP_LEVEL = {"Formula"}
+ARCHIVE_EXCLUDED_FILES = {"agentdeck.rb"}
 SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
 
 
@@ -58,7 +60,15 @@ def tracked_files() -> list[Path]:
         check=True,
         capture_output=True,
     )
-    return [ROOT / name for name in result.stdout.decode().split("\0") if name]
+    return [
+        ROOT / name
+        for name in result.stdout.decode().split("\0")
+        if (
+            name
+            and Path(name).parts[0] not in ARCHIVE_EXCLUDED_TOP_LEVEL
+            and name not in ARCHIVE_EXCLUDED_FILES
+        )
+    ]
 
 
 def build(output_dir: Path) -> list[Path]:

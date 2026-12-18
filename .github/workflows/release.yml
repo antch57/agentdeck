@@ -45,3 +45,58 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           files: dist/*
+
+  homebrew:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Download release archive and calculate SHA-256
+        id: checksum
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/agentdeck-${version}.tar.gz"
+          curl --fail --location --silent --show-error "$url" --output agentdeck.tar.gz
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum agentdeck.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: antch57/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+      - name: Seed the formula when the tap is new
+        run: |
+          if [ ! -f homebrew-tap/agentdeck.rb ]; then
+            cp agentdeck.rb homebrew-tap/agentdeck.rb
+          fi
+      - name: Update Homebrew formula
+        env:
+          VERSION: ${{ steps.checksum.outputs.version }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          python3 scripts/update_homebrew_formula.py \
+            --formula homebrew-tap/agentdeck.rb \
+            --version "$VERSION" \
+            --sha256 "$SHA256"
+      - name: Open Homebrew formula pull request
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.checksum.outputs.version }}
+        working-directory: homebrew-tap
+        run: |
+          branch="agentdeck/v$VERSION"
+          git fetch origin main --prune
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add agentdeck.rb
+          git commit -m "agentdeck $VERSION"
+          git push --set-upstream origin "$branch"
+          gh pr create --repo antch57/homebrew-tap --base main --head "$branch" \
+            --title "agentdeck $VERSION" \
+            --body "Update AgentDeck to v$VERSION and refresh the release archive checksum."

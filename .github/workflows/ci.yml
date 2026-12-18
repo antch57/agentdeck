@@ -19,6 +19,8 @@ jobs:
           python-version: "3.x"
       - name: Validate release metadata
         run: python3 scripts/package.py --check
+      - name: Validate release version dry run
+        run: python3 scripts/release_version.py --dry-run
       - name: Run tests
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Validate shell scripts

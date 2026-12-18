@@ -1,0 +1,74 @@
+name: Semantic version
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan the next version without committing or tagging
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: semantic-version-main
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      !contains(github.event.head_commit.message, 'chore/release-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Plan or apply Conventional Commit version
+        id: release
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 scripts/release_version.py --dry-run --github-output "$GITHUB_OUTPUT"
+          else
+            python3 scripts/release_version.py --dry-run --github-output "$GITHUB_OUTPUT"
+          fi
+      - name: Create release branch and pull request
+        if: >-
+          steps.release.outputs.release == 'true' &&
+          (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          BUMP: ${{ steps.release.outputs.bump }}
+          PREVIOUS_TAG: ${{ steps.release.outputs.previous_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="chore/release-v$VERSION"
+          if [ "$(gh pr list --head "$branch" --json number --jq 'length')" -gt 0 ]; then
+            echo "Release PR $branch already exists."
+            exit 0
+          fi
+          git fetch origin main --prune
+          git switch -c "$branch" origin/main
+          python3 scripts/release_version.py --apply --github-output release-output.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .github/plugin/marketplace.json
+          git commit -m "chore(release): v$VERSION"
+          git push --set-upstream origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore(release): v$VERSION" \
+            --body "Prepare v$VERSION ($BUMP bump) from $PREVIOUS_TAG.
+
+          Updates all package manifests to v$VERSION. Merge this PR to allow the
+          controlled tag workflow to create v$VERSION and trigger the release workflow."

@@ -14,6 +14,14 @@ PACKAGE = ROOT / "scripts" / "package.py"
 SPEC = importlib.util.spec_from_file_location("package", PACKAGE)
 package = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package)
+RELEASE_SPEC = importlib.util.spec_from_file_location("release_version", ROOT / "scripts" / "release_version.py")
+release_version = importlib.util.module_from_spec(RELEASE_SPEC)
+RELEASE_SPEC.loader.exec_module(release_version)
+FORMULA_SPEC = importlib.util.spec_from_file_location(
+    "update_homebrew_formula", ROOT / "scripts" / "update_homebrew_formula.py"
+)
+update_homebrew_formula = importlib.util.module_from_spec(FORMULA_SPEC)
+FORMULA_SPEC.loader.exec_module(update_homebrew_formula)
 
 
 class PackageTest(unittest.TestCase):
@@ -63,5 +71,40 @@ class PackageTest(unittest.TestCase):
                 self.assertIn(root + "install.sh", nameset)
                 self.assertIn(root + "agentdeck.py", nameset)
                 self.assertIn(root + "plugin.json", nameset)
+                self.assertNotIn(root + "agentdeck.rb", nameset)
         finally:
             shutil.rmtree(output, ignore_errors=True)
+
+    def test_homebrew_formula_tracks_release_metadata_and_dependencies(self):
+        formula = (ROOT / "agentdeck.rb").read_text()
+        version = json.loads((ROOT / "plugin.json").read_text())["version"]
+        self.assertIn(f"/download/v{version}/agentdeck-{version}.tar.gz", formula)
+        self.assertRegex(formula, r'sha256 "[0-9a-f]{64}"')
+        for dependency in ('"gh"', '"git"', '"python"', '"tmux"'):
+            self.assertIn(f'depends_on {dependency}', formula)
+
+    def test_conventional_commit_bump_rules(self):
+        self.assertEqual(
+            release_version.bump_for_commits([("fix(packaging): tighten checks", "")]),
+            "patch",
+        )
+        self.assertEqual(
+            release_version.bump_for_commits([("feat: add Homebrew support", "")]),
+            "minor",
+        )
+        self.assertEqual(
+            release_version.bump_for_commits([("feat!: change the install contract", "")]),
+            "major",
+        )
+        self.assertIsNone(release_version.bump_for_commits([("chore: tidy CI", "")]))
+
+    def test_homebrew_formula_update_rewrites_release_url_and_checksum(self):
+        formula = (ROOT / "agentdeck.rb").read_text()
+        updated = update_homebrew_formula.update_formula_text(
+            formula,
+            "1.2.3",
+            "a" * 64,
+            "antch57/agentdeck",
+        )
+        self.assertIn("releases/download/v1.2.3/agentdeck-1.2.3.tar.gz", updated)
+        self.assertIn(f'sha256 "{"a" * 64}"', updated)
