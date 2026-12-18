@@ -108,3 +108,15 @@ class PackageTest(unittest.TestCase):
         )
         self.assertIn("releases/download/v1.2.3/agentdeck-1.2.3.tar.gz", updated)
         self.assertIn(f'sha256 "{"a" * 64}"', updated)
+
+    def test_release_workflow_retries_archive_download_with_bounded_backoff(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
+        self.assertIn('gh release view "$RELEASE_TAG"', workflow)
+        self.assertIn('gh api', workflow)
+        self.assertIn('Accept: application/octet-stream', workflow)
+        self.assertNotIn("curl --fail", workflow)
+        self.assertIn("max_attempts=5", workflow)
+        self.assertIn("delay=5", workflow)
+        self.assertIn("delay=$((delay * 2))", workflow)
+        self.assertIn("Authenticated release archive download failed after $max_attempts attempts", workflow)

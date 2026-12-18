@@ -58,10 +58,36 @@ jobs:
         id: checksum
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="${RELEASE_TAG#v}"
-          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/agentdeck-${version}.tar.gz"
-          curl --fail --location --silent --show-error "$url" --output agentdeck.tar.gz
+          asset_name="agentdeck-${version}.tar.gz"
+          max_attempts=5
+          delay=5
+          downloaded=false
+          for attempt in $(seq 1 "$max_attempts"); do
+            echo "Locating release archive (attempt $attempt/$max_attempts): $asset_name"
+            asset_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq ".assets[] | select(.name == \"$asset_name\") | .url" \
+              2>/dev/null || true)"
+            if [ -n "$asset_url" ] && gh api \
+              --header "Accept: application/octet-stream" \
+              "$asset_url" > agentdeck.tar.gz; then
+              downloaded=true
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::Authenticated release archive download failed after $max_attempts attempts: $asset_name"
+              exit 1
+            fi
+            echo "::warning::Release archive is not available through the GitHub API yet; retrying in ${delay}s."
+            sleep "$delay"
+            delay=$((delay * 2))
+          done
+          if [ "$downloaded" != true ]; then
+            echo "::error::Release archive download failed unexpectedly: $asset_name"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum agentdeck.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
