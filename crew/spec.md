@@ -1,5 +1,5 @@
 ---
-description: Kingpin crew, The Bookkeepers. Drafts an OpenSpec change (proposal, design, specs, tasks) in a repo's main checkout and answers by RESULT line.
+description: AgentDeck crew, The Bookkeepers. Drafts an OpenSpec change (proposal, design, specs, tasks) in a repo's main checkout and answers by RESULT line.
 disallowedTools: NotebookEdit
 ---
 # Role: spec (The Bookkeepers)

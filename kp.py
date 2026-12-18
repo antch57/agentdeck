@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kingpin: hook handler, pane renderers and status bar for one client.
+"""AgentDeck: hook handler, pane renderers and status bar for one client.
 
 Usage:
   kp.py hook <client>            Claude Code hook (reads JSON on stdin)
@@ -8,7 +8,7 @@ Usage:
   kp.py status <client>          tmux status bar text
   kp.py refresh-mcp <client>     Refresh connector status cache
   kp.py wait <client> <text>     Add a "Waiting on you" item
-  kp.py clear <client> <id|all>. Clear items by crew name or kingpin id (k1)
+  kp.py clear <client> <id|all>. Clear items by crew name or agentdeck id (k1)
   kp.py names <client>           Crew names free to use
   kp.py summary <client>         Finished work grouped by repo and change
   kp.py init <client>            Create a default profile for a client
@@ -42,7 +42,7 @@ def state_dir(client):
 
 
 def config(client):
-    f = client_dir(client) / "kingpin.json"
+    f = client_dir(client) / "agentdeck.json"
     return json.loads(f.read_text()) if f.exists() else {}
 
 
@@ -64,7 +64,7 @@ def clients():
     names = set()
     d = root() / "clients"
     if d.exists():
-        names |= {p.name for p in d.iterdir() if (p / "kingpin.json").exists()}
+        names |= {p.name for p in d.iterdir() if (p / "agentdeck.json").exists()}
     w = Path(workspaces_home())
     if w.exists():
         names |= {p.name for p in w.iterdir() if p.is_dir() and not p.name.startswith(".")}
@@ -91,14 +91,14 @@ def installed_plugins():
     return keys
 
 
-NEW_CLIENT_MD = """# Kingpin: {client}
+NEW_CLIENT_MD = """# AgentDeck: {client}
 
-You are **Don Alessandro**, the kingpin for the client {client}. Anthony talks to you in
-the left pane of the kingpin tmux window and you send out **crew**
+You are **Don Alessandro**, the agentdeck for the client {client}. Anthony talks to you in
+the left pane of the agentdeck tmux window and you send out **crew**
 (background subagents) to do the work. His global rules in
 `~/.claude/CLAUDE.md` apply in full, to you and to every crew member.
 
-Starting `kingpin {client}` counts as Anthony naming the client: do not
+Starting `agentdeck {client}` counts as Anthony naming the client: do not
 ask which client he is working for.
 
 ## At the start of a session
@@ -110,10 +110,10 @@ specs in progress. Then ask what he wants to work on.
 
 - Workspace: `{workspace}/`.
 - Connectors: none yet (only Recall). Add them to this folder's
-  `.mcp.json` and `kingpin.json`.
+  `.mcp.json` and `agentdeck.json`.
 - Ticket keys, branch and commit formats: not set yet; ask Anthony.
 
-@{kingpin}/KINGPIN.md
+@{agentdeck}/AGENTDECK.md
 """
 
 
@@ -148,7 +148,7 @@ def init_client(client):
     plugins.setdefault("recall@recall", True)
     plugins.setdefault("superpowers@claude-plugins-official", True)
     files = {
-        "kingpin.json": {"quiet_minutes": 10, "desktop_notifications": True, "connectors": ["plugin:recall:recall"],
+        "agentdeck.json": {"quiet_minutes": 10, "desktop_notifications": True, "connectors": ["plugin:recall:recall"],
                          "allowed_mcp_prefixes": ["mcp__plugin_recall_recall__"]},
         ".mcp.json": {"mcpServers": {}},
         ".claude/settings.json": {
@@ -173,7 +173,7 @@ def init_client(client):
             f.write_text(json.dumps(data, indent=2) + "\n")
     md = c / "CLAUDE.md"
     if not md.exists():
-        md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, kingpin=Path(kp).parent))
+        md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, agentdeck=Path(kp).parent))
     return c
 
 
@@ -365,10 +365,10 @@ def applescript_str(text):
 
 def desktop(client, text):
     """A macOS notification, so a card reaches the boss even in another app. Off with
-    "desktop_notifications": false in kingpin.json."""
+    "desktop_notifications": false in agentdeck.json."""
     if config(client).get("desktop_notifications", True) is False:
         return
-    title = "Kingpin: " + client
+    title = "AgentDeck: " + client
     log = os.environ.get("KP_DESKTOP_LOG")
     if log:
         with open(log, "a") as f:
@@ -385,8 +385,8 @@ RISTRETTO_PNG = Path(__file__).resolve().parent / "assets" / "ristretto.png"
 
 
 def find_notifier():
-    """Kingpin.app (bin/make-notifier: Ristretto as the icon) first, then plain terminal-notifier."""
-    app = Path(os.environ.get("KP_NOTIFIER_APP") or "~/Applications/Kingpin.app").expanduser()
+    """AgentDeck.app (bin/make-notifier: Ristretto as the icon) first, then plain terminal-notifier."""
+    app = Path(os.environ.get("KP_NOTIFIER_APP") or "~/Applications/AgentDeck.app").expanduser()
     exe = app / "Contents" / "MacOS" / "terminal-notifier"
     return str(exe) if exe.exists() else shutil.which("terminal-notifier")
 
@@ -395,7 +395,7 @@ def desktop_cmd(client, text, notifier):
     """terminal-notifier attaches Ristretto's picture. If it is missing or macOS refuses it
     (no permission yet), fall back to a plain osascript notification, so no card is missed."""
     import shlex
-    title = "Kingpin: " + client
+    title = "AgentDeck: " + client
     plain = ["osascript", "-e", "display notification %s with title %s" % (applescript_str(text), applescript_str(title))]
     if not notifier:
         return plain
@@ -410,7 +410,7 @@ def chat_dir_name(path):
 
 
 def has_chat(client):
-    """Is there an earlier kingpin conversation to continue for this client?"""
+    """Is there an earlier agentdeck conversation to continue for this client?"""
     root = Path(os.environ.get("KP_CLAUDE_PROJECTS") or "~/.claude/projects").expanduser()
     return any((root / chat_dir_name(workspace(client))).glob("*.jsonl"))
 
@@ -429,7 +429,7 @@ def mark_updated():
 
 
 def notify(client, text):
-    """Flash a banner from Alessandro in the client's kingpin window (or log it in tests),
+    """Flash a banner from Alessandro in the client's agentdeck window (or log it in tests),
     and post the same line as a desktop notification. Only cards call this."""
     text = "Alessandro: " + text
     desktop(client, text)
@@ -439,7 +439,7 @@ def notify(client, text):
             f.write(text + "\n")
         return
     try:
-        subprocess.run(["tmux", "-L", "kingpin", "display-message", "-d", "6000", "-t", "=%s:" % client,
+        subprocess.run(["tmux", "-L", "agentdeck", "display-message", "-d", "6000", "-t", "=%s:" % client,
                         "#[bold] " + text.replace("#", "##")],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
     except (OSError, subprocess.SubprocessError):
@@ -474,8 +474,8 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws):
     return None
 
 
-def edits_kingpin(tool, inp):
-    """Is the head about to change Kingpin's own files (anything beyond running kp.py)?"""
+def edits_agentdeck(tool, inp):
+    """Is the head about to change AgentDeck's own files (anything beyond running kp.py)?"""
     root = str(Path(__file__).resolve().parent)
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return (inp.get("file_path") or inp.get("notebook_path") or "").startswith(root + "/")
@@ -497,22 +497,22 @@ def handle_hook(client, d):
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": ledger_context(client)}}
     if ev == "PreToolUse":
-        if not aid and edits_kingpin(tool, inp):
+        if not aid and edits_agentdeck(tool, inp):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                    "permissionDecisionReason": "Kingpin's own files (rules, roles, code) change only with "
+                    "permissionDecisionReason": "AgentDeck's own files (rules, roles, code) change only with "
                     "the boss's yes."}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and inp.get("subagent_type", "general-purpose") not in TEAMS:
             role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "builder"
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "Kingpin rule: crew go out as a role. Send this again with "
+                    "permissionDecisionReason": "AgentDeck rule: crew go out as a role. Send this again with "
                     "subagent_type set to one of %s (for this crew member: %s), and drop the pasted crew rules "
                     "from the brief; the role carries them." % (", ".join(TEAMS), role)}}
         if aid and tool in ("Agent", "Task"):
             used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
             if used >= MAX_HELPERS:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                        "permissionDecisionReason": "Kingpin rule: at most %d helpers a job, and you have had "
+                        "permissionDecisionReason": "AgentDeck rule: at most %d helpers a job, and you have had "
                         "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
         reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
@@ -520,7 +520,7 @@ def handle_hook(client, d):
             why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client))
             if why:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                        "permissionDecisionReason": "Kingpin: %s needs the boss's yes." % why}}
+                        "permissionDecisionReason": "AgentDeck: %s needs the boss's yes." % why}}
         if reason:
             if aid:
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
@@ -528,8 +528,8 @@ def handle_hook(client, d):
             if needs_you(tool, reason):
                 who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "crew")
                 notify(client, "%s wants to %s. your call, boss" % (who, describe_now(tool, inp)))
-            msg = ("Blocked by kingpin: " + reason + ". Do not retry or work around this. "
-                   "Put the exact action you wanted in your final report so the kingpin can ask the user.")
+            msg = ("Blocked by agentdeck: " + reason + ". Do not retry or work around this. "
+                   "Put the exact action you wanted in your final report so the agentdeck can ask the user.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                            "permissionDecision": "deny",
                                            "permissionDecisionReason": msg}}
@@ -736,16 +736,16 @@ def fold(client):
             it["text"] = "%s %s has gone quiet" % (c["repo"] or "crew", c["task"])
             items.append(it)
         elif t == "lost":
-            # The kingpin window was closed while these crew were out: they stopped with it.
+            # The agentdeck window was closed while these crew were out: they stopped with it.
             for c in crew.values():
                 if c["status"] != "running":
                     continue
-                c.update(end=e["ts"], status="lost", now="cut off when the kingpin window closed")
+                c.update(end=e["ts"], status="lost", now="cut off when the agentdeck window closed")
                 if not c.get("parent"):
                     it = {"key": "lost:" + c["id"], "kind": "stop", "agent": c["id"], "id": c["name"],
                           "task": c["task"], "group": "fix", "repo": c["repo"], "change": c["change"],
                           "ok": False, "status": "lost", "ts": e["ts"], "detail": [],
-                          "result": "cut off: the kingpin window closed while this was running"}
+                          "result": "cut off: the agentdeck window closed while this was running"}
                     it["text"] = item_text(c, it)
                     items.append(it)
     for k, it in enumerate(items, 1):
@@ -814,13 +814,13 @@ def crew_out(client):
 def exit_prompt(client):
     out = crew_out(client)
     if not out:
-        return "Exit kingpin? (y/n)"
+        return "Exit agentdeck? (y/n)"
     who = out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
     return "%s %s still out and will be cut off. Exit anyway? (y/n)" % (who, "is" if len(out) == 1 else "are")
 
 
 def mark_lost(client):
-    """Called when a kingpin window starts fresh: anyone still marked running was cut off."""
+    """Called when a agentdeck window starts fresh: anyone still marked running was cut off."""
     if crew_out(client) or any(c["status"] == "running" for c in fold(client)[0]):
         append(client, {"type": "lost"})
 
@@ -961,8 +961,8 @@ def ledger_lines(client, width, now=None):
     return out
 
 
-VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every message to the boss, full kingpin "
-                  "voice (KINGPIN.md): the family, the boys, a job, handled, capisce; bugs are snitches, a fixed "
+VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every message to the boss, full agentdeck "
+                  "voice (AGENTDECK.md): the family, the boys, a job, handled, capisce; bugs are snitches, a fixed "
                   "one sleeps with the fishes, a clean run is nobody's talking. Flavor around exact facts, never "
                   "instead of them. Your earlier messages in this chat may be plain; from here on, use the voice.")
 
@@ -1151,7 +1151,7 @@ def add_wait(client, text):
 
 
 def clear_items(client, which):
-    """Clear items by card number (2 or #2), crew name, kingpin id (k1), or "all"."""
+    """Clear items by card number (2 or #2), crew name, agentdeck id (k1), or "all"."""
     items = waiting_items(client)
     want = {w.lower() for w in which}
     keys = [it["key"] for it in items if "all" in want or it["id"].lower() in want
@@ -1952,7 +1952,7 @@ def main(argv):
             if '"PreToolUse"' in raw and '"agent_id"' in raw:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "Blocked by kingpin: the guard hit an error. Report this action instead."}}))
+                    "permissionDecisionReason": "Blocked by agentdeck: the guard hit an error. Report this action instead."}}))
         return 0
     if cmd == "crew":
         loop(render_crew, client, "--once" in argv)
@@ -1979,7 +1979,7 @@ def main(argv):
         print(exit_prompt(client))
     elif cmd == "exit-confirm":
         # Exit button / F12: ask with the names of crew still out, then close the window.
-        subprocess.run(["tmux", "-L", "kingpin", "confirm-before", "-c", argv[3], "-p", exit_prompt(client),
+        subprocess.run(["tmux", "-L", "agentdeck", "confirm-before", "-c", argv[3], "-p", exit_prompt(client),
                         "kill-session -t =" + client])
     elif cmd == "mark-lost":
         mark_lost(client)
@@ -2034,7 +2034,7 @@ def main(argv):
         print(summary(client))
     elif cmd == "clear":
         if not argv[3:]:
-            print("Say what to clear: a crew name, a kingpin id like k1, or all")
+            print("Say what to clear: a crew name, a agentdeck id like k1, or all")
             return 1
         print("cleared %d" % clear_items(client, argv[3:]))
     else:

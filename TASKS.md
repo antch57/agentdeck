@@ -1,10 +1,10 @@
-# Kingpin: build steps
+# AgentDeck: build steps
 
 One step at a time. Each step is verified, ticked, reported, then we
 wait for a go-ahead. Scripts get tests first (Python `unittest`, fake
 event and `tasks.md` files), then the code.
 
-- [x] 1. Install tmux with Homebrew. Make the `kingpin` folder a local
+- [x] 1. Install tmux with Homebrew. Make the `agentdeck` folder a local
       git repo (no remote) and commit `DESIGN.md` and `TASKS.md`.
       Check: `tmux -V` works, `git log` shows the commit.
 - [ ] 2. Hook check. Confirm which hook events fire for background crew
@@ -31,8 +31,8 @@ event and `tasks.md` files), then the code.
 - [x] 8. Status bar script: client, connectors up or down, plugins,
       waiting count, time. Check: tests, then a look in tmux.
 - [ ] 9. tmux config (no emojis, titles, colors, mouse) and the
-      `kingpin` launcher, linked into `~/bin`. Check: `kingpin` lists
-      clients with no default; `kingpin ooma` opens the layout and
+      `agentdeck` launcher, linked into `~/bin`. Check: `agentdeck` lists
+      clients with no default; `agentdeck ooma` opens the layout and
       reattaches if already open.
 - [ ] 10. One-time folder trust, then an end-to-end run with a small,
       harmless real task. Check: every pane tells the truth throughout.
@@ -41,7 +41,7 @@ event and `tasks.md` files), then the code.
 
 - Step 2 was answered from the Claude Code docs: tool hooks inside a crew
   member carry `agent_id`; SubagentStop carries `last_assistant_message`;
-  SubagentStart has no task label, so the label comes from the kingpin's
+  SubagentStart has no task label, so the label comes from the agentdeck's
   own Agent call. A live test run was not possible from the build
   session, so step 10 is also the live check of step 2.
 - Step 3: files written and connector status checked (`claude mcp list`).
@@ -50,7 +50,7 @@ event and `tasks.md` files), then the code.
   there lists only these tools and plugins.
 - Ooma MCP and Slack stay as claude.ai connectors (their addresses are
   account-managed). Every other connector is blocked by the guard hook,
-  for the kingpin and the crew alike.
+  for the agentdeck and the crew alike.
 - Steps 3, 4 and 9 are built but left unticked: their live checks run in
   step 10.
 - Open risk: background crew cannot answer permission prompts. The

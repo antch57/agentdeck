@@ -17,7 +17,7 @@ def make_client(root):
     c = Path(root) / "clients" / "acme"
     (c / "state").mkdir(parents=True)
     (c / ".claude").mkdir()
-    (c / "kingpin.json").write_text(json.dumps({
+    (c / "agentdeck.json").write_text(json.dumps({
         "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
         "allowed_mcp_prefixes": ["mcp__atlassian__", "mcp__plugin_recall_recall__"],
@@ -143,7 +143,7 @@ class GuardTest(unittest.TestCase):
         self.assertIsNotNone(self.check("Edit", {"file_path": "/other/projects/p/worktrees/x/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
-    def test_kingpin_itself_not_guarded_except_profile(self):
+    def test_agentdeck_itself_not_guarded_except_profile(self):
         self.assertIsNone(self.check("Bash", {"command": "git push"}, crew=False))
         self.assertIsNotNone(self.check("mcp__claude_ai_Apollo_io__apollo_contacts_search", {}, crew=False))
 
@@ -206,7 +206,7 @@ class HookFlowTest(Base):
         self.assertEqual(by, {"x1": "one", "x2": "two"})
 
     def test_guard_error_fails_closed_for_crew(self):
-        (self.client / "kingpin.json").write_text("not json")
+        (self.client / "agentdeck.json").write_text("not json")
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
                                    "tool_name": "Bash", "tool_input": {"command": "ls"}})
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
@@ -320,9 +320,9 @@ class StackingTest(Base):
         self.assertEqual([s["change"] for s in kp.find_specs("acme")], ["c2"])
 
     def test_workspace_defaults_to_da_lab_clients(self):
-        cfg = json.loads((self.client / "kingpin.json").read_text())
+        cfg = json.loads((self.client / "agentdeck.json").read_text())
         del cfg["workspace"]
-        (self.client / "kingpin.json").write_text(json.dumps(cfg))
+        (self.client / "agentdeck.json").write_text(json.dumps(cfg))
         self.assertEqual(kp.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
@@ -363,7 +363,7 @@ class NewClientTest(Base):
         self.assertIn(str(self.ws_home / "foobar"), " ".join(settings["permissions"]["additionalDirectories"]))
         md = (c / "CLAUDE.md").read_text()
         self.assertIn("foobar", md)
-        self.assertIn("KINGPIN.md", md)
+        self.assertIn("AGENTDECK.md", md)
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertTrue(settings["enableAllProjectMcpServers"])
         self.assertEqual(kp.config("foobar")["connectors"], ["plugin:recall:recall"])
@@ -372,7 +372,7 @@ class NewClientTest(Base):
     def test_prompt_inlines_the_shared_role(self):
         kp.init_client("foobar")
         text = kp.role_prompt("foobar")
-        self.assertIn("Kingpin: foobar", text)
+        self.assertIn("AgentDeck: foobar", text)
         self.assertIn("You are a dispatcher", text)
         self.assertNotIn("@/", text)
 
@@ -439,7 +439,7 @@ class CrewNamesTest(Base):
         allow = [it for it in kp.waiting_items("acme") if it["group"] == "allow"]
         self.assertEqual(allow[0]["id"], "rocco")
 
-    def test_kingpin_items_keep_their_ids(self):
+    def test_agentdeck_items_keep_their_ids(self):
         kp.add_wait("acme", "one")
         kp.add_wait("acme", "two")
         kp.clear_items("acme", ["k1"])
@@ -702,7 +702,7 @@ class RestartSafetyTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
     def test_exit_prompt_names_crew_still_out(self):
-        self.assertEqual(kp.exit_prompt("acme"), "Exit kingpin? (y/n)")
+        self.assertEqual(kp.exit_prompt("acme"), "Exit agentdeck? (y/n)")
         self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
         self.send("a2", "crew: sal / repo: - / change: - / task: lookup")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
@@ -860,8 +860,8 @@ class QuietTest(Base):
         kp.check_quiet("acme", last + 9 * 60)
         self.assertEqual(kp.waiting_items("acme"), [])
 
-    def test_limit_comes_from_kingpin_json(self):
-        cfg = self.root / "clients" / "acme" / "kingpin.json"
+    def test_limit_comes_from_agentdeck_json(self):
+        cfg = self.root / "clients" / "acme" / "agentdeck.json"
         data = json.loads(cfg.read_text()) if cfg.exists() else {}
         data["quiet_minutes"] = 3
         cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -885,7 +885,7 @@ class DesktopTest(Base):
                              "last_assistant_message": "RESULT: done - alarm's handled"})
 
     def set_cfg(self, **kw):
-        f = self.root / "clients" / "acme" / "kingpin.json"
+        f = self.root / "clients" / "acme" / "agentdeck.json"
         data = json.loads(f.read_text())
         data.update(kw)
         f.write_text(json.dumps(data))
@@ -893,7 +893,7 @@ class DesktopTest(Base):
     def test_a_card_posts_a_desktop_notification(self):
         self.card()
         log = (self.root / "desktop.log").read_text()
-        self.assertIn("Kingpin: acme", log)
+        self.assertIn("AgentDeck: acme", log)
         self.assertIn("sal", log)
 
     def test_routine_progress_posts_nothing(self):
@@ -919,7 +919,7 @@ class DesktopTest(Base):
         subprocess.run(cmd, timeout=10)
         args = (self.root / "notifier.args").read_text()
         self.assertIn("-contentImage " + str(kp.RISTRETTO_PNG), args)
-        self.assertIn("-title Kingpin: ooma", args)
+        self.assertIn("-title AgentDeck: ooma", args)
         self.assertIn("-message sal's done", args)
         self.assertTrue(kp.RISTRETTO_PNG.exists())
 
@@ -928,11 +928,11 @@ class DesktopTest(Base):
         self.assertIn("||", cmd[-1])
         self.assertIn("osascript", cmd[-1])
 
-    def test_prefers_the_kingpin_app(self):
-        app = self.root / "Kingpin.app" / "Contents" / "MacOS"
+    def test_prefers_the_agentdeck_app(self):
+        app = self.root / "AgentDeck.app" / "Contents" / "MacOS"
         app.mkdir(parents=True)
         (app / "terminal-notifier").write_text("")
-        os.environ["KP_NOTIFIER_APP"] = str(self.root / "Kingpin.app")
+        os.environ["KP_NOTIFIER_APP"] = str(self.root / "AgentDeck.app")
         try:
             self.assertEqual(kp.find_notifier(), str(app / "terminal-notifier"))
         finally:
@@ -965,7 +965,7 @@ class UpdateTest(Base):
         p = subprocess.run([sys.executable, str(KP), "desktop", "update", "update failed: tests"],
                            env=dict(os.environ, KP_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
         self.assertEqual(p.returncode, 0)
-        self.assertIn("Kingpin: update | update failed: tests", (self.root / "d.log").read_text())
+        self.assertIn("AgentDeck: update | update failed: tests", (self.root / "d.log").read_text())
 
 
 class PullRequestTest(Base):
@@ -1349,7 +1349,7 @@ class LearningTest(Base):
         self.assertNotIn("sit-down is due", kp.ledger_context("acme"))          # not a week yet
         self.assertIn("sit-down is due", kp.ledger_context("acme", now=time.time() + 8 * 86400))
 
-    def test_head_editing_kingpin_files_asks_the_boss(self):
+    def test_head_editing_agentdeck_files_asks_the_boss(self):
         root = str(Path(kp.__file__).resolve().parent)
         ask = lambda **kw: json.loads(run_hook(self.root, dict(hook_event_name="PreToolUse", **kw)) or "{}")
         d = ask(tool_name="Edit", tool_input={"file_path": root + "/crew/spec.md"})

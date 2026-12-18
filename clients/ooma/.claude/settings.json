@@ -28,8 +28,8 @@
       "Bash(git -C * log*)",
       "Bash(git -C * add *)",
       "Bash(git -C * commit *)",
-      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py wait ooma *)",
-      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py clear ooma *)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py wait ooma *)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py clear ooma *)",
       "Bash(openspec *)",
       "Bash(git status*)",
       "Bash(git diff*)",
@@ -47,8 +47,8 @@
       "Bash(pytest*)",
       "Bash(python3 -m pytest*)",
       "Bash(go test*)",
-      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py summary ooma)",
-      "Bash(python3 /Users/cwise/da_lab/tooling/kingpin/kp.py *)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py summary ooma)",
+      "Bash(python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py *)",
       "Edit(~/da_lab/clients/ooma/projects/*/worktrees/**)",
       "Write(~/da_lab/clients/ooma/projects/*/worktrees/**)",
       "Edit(~/da_lab/clients/ooma/projects/*/repos/*/openspec/**)",
@@ -65,7 +65,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "command": "python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py hook ooma",
             "timeout": 10
           }
         ]
@@ -77,7 +77,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "command": "python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py hook ooma",
             "timeout": 10
           }
         ]
@@ -88,7 +88,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "command": "python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py hook ooma",
             "timeout": 10
           }
         ]
@@ -99,7 +99,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "command": "python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py hook ooma",
             "timeout": 10
           }
         ]
@@ -110,7 +110,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 /Users/cwise/da_lab/tooling/kingpin/kp.py hook ooma",
+            "command": "python3 /Users/cwise/da_lab/tooling/agentdeck/kp.py hook ooma",
             "timeout": 10
           }
         ]

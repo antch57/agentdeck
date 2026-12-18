@@ -1,4 +1,4 @@
-# Kingpin: what's next
+# AgentDeck: what's next
 
 Ideas to pick up, ranked by how much time they save. Read DESIGN.md
 first for how everything works today.
@@ -20,7 +20,7 @@ first for how everything works today.
   brief, rule, nothing); weekly sit-downs look for repeats. Rule changes
   wait for the boss.
 - Safety: crew are blocked from anything outward. Ristretto's outward
-  or destructive actions, repo code edits and Kingpin file edits make
+  or destructive actions, repo code edits and AgentDeck file edits make
   Claude Code ask the boss, even in auto mode.
 - 142 tests, all passing: `python3 -m unittest tests.test_kp`.
 
@@ -58,7 +58,7 @@ where the time goes.
 
 ## Parked
 
-- Plugin packaging, so other people can install Kingpin.
+- Plugin packaging, so other people can install AgentDeck.
 
 ## Watch after the next restart
 
@@ -66,17 +66,52 @@ where the time goes.
   start-of-chat note now tells him to).
 - Beefs arrive in the issue-then-joke form, and settled beefs carry a
   lesson.
-- Approval prompts appear for pushes, connector writes and Kingpin file
+- Approval prompts appear for pushes, connector writes and AgentDeck file
   edits, and Ristretto says what each is for.
 - Unverified: the beef stare-down and sit-down reminders in a real run.
 
 ## On a new laptop
 
-1. Clone to `~/da_lab/tooling/kingpin`. The Ooma profile in
-   `clients/ooma/` has absolute paths under `/Users/cwise/`; fix them if
-   the user name differs. For a new client: `mkdir -p
-   ~/da_lab/clients/<client>/projects`, then `bin/kingpin <client>`
-   makes a default profile on first start.
-2. `bin/make-notifier` builds the notification app (Kingpin.app).
-3. Client state (`clients/*/state/`: board events, ledger, beef book)
-   is not in git; it starts empty.
+AgentDeck runs on macOS and expects Python 3, Git, tmux, GitHub CLI (`gh`)
+and Claude Code. Homebrew is used for missing command-line tools and the
+optional `terminal-notifier`. Install Claude Code separately using its current
+official instructions.
+
+The shorter developer setup is in `README.md`; the full bootstrap is:
+
+```sh
+git clone <repository-url> ~/da_lab/tooling/agentdeck
+cd ~/da_lab/tooling/agentdeck
+./install.sh
+```
+
+The installer is safe to rerun. It validates prerequisites, installs missing
+Homebrew formulas, and links `agentdeck` into `~/bin` without touching client
+profiles, Claude state, workspaces or client state. If `~/bin` is not on
+`PATH`, add it with `export PATH="$HOME/bin:$PATH"` (and put that in your
+shell profile).
+
+Remove the launcher later with `bash uninstall.sh`; add
+`--remove-notifier` to remove the optional `AgentDeck.app` too. Shared
+Homebrew dependencies and client data are intentionally kept.
+
+For a check without changes, use `./install.sh --check`. To build the
+optional desktop notifier after installation, run `bin/make-notifier`.
+
+Create or use a client:
+
+```sh
+mkdir -p ~/da_lab/clients/<client>/projects
+agentdeck                 # list clients
+agentdeck <client>        # open or reattach the tmux layout
+agentdeck <client> stop   # stop it when finished
+```
+
+Run the test suite from the checkout:
+
+```sh
+python3 -m unittest tests.test_kp
+```
+
+Client state (`clients/*/state/`: board events, ledger, beef book) is not in
+git; it starts empty.

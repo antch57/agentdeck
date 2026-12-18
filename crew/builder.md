@@ -1,5 +1,5 @@
 ---
-description: Kingpin crew, The Muscle. Builds exactly one tasks.md task in its worktree, test first, and makes one commit.
+description: AgentDeck crew, The Muscle. Builds exactly one tasks.md task in its worktree, test first, and makes one commit.
 ---
 # Role: builder (The Muscle)
 

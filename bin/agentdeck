@@ -1,33 +1,39 @@
 #!/usr/bin/env bash
-# kingpin <client>          open (or return to) that client's kingpin window
-# kingpin <client> wait ... add a "Waiting on you" item
-# kingpin <client> clear X  clear items by crew name, kingpin id (k1) or "all"
-# kingpin <client> stop     close that client's kingpin window
-# kingpin <client> restart  close it and open it again (Ristretto picks up his last chat)
-# kingpin <client> fresh    close it and open it with a brand-new chat
-# kingpin update            update Kingpin's parts (also runs by itself once a week)
-# kingpin                   list clients
+# agentdeck <client>          open (or return to) that client's agentdeck window
+# agentdeck <client> wait ... add a "Waiting on you" item
+# agentdeck <client> clear X  clear items by crew name, agentdeck id (k1) or "all"
+# agentdeck <client> stop     close that client's agentdeck window
+# agentdeck <client> restart  close it and open it again (Ristretto picks up his last chat)
+# agentdeck <client> fresh    close it and open it with a brand-new chat
+# agentdeck update            update AgentDeck's parts (also runs by itself once a week)
+# agentdeck                   list clients
 set -euo pipefail
-HOME_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+HOME_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 KP="python3 $HOME_DIR/kp.py"
-TM=(tmux -L kingpin -f "$HOME_DIR/tmux/kingpin.tmux.conf")
+TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
 
 if [ $# -eq 0 ]; then
   echo "Clients (folders in ~/da_lab/clients):"; $KP clients | sed 's/^/  /'
-  echo; echo "Start one with: kingpin <client>"
+  echo; echo "Start one with: agentdeck <client>"
   exit 0
 fi
 if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
 client="$1"; shift
 cdir="$HOME_DIR/clients/$client"
-if [ ! -f "$cdir/kingpin.json" ]; then
+if [ ! -f "$cdir/agentdeck.json" ]; then
   ws="${KP_WORKSPACES:-$HOME/da_lab/clients}/$client"
   if [ ! -d "$ws" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
   $KP init "$client" >/dev/null
   echo "New client '$client': made a default profile (Recall and superpowers only, no connectors)."
-  echo "Add connectors in $cdir/.mcp.json and kingpin.json when you need them."
+  echo "Add connectors in $cdir/.mcp.json and agentdeck.json when you need them."
 fi
 # Closing the window cuts off any crew still out: say who, and ask first.
 confirm_close() {
@@ -38,14 +44,14 @@ confirm_close() {
   read -r ans; [ "$ans" = y ] || [ "$ans" = Y ] || { echo "left it running"; exit 1; }
 }
 case "${1:-}" in
-  stop) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "kingpin $client stopped" || echo "kingpin $client was not running"; exit 0 ;;
+  stop) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "agentdeck $client stopped" || echo "agentdeck $client was not running"; exit 0 ;;
   restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
   fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift; fresh=1 ;;
 esac
 if [ $# -gt 0 ]; then exec $KP "$1" "$client" "${@:2}"; fi
 
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
-  # Start the kingpin in the client's workspace, so its chat history lives with the client.
+  # Start the agentdeck in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
   $KP mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$($KP workspace "$client")"
@@ -74,6 +80,6 @@ if $KP update-due x; then
   nohup "$HOME_DIR/bin/update" --auto >> "$HOME_DIR/update.log" 2>&1 &
 fi
 if [ -n "${TMUX:-}" ]; then
-  echo "You are inside another tmux. Detach first, or run: TMUX= kingpin $client"; exit 1
+  echo "You are inside another tmux. Detach first, or run: TMUX= agentdeck $client"; exit 1
 fi
 exec "${TM[@]}" attach -t "=$client"

@@ -1,5 +1,5 @@
 ---
-description: Kingpin crew, The Eyes. Reviews code or a branch, read-only, and reports findings ranked by severity.
+description: AgentDeck crew, The Eyes. Reviews code or a branch, read-only, and reports findings ranked by severity.
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: reviewer (The Eyes)

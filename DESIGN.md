@@ -1,14 +1,14 @@
-# Kingpin: a Chief of Staff workspace, design
+# AgentDeck: a Chief of Staff workspace, design
 
 Date: 2026-12-16. Status: approved 2026-12-16.
 
-Names: the tool and the coordinating session are the **kingpin**; the
+Names: the tool and the coordinating session are the **agentdeck**; the
 helper agents it starts are the **crew**.
 
 ## Intent
 
 One terminal window where Anthony works with a "Chief of Staff" Claude
-session for one client at a time. The kingpin talks with him, plans work
+session for one client at a time. The agentdeck talks with him, plans work
 across that client's repos, and hands each piece to a crew member agent
 (a Claude Code subagent). He watches the crew members and approves each step
 without leaving the terminal.
@@ -21,9 +21,9 @@ rules. It does not loosen them.
 
 ## Goals
 
-- `kingpin ooma` opens a tmux window with a fixed three-pane layout and
-  starts the Ooma kingpin.
-- Left half: the kingpin's Claude session. The only pane he types in.
+- `agentdeck ooma` opens a tmux window with a fixed three-pane layout and
+  starts the Ooma agentdeck.
+- Left half: the agentdeck's Claude session. The only pane he types in.
 - Top right: live list of crew members, two lines each: repo, task and
   status (running, done, failed) with elapsed time, then what it is doing
   now (from the hooks: the command it is running or the file it is
@@ -34,13 +34,13 @@ rules. It does not loosen them.
   change's `tasks.md` checkboxes, with the next open task.
 - One profile per client: which MCP servers (tool connectors) are on,
   client rules, and which repo folders belong to the client. Switching
-  client means running `kingpin <other-client>`, in its own tmux session.
+  client means running `agentdeck <other-client>`, in its own tmux session.
 - Looks good: colored pane borders, pane titles, a status bar showing
   the client and how many items are waiting.
 
 ## Non-goals
 
-- Running several clients inside one kingpin.
+- Running several clients inside one agentdeck.
 - Packaging as a plugin (later).
 - Letting crew members run a whole change unattended (rejected: option 2).
 - Cloud or remote agents. Everything runs on this Mac.
@@ -77,7 +77,7 @@ How the top-right pane learns what crew members are doing:
   Claude Code runs itself at set moments (a tool is about to run, a
   crew member starts, a crew member stops). Driven by the harness, so it cannot
   drift because the model forgot to report.
-- B. The kingpin writes status itself. Simplest, but depends on the model
+- B. The agentdeck writes status itself. Simplest, but depends on the model
   remembering every time, so the pane would drift.
 - C. Claude Code "agent teams" split panes. Breaks the fixed layout, is
   experimental, shows raw output not status, crew members cannot start
@@ -87,20 +87,20 @@ Picked A.
 
 ## How it works
 
-### Folder layout (`~/da_lab/tooling/kingpin/`)
+### Folder layout (`~/da_lab/tooling/agentdeck/`)
 
 - `DESIGN.md`: this file.
-- `bin/kingpin`: launcher. `kingpin <client>` attaches to that client's tmux
-  session or creates it. `kingpin` with no argument lists the clients
+- `bin/agentdeck`: launcher. `agentdeck <client>` attaches to that client's tmux
+  session or creates it. `agentdeck` with no argument lists the clients
   (folders under `clients/`) with none marked as default.
-- `tmux/kingpin.tmux.conf`: look and feel. Used only by kingpin sessions
-  (dedicated tmux server socket, `tmux -L kingpin`), so it never changes
+- `tmux/agentdeck.tmux.conf`: look and feel. Used only by agentdeck sessions
+  (dedicated tmux server socket, `tmux -L agentdeck`), so it never changes
   any other tmux use.
 - `hooks/`: hook script(s) that append events to the client's state.
 - `panes/`: the two right-hand renderers (Python, stdlib only, ANSI
   colors, redraw about every 2 seconds, cope with narrow panes).
-- `clients/ooma/`: the Ooma profile and the folder the kingpin starts in.
-  - `CLAUDE.md`: the kingpin role and Ooma rules (below).
+- `clients/ooma/`: the Ooma profile and the folder the agentdeck starts in.
+  - `CLAUDE.md`: the agentdeck role and Ooma rules (below).
   - `.claude/settings.json`: enabled plugins, permission rules, hooks.
   - `.mcp.json`: any extra MCP servers for Ooma (may be empty).
   - `repos.txt` (or a field in settings): the repo roots for Ooma.
@@ -110,13 +110,13 @@ The folder is a local git repo for history. No remote, nothing pushed.
 
 ### Roles
 
-- The kingpin: runs in the left pane, started in `clients/<client>/`. It
+- The agentdeck: runs in the left pane, started in `clients/<client>/`. It
   talks with Anthony, runs the OpenSpec clarify and propose steps with
   him (these need the conversation), keeps track of which change and
   task each repo is on, starts crew members, reads their reports, and checks
   them against the spec's acceptance scenarios. It does not write
   product code itself.
-- A crew member: one crew member per unit of work, started by the kingpin in the
+- A crew member: one crew member per unit of work, started by the agentdeck in the
   background. A unit is one `tasks.md` task, or one research or
   review job, or one read-only lookup (Jira, Datadog, Confluence).
   Build crew members work in a separate git worktree per change, never in the
@@ -128,25 +128,25 @@ The folder is a local git repo for history. No remote, nothing pushed.
 
 - Call: the OpenSpec change folder lives only in the repo's main
   checkout (`<repo>/openspec/changes/<change>/`), uncommitted where the
-  repo does not commit `openspec/`. The kingpin writes the proposal,
+  repo does not commit `openspec/`. The agentdeck writes the proposal,
   design, specs and `tasks.md` there itself during clarify and propose.
   Worktrees never get a copy. Build crew members read and tick `tasks.md` in
   the main checkout by absolute path. The spec pane reads main checkouts
   only, so a change is never counted twice.
 - Call: the Jira key is captured during clarify. When the proposal is
-  approved, the kingpin creates the branch (`type/ticket-short-name`) and
+  approved, the agentdeck creates the branch (`type/ticket-short-name`) and
   its worktree. Each build crew member commits its own task's code in the
   worktree as one Conventional Commit, staging code files only, never
-  `openspec/`. Pushing stays with the kingpin, after Anthony says yes.
-- Call: the kingpin may edit files under `openspec/` in the client's repo
+  `openspec/`. Pushing stays with the agentdeck, after Anthony says yes.
+- Call: the agentdeck may edit files under `openspec/` in the client's repo
   checkouts and its own client folder, and nothing else in the repos.
 
 ### The stop rule across repos (option 1, picked)
 
 Each repo's change stops after every task, as the global rules say.
 Several repos may have a crew member running at the same time. A finished
-task becomes a "Waiting on you" item. Anthony approves in the kingpin pane
-("go on with sms-delivery"), and only then does the kingpin start the
+task becomes a "Waiting on you" item. Anthony approves in the agentdeck pane
+("go on with sms-delivery"), and only then does the agentdeck start the
 crew member for the next task in that change.
 
 ### Actions outside the machine
@@ -156,7 +156,7 @@ change anything outside the machine: no `git push`, no Jira or
 Confluence writes, no Slack or email sends, no AWS changes. A
 PreToolUse hook enforces this for crew members: it blocks the call, tells the
 crew member to put the proposed action in its report instead, and logs a
-"Waiting on you" item. The kingpin then asks Anthony and, after a yes,
+"Waiting on you" item. The agentdeck then asks Anthony and, after a yes,
 does it itself, so the normal permission prompt appears in the left
 pane. Which MCP tools count as writes is decided by tool name (create,
 update, edit, save, send, post, transition, comment, reply, delete,
@@ -168,12 +168,12 @@ override.
 Hook events append one JSON line each to `clients/<client>/state/`.
 Events needed: crew member started (with its task label), crew member used a tool
 (for the "now:" line), crew member stopped (done or failed), a write was
-blocked. The kingpin labels each crew member when it starts one: the Agent
+blocked. The agentdeck labels each crew member when it starts one: the Agent
 call's description and the first line of its prompt carry
 `<repo> / <change> / task <n>: <task name>`, which the hook reads.
 
 Also check whether the stop event carries the crew member's final
-report; if not, the "done:" line shows the task name until the kingpin
+report; if not, the "done:" line shows the task name until the agentdeck
 has read the report.
 
 First build step is a short check of what this Claude Code version's
@@ -188,10 +188,10 @@ choosing a fallback.
   crew member for that change starts, or the change is archived).
 - A proposal is ready for approval (cleared when its first build crew member
   starts).
-- A blocked outside action from a crew member (cleared when the kingpin runs
+- A blocked outside action from a crew member (cleared when the agentdeck runs
   that action, or Anthony clears it).
 - A crew member failed.
-- `kingpin clear <n>` (or similar) clears an item by hand.
+- `agentdeck clear <n>` (or similar) clears an item by hand.
 
 ### Spec progress pane
 
@@ -208,7 +208,7 @@ where to look.
 
 - Plugins: every plugin is off except `recall` and `superpowers`, which
   are on in every profile. Recall is pinned to the FluentStream org for
-  Ooma, and the kingpin checks the org at startup and says so if it is
+  Ooma, and the agentdeck checks the org at startup and says so if it is
   wrong. Mech Memory is off.
 - Connectors (MCP servers) for Ooma: Atlassian (Jira and Confluence,
   current endpoint), Datadog, the Ooma MCP and Slack. They are declared
@@ -220,12 +220,12 @@ where to look.
   Claude Code enforces.
 - The OpenSpec skills in `~/.claude/skills` stay available (they are
   not plugins).
-- Client `CLAUDE.md` holds the kingpin role and how this client's crew
+- Client `CLAUDE.md` holds the agentdeck role and how this client's crew
   works: the repo roots, the Jira project keys and ticket format, that
   OpenSpec changes stay uncommitted (a FluentStream rule, not built
-  into the tool), and that the global rules apply in full. The kingpin
+  into the tool), and that the global rules apply in full. The agentdeck
   briefs each crew member from it, and crew members may read it
-  themselves. Running `kingpin ooma` counts as Anthony naming the
+  themselves. Running `agentdeck ooma` counts as Anthony naming the
   client.
 
 ### What crew members may do without asking
@@ -252,7 +252,7 @@ about once a minute; the rest every few seconds.
   for running, a check for done, an x for failed, a block bar for spec
   progress).
 - Two panes on the right, as sketched below. Pane borders carry titles
-  ("Kingpin: ooma", "Crew", "Waiting on you / Specs"); the active pane
+  ("AgentDeck: ooma", "Crew", "Waiting on you / Specs"); the active pane
   border is colored.
 - Mouse on, so panes can be scrolled and clicked.
 - Finished crew members stay listed, dimmed, until their item is
@@ -263,7 +263,7 @@ about once a minute; the rest every few seconds.
 |                          | CREW                         |
 |                          | * fluentcloud-api . task 2   |
 |                          |   now: running npm test      |
-|   Kingpin: ooma          | v sms-delivery . task 3      |
+|   AgentDeck: ooma          | v sms-delivery . task 3      |
 |   (you talk here)        |   done: retry queue + 4 tests|
 |                          +------------------------------+
 |                          | WAITING ON YOU               |
@@ -281,7 +281,7 @@ about once a minute; the rest every few seconds.
   refresh rate, how many finished crew members to keep.
 - Whether one hook script handles all events or several.
 - Exact write-tool name patterns, as long as the anti-goals hold.
-- Where `kingpin` is put on PATH (for example a link in `~/bin`).
+- Where `agentdeck` is put on PATH (for example a link in `~/bin`).
 
 ## Later (not now)
 
@@ -291,10 +291,10 @@ about once a minute; the rest every few seconds.
 
 ## Update 2026-12-16: dispatcher mode
 
-After the first live run, Anthony wants the kingpin to be only his
+After the first live run, Anthony wants the agentdeck to be only his
 interface to the crew, not a worker he watches.
 
-- The kingpin hands every request to a background crew member at once,
+- The agentdeck hands every request to a background crew member at once,
   replies in one line, and never does or waits on the work itself.
 - It speaks only for issues: blocked, failed, questions, or a finished
   task that needs his go-ahead. It relays his answers to the crew.
@@ -311,29 +311,29 @@ interface to the crew, not a worker he watches.
 `~/repos` is out. Each client's work lives in `~/da_lab/clients/<client>/`:
 `projects/<project>/repos/<repo>` (clones), `projects/<project>/worktrees/
 <repo>/<branch>` (crew working copies) and `projects/<project>/docs/`.
-Kingpin finds a client's workspace by name (override with `workspace` in
-`kingpin.json`), reads specs from every project's repos, and lets crew
+AgentDeck finds a client's workspace by name (override with `workspace` in
+`agentdeck.json`), reads specs from every project's repos, and lets crew
 write only in that workspace's worktrees and OpenSpec change folders.
 Ooma's folder was moved to `~/da_lab/clients/ooma` on 2026-12-16;
 `~/da_lab/fluentstream` is now a link to it so old paths keep working.
 `~/repos` was retired (moved to the Trash).
 
-## Update 2026-12-16: kingpin starts in the client workspace
+## Update 2026-12-16: agentdeck starts in the client workspace
 
-`kingpin <client>` starts Claude in `~/da_lab/clients/<client>`, so the
-kingpin's chat history is kept with the client. The profile is passed in
+`agentdeck <client>` starts Claude in `~/da_lab/clients/<client>`, so the
+agentdeck's chat history is kept with the client. The profile is passed in
 at launch (`--settings`, `--mcp-config`, and the role through
 `--append-system-prompt`, built by `kp.py prompt <client>` with
-KINGPIN.md inlined), not placed in the workspace, so ordinary Claude
-sessions in the client's repos never pick up the kingpin role. Hooks
+AGENTDECK.md inlined), not placed in the workspace, so ordinary Claude
+sessions in the client's repos never pick up the agentdeck role. Hooks
 passed with `--settings` were checked to run.
 
 ## Update 2026-12-17: crew names, cards, easy exit
 
 - Each crew member gets a name (sal, vito, vinnie, rocco...) for its
-  life, given by the kingpin in the prompt header (`crew: <name> / ...`)
+  life, given by the agentdeck in the prompt header (`crew: <name> / ...`)
   or picked by the hook if missing or taken. Anthony refers to crew and
-  their items by name (`rocco go`); the kingpin's own items are `k1`,
+  their items by name (`rocco go`); the agentdeck's own items are `k1`,
   `k2`. Clearing is by name or id.
 - "Waiting on you" shows cards grouped by what is needed: Answer
   (questions, with the crew member's own words), Approve (finished build
@@ -341,7 +341,7 @@ passed with `--settings` were checked to run.
   action), Fix (failure). Each card shows its age, grey to yellow to red,
   and the reply to type.
 - Exit: click the red "exit" in the status bar or press F12 (both ask
-  first), or `kingpin <client> stop`. `kingpin <client> restart` reopens
+  first), or `agentdeck <client> stop`. `agentdeck <client> restart` reopens
   it fresh.
 
 ## Update 2026-12-17: dispatch animation
@@ -376,7 +376,7 @@ applies to helpers exactly as to crew.
 
 Black background in every pane. Pane borders green, the pane you are in
 red, each pane title led by a small green, white and red flag. Status
-bar black with a tricolore KINGPIN badge; messages red.
+bar black with a tricolore AGENTDECK badge; messages red.
 
 ## Update 2026-12-17: the cast
 
@@ -395,16 +395,16 @@ Helper limits follow Claude Code's defaults (3 levels deep, at least 20 at once)
 
 ## Update 2026-12-17: restart safety
 
-Closing the kingpin window cuts off any crew still out. The exit button
+Closing the agentdeck window cuts off any crew still out. The exit button
 and F12 now ask with their names ("vito and sal are still out and will
-be cut off. Exit anyway?"), and so do `kingpin <c> stop` and `restart`.
+be cut off. Exit anyway?"), and so do `agentdeck <c> stop` and `restart`.
 When a window starts fresh, anyone still marked out is marked "lost"
 (red "!" in the Crew pane) and gets a Fix card: `vito retry`.
 
 ## Update 2026-12-17: the head of the family, and talking only to him
 
-The kingpin is now a character, Don Alessandro "Ristretto" Salvatori
-(KINGPIN.md).
+The agentdeck is now a character, Don Alessandro "Ristretto" Salvatori
+(AGENTDECK.md).
 Anthony talks only to him, in plain words; Alessandro matches what he says to
 the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
@@ -426,7 +426,7 @@ names stay in the panes as flavor. Banners are prefixed "Alessandro:".
 ## Update 2026-12-17: stuck detector
 
 A running crew member with no activity (its own or its helpers') for
-`quiet_minutes` (kingpin.json, default 10) gets one Fix card per quiet
+`quiet_minutes` (agentdeck.json, default 10) gets one Fix card per quiet
 stretch, "gone quiet: no activity for 12m", with a banner; replies are
 retry, stop or wait. The board pane checks every second. The card clears
 itself when the crew member moves again or stops. The Crew pane shows
@@ -437,9 +437,9 @@ stopped automatically.
 
 Every banner (only cards make one: finished build tasks, failures,
 questions, blocked actions, quiet crew, Alessandro's own items) is also
-posted as a macOS notification via `osascript`, titled "Kingpin:
+posted as a macOS notification via `osascript`, titled "AgentDeck:
 <client>", so it reaches the boss in another app. Turn off with
-"desktop_notifications": false in kingpin.json. Routine progress posts
+"desktop_notifications": false in agentdeck.json. Routine progress posts
 nothing.
 Notifications go through terminal-notifier (Homebrew) when installed,
 with Ristretto's picture (assets/ristretto.png, drawn with AppKit via
@@ -449,17 +449,17 @@ attachment.
 If terminal-notifier is refused (macOS permission not granted yet), the
 same notification is sent through osascript, so no card is missed.
 
-`bin/make-notifier` builds ~/Applications/Kingpin.app, a copy of
-terminal-notifier named "Kingpin" with Ristretto as its icon (the left side
-of a notification). Kingpin prefers it, then terminal-notifier, then osascript.
+`bin/make-notifier` builds ~/Applications/AgentDeck.app, a copy of
+terminal-notifier named "AgentDeck" with Ristretto as its icon (the left side
+of a notification). AgentDeck prefers it, then terminal-notifier, then osascript.
 The Homebrew terminal-notifier is not kept installed: bin/make-notifier
 fetches the latest one when rebuilding and removes it again.
 
-## Update 2026-12-17: kingpin update
+## Update 2026-12-17: agentdeck update
 
-`kingpin update` (bin/update) upgrades tmux (only while no Kingpin window
+`agentdeck update` (bin/update) upgrades tmux (only while no AgentDeck window
 is open, since a newer tmux client can break a running server's
-controls), rebuilds Kingpin.app when terminal-notifier has a new release,
+controls), rebuilds AgentDeck.app when terminal-notifier has a new release,
 runs the tests and stops if any fail, then reloads the theme and the
 right-hand panes of open windows (the chat pane is left alone). The
 launcher runs it in the background with --auto once a week (stamp in
@@ -476,7 +476,7 @@ is the one tasks.md (then design.md) mentions that shares most words
 with the change name; file paths are skipped. Status comes from
 read-only calls only (`git rev-parse`, `gh pr list`, `gh pr checks`),
 run in the background at most once a minute and cached in
-state/prs.json, so the board never waits on the network. Kingpin never
+state/prs.json, so the board never waits on the network. AgentDeck never
 creates or changes pull requests.
 
 The branch and "PR #n" are terminal hyperlinks (the address stays hidden);
@@ -499,7 +499,7 @@ Selecting text in that pane needs Option-drag.
 
 ## Update 2026-12-17: crew personalities
 
-KINGPIN.md has a crew table: each named crew member's nickname and
+AGENTDECK.md has a crew table: each named crew member's nickname and
 personality (sal the Cigar, vito the Gentleman, vinnie Gold Chain, rocco
 the Muscle, tony Shades, frankie Toothpick, paulie Silver Wings, nicky
 Newsboy, joey the Kid). The head puts it on the second line of each
@@ -519,7 +519,7 @@ in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.
 
 ## Update 2026-12-17: snitches
 
-The head talks full kingpin now (KINGPIN.md "Full kingpin"). Bugs,
+The head talks full agentdeck now (AGENTDECK.md "Full agentdeck"). Bugs,
 errors and failing tests are "snitches"; a fixed one is "sleeping with
 the fishes"; a flaky test is a snitch who keeps changing his story; a
 clean run is "nobody's talking". The crew use the same words. Facts stay
@@ -527,11 +527,11 @@ exact, and the fishes are for bugs only, never people.
 
 ## Update 2026-12-17: continue the last chat
 
-`kingpin <c>` and `restart` start the head with `claude --continue` when
+`agentdeck <c>` and `restart` start the head with `claude --continue` when
 the client's workspace already has a chat (Claude Code keeps it under
 ~/.claude/projects/<workspace path with non-alphanumerics as '-'>), so he
 keeps the conversation, reports included, while loading the current
-role and profile. `kingpin <c> fresh` starts a brand-new chat. Crew who
+role and profile. `agentdeck <c> fresh` starts a brand-new chat. Crew who
 were out are still cut off by a restart; the warning covers that.
 
 ## Update 2026-12-17: scrolling
@@ -586,7 +586,7 @@ no longer sits between the changes still moving.
   makes the branch and worktree himself instead of sending crew.
 - Scouts run on sonnet (`model:` in crew/scout.md); everyone else on
   Claude's default.
-- Go mode (KINGPIN.md): after approval, a change's build tasks run back
+- Go mode (AGENTDECK.md): after approval, a change's build tasks run back
   to back. Ristretto stops and asks on failure, questions, blocks, red
   tests, anything outside the machine or hard to undo (push, deploy,
   merge, migrations, deleting data, real external systems, a task that
@@ -638,7 +638,7 @@ Checked Ristretto's chat and the records from 15:56 on.
   (no new spec since), and only 1 of 10 messages in the voice.
 - Fixed: the handoff now opens with a voice reminder and, when the
   ledger is empty, tells him to fill it and save decisions to Recall
-  now (a continued chat follows its own plain history over KINGPIN.md).
+  now (a continued chat follows its own plain history over AGENTDECK.md).
 - Ristretto edited the guard himself at the boss's request to allow
   read-only `gh api`. It had two holes (a chained `gh pr merge` after a
   `gh api` read passed; `-ftitle=x` without a space passed). Replaced by
@@ -667,7 +667,7 @@ Update: the beef book has its own pane (pane 5, "The beef book"), split from the
   note tells Ristretto one is due: read the whole book, find repeats,
   propose fixes.
 - The hook answers "ask" (the boss confirms) when the head edits any
-  file in the Kingpin folder, by edit tool or by a shell command that
+  file in the AgentDeck folder, by edit tool or by a shell command that
   names the folder for anything but running kp.py.
 
 ## Update 2026-12-17: the boss confirms the head's outward actions

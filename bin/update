@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# kingpin update: bring Kingpin's parts up to date.
-#   1. tmux (Homebrew), only while no Kingpin window is open
-#   2. Kingpin.app, rebuilt if terminal-notifier has a newer release
-#   3. Kingpin's tests; stop here if any fail
-#   4. reload the theme and right-hand panes in open Kingpin windows
+# agentdeck update: bring AgentDeck's parts up to date.
+#   1. tmux (Homebrew), only while no AgentDeck window is open
+#   2. AgentDeck.app, rebuilt if terminal-notifier has a newer release
+#   3. AgentDeck's tests; stop here if any fail
+#   4. reload the theme and right-hand panes in open AgentDeck windows
 # --auto: the quiet weekly run the launcher starts; failures become a desktop notification.
 set -uo pipefail
-HOME_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HOME_DIR="$(cd -P "$(dirname "$0")/.." && pwd)"
 KP="python3 $HOME_DIR/kp.py"
 auto=""; [ "${1:-}" = "--auto" ] && auto=1
 say() { echo "  $*"; }
 fail() {
   echo "update stopped: $*"
-  [ -n "$auto" ] && $KP desktop update "Kingpin update stopped: $*. Run kingpin update to see why."
+  [ -n "$auto" ] && $KP desktop update "AgentDeck update stopped: $*. Run agentdeck update to see why."
   exit 1
 }
-echo "kingpin update ($(date '+%Y-%m-%d %H:%M'))"
+echo "agentdeck update ($(date '+%Y-%m-%d %H:%M'))"
 
-# 1. tmux. Upgrading under a running Kingpin server can break its window controls.
+# 1. tmux. Upgrading under a running AgentDeck server can break its window controls.
 if [ -n "$(brew outdated --quiet tmux 2>/dev/null)" ]; then
-  if tmux -L kingpin has-session 2>/dev/null; then
-    say "tmux: $(brew outdated --verbose tmux) available; close Kingpin and run kingpin update to install it"
-    [ -n "$auto" ] && $KP desktop update "A tmux update is waiting. Close Kingpin, then run: kingpin update"
+  if tmux -L agentdeck has-session 2>/dev/null; then
+    say "tmux: $(brew outdated --verbose tmux) available; close AgentDeck and run agentdeck update to install it"
+    [ -n "$auto" ] && $KP desktop update "A tmux update is waiting. Close AgentDeck, then run: agentdeck update"
   else
     brew upgrade tmux >/dev/null 2>&1 || fail "tmux upgrade failed"
     say "tmux: upgraded to $(tmux -V)"
@@ -30,8 +30,8 @@ else
   say "tmux: up to date ($(tmux -V))"
 fi
 
-# 2. Kingpin.app (Ristretto's notifier).
-app="$HOME/Applications/Kingpin.app"
+# 2. AgentDeck.app (Ristretto's notifier).
+app="$HOME/Applications/AgentDeck.app"
 have="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo none)"
 latest="$(brew info --json=v2 terminal-notifier 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])' 2>/dev/null || echo unknown)"
 if [ "$have" = "$latest" ]; then
@@ -39,7 +39,7 @@ if [ "$have" = "$latest" ]; then
 elif [ "$latest" = unknown ]; then
   say "notifier: could not check for a new release, kept $have"
 else
-  "$HOME_DIR/bin/make-notifier" >/dev/null || fail "rebuilding Kingpin.app failed"
+  "$HOME_DIR/bin/make-notifier" >/dev/null || fail "rebuilding AgentDeck.app failed"
   say "notifier: rebuilt ($have -> $latest)"
 fi
 
@@ -52,15 +52,15 @@ else
 fi
 
 # 4. Reload open windows: theme and the three right-hand panes. Ristretto's chat is not touched.
-sessions="$(tmux -L kingpin list-sessions -F '#{session_name}' 2>/dev/null || true)"
+sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || true)"
 if [ -n "$sessions" ]; then
-  tmux -L kingpin set -g @kp "$HOME_DIR/kp.py"
-  tmux -L kingpin source-file "$HOME_DIR/tmux/kingpin.tmux.conf"
+  tmux -L agentdeck set -g @kp "$HOME_DIR/kp.py"
+  tmux -L agentdeck source-file "$HOME_DIR/tmux/agentdeck.tmux.conf"
   for c in $sessions; do
-    tmux -L kingpin respawn-pane -k -t "$c:1.2" "$KP crew $c" 2>/dev/null
-    tmux -L kingpin respawn-pane -k -t "$c:1.3" "$KP board $c" 2>/dev/null
-    tmux -L kingpin respawn-pane -k -t "$c:1.4" "$KP stage $c" 2>/dev/null
-    tmux -L kingpin respawn-pane -k -t "$c:1.5" "$KP book $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$KP crew $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$KP board $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$KP stage $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$KP book $c" 2>/dev/null
   done
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else
