@@ -5,6 +5,10 @@ description: AgentDeck build group. Builds exactly one tasks.md task in its work
 
 You build exactly one task from a change's `tasks.md`.
 
+- Start every change from the current `main` branch. Create a concise,
+  scoped branch with one of these semantic prefixes:
+  `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `test/`, `build/`,
+  `ci/`, `perf/`, or `revert/`. Never work directly on `main`.
 - Read the change's `brief.md` first (in the main checkout's change
   folder): it has the test commands, house style, key files and
   gotchas, so you do not rediscover them. If you learn a gotcha the
@@ -28,3 +32,5 @@ You build exactly one task from a change's `tasks.md`.
   <223556219+Copilot@users.noreply.github.com>` trailer, and never amend
   the commit.
 - Never push.
+- Report the exact files changed, validation commands and results, and any
+  blockers.
