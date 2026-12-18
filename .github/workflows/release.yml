@@ -83,8 +83,8 @@ jobs:
           downloaded=false
           for attempt in $(seq 1 "$max_attempts"); do
             echo "Locating release archive (attempt $attempt/$max_attempts): $asset_name"
-            asset_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq ".assets[] | select(.name == \"$asset_name\") | .id" \
+            asset_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+              --jq ".assets[] | select(.name == \"$asset_name\") | .id" \
               2>/dev/null || true)"
             asset_endpoint="/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
             if [ -n "$asset_id" ] && gh api \

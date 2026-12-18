@@ -121,11 +121,12 @@ class PackageTest(unittest.TestCase):
             workflow,
         )
         self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
-        self.assertIn('gh release view "$RELEASE_TAG"', workflow)
+        self.assertIn('gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}"', workflow)
         self.assertIn('| .id', workflow)
         self.assertIn('asset_endpoint="/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"', workflow)
         self.assertIn('gh api', workflow)
         self.assertIn('Accept: application/octet-stream', workflow)
+        self.assertNotIn("gh release view", workflow)
         self.assertNotIn("curl --fail", workflow)
         self.assertIn("max_attempts=5", workflow)
         self.assertIn("delay=5", workflow)
