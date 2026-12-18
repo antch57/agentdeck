@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# agentdeck update: bring AgentDeck's parts up to date.
-#   1. tmux (Homebrew), only while no AgentDeck window is open
-#   2. AgentDeck.app, rebuilt if terminal-notifier has a newer release
-#   3. AgentDeck's tests; stop here if any fail
-#   4. reload the theme and right-hand panes in open AgentDeck windows
+# agentdeck update: bring AgentDeck's checkout and runtime parts up to date.
+#   1. fast-forward the checkout when it is clean and has an upstream branch
+#   2. tmux (Homebrew), only while no AgentDeck window is open
+#   3. AgentDeck.app, rebuilt if terminal-notifier has a newer release
+#   4. AgentDeck's tests; stop here if any fail
+#   5. reload the theme and right-hand panes in open AgentDeck windows
 # --auto: the quiet weekly run the launcher starts; failures become a desktop notification.
 set -uo pipefail
 HOME_DIR="$(cd -P "$(dirname "$0")/.." && pwd)"
@@ -17,7 +18,38 @@ fail() {
 }
 echo "agentdeck update ($(date '+%Y-%m-%d %H:%M'))"
 
-# 1. tmux. Upgrading under a running AgentDeck server can break its window controls.
+# 1. AgentDeck source. Never overwrite local work; only fast-forward a clean checkout.
+if git -C "$HOME_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+  branch="$(git -C "$HOME_DIR" symbolic-ref --quiet --short HEAD || true)"
+  if [ -n "$branch" ] && git -C "$HOME_DIR" diff --quiet && git -C "$HOME_DIR" diff --cached --quiet; then
+    if git -C "$HOME_DIR" remote get-url origin >/dev/null 2>&1; then
+      if git -C "$HOME_DIR" fetch --quiet origin "$branch"; then
+        if git -C "$HOME_DIR" merge-base --is-ancestor HEAD "origin/$branch"; then
+          before="$(git -C "$HOME_DIR" rev-parse HEAD)"
+          git -C "$HOME_DIR" merge --ff-only --quiet "origin/$branch" || fail "source update failed"
+          after="$(git -C "$HOME_DIR" rev-parse HEAD)"
+          if [ "$before" = "$after" ]; then
+            say "source: up to date ($branch)"
+          else
+            say "source: updated to $(git -C "$HOME_DIR" rev-parse --short HEAD)"
+          fi
+        else
+          fail "source branch is not a fast-forward of origin/$branch; resolve it manually"
+        fi
+      else
+        say "source: could not contact origin; kept the current checkout"
+      fi
+    else
+      say "source: no origin configured; kept the current checkout"
+    fi
+  else
+    say "source: local changes detected; skipped automatic source update"
+  fi
+else
+  say "source: checkout metadata unavailable; kept the current source"
+fi
+
+# 2. tmux. Upgrading under a running AgentDeck server can break its window controls.
 if [ -n "$(brew outdated --quiet tmux 2>/dev/null)" ]; then
   if tmux -L agentdeck has-session 2>/dev/null; then
     say "tmux: $(brew outdated --verbose tmux) available; close AgentDeck and run agentdeck update to install it"
@@ -30,7 +62,7 @@ else
   say "tmux: up to date ($(tmux -V))"
 fi
 
-# 2. AgentDeck.app (AgentDeck's notifier).
+# 3. AgentDeck.app (AgentDeck's notifier).
 app="$HOME/Applications/AgentDeck.app"
 have="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo none)"
 latest="$(brew info --json=v2 terminal-notifier 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["formulae"][0]["versions"]["stable"])' 2>/dev/null || echo unknown)"
@@ -43,21 +75,21 @@ else
   say "notifier: rebuilt ($have -> $latest)"
 fi
 
-# 3. Tests.
-if out="$(cd "$HOME_DIR" && python3 -m unittest tests.test_kp 2>&1)"; then
+# 4. Tests.
+if out="$(cd "$HOME_DIR" && python3 -m unittest tests.test_agentdeck 2>&1)"; then
   say "tests: $(echo "$out" | grep -E '^Ran' ) ok"
 else
   echo "$out" | grep -E '^(FAIL|ERROR):' | sed 's/^/    /'
   fail "tests failed"
 fi
 
-# 4. Reload open windows: theme and the three right-hand panes. AgentDeck's chat is not touched.
+# 5. Reload open windows: theme and the three right-hand panes. AgentDeck's chat is not touched.
 sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || true)"
 if [ -n "$sessions" ]; then
   tmux -L agentdeck set -g @agentdeck "$HOME_DIR/agentdeck.py"
   tmux -L agentdeck source-file "$HOME_DIR/tmux/agentdeck.tmux.conf"
   for c in $sessions; do
-    tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK crew $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK sub_agents $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$AGENTDECK board $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK stage $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK book $c" 2>/dev/null

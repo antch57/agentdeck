@@ -3,20 +3,20 @@
 Date: 2026-12-16. Status: approved 2026-12-16.
 
 Names: the tool and the coordinating session are **AgentDeck**; the helper
-agents it starts are the **crew**.
+agents it starts are the **subagent**.
 
 ## Intent
 
 One terminal window where the user works with a coordinating Claude session
 for one client at a time. AgentDeck communicates with the user, plans work
-across that client's repos, and hands each piece to a crew member agent
-(a Claude Code subagent). He watches the crew members and approves each step
+across that client's repos, and hands each piece to a subagent member agent
+(a Claude Code subagent). He watches the subagent members and approves each step
 without leaving the terminal.
 
 The existing global rules in `~/.claude/CLAUDE.md` have worked well and
 stay exactly as they are: design first with OpenSpec, one task then stop,
 ask before every push, AWS read-only only, no `openspec/` in commits.
-This workspace adds parallel crew members and a live view on top of those
+This workspace adds parallel subagent members and a live view on top of those
 rules. It does not loosen them.
 
 ## Goals
@@ -24,7 +24,7 @@ rules. It does not loosen them.
 - `agentdeck <client>` opens a tmux window with a fixed pane layout and
   starts that client's agentdeck.
 - Left half: the agentdeck's Claude session. The only pane he types in.
-- Top right: live list of crew members, two lines each: repo, task and
+- Top right: live list of subagent members, two lines each: repo, task and
   status (running, done, failed) with elapsed time, then what it is doing
   now (from the hooks: the command it is running or the file it is
   editing). When it finishes, the second line becomes its one-line
@@ -42,17 +42,17 @@ rules. It does not loosen them.
 
 - Running several clients inside one agentdeck.
 - Packaging as a plugin (later).
-- Letting crew members run a whole change unattended (rejected: option 2).
+- Letting subagent members run a whole change unattended (rejected: option 2).
 - Cloud or remote agents. Everything runs on this Mac.
 - Changing the global `~/.claude/CLAUDE.md` or global settings.
 
 ## Anti-goals (would make this a failure even if it works)
 
-- A crew member changes something outside the machine (Jira, Slack, git
+- A subagent member changes something outside the machine (Jira, Slack, git
   push, AWS) without Anthony saying yes first.
-- The panes show something that is not true (a crew member listed as running
+- The panes show something that is not true (a subagent member listed as running
   after it stopped, a task shown done that is not ticked).
-- A crew member for one client can touch another client's repos or tools.
+- A subagent member for one client can touch another client's repos or tools.
 - Client-specific services are not enabled unless they are explicitly
   configured in that client's profile.
 
@@ -72,17 +72,17 @@ rules. It does not loosen them.
 
 ## Approaches considered
 
-How the top-right pane learns what crew members are doing:
+How the top-right pane learns what subagent members are doing:
 
 - A. Claude Code hooks write status files (picked). Hooks are scripts
   Claude Code runs itself at set moments (a tool is about to run, a
-  crew member starts, a crew member stops). Driven by the harness, so it cannot
+  subagent member starts, a subagent member stops). Driven by the harness, so it cannot
   drift because the model forgot to report.
 - B. The agentdeck writes status itself. Simplest, but depends on the model
   remembering every time, so the pane would drift.
 - C. Claude Code "agent teams" split panes. Breaks the fixed layout, is
-  experimental, shows raw output not status, crew members cannot start
-  crew members.
+  experimental, shows raw output not status, subagent members cannot start
+  subagent members.
 
 Picked A.
 
@@ -114,14 +114,14 @@ The folder is a local git repo for history. No remote, nothing pushed.
 - The agentdeck: runs in the left pane, started in `clients/<client>/`. It
   talks with Anthony, runs the OpenSpec clarify and propose steps with
   him (these need the conversation), keeps track of which change and
-  task each repo is on, starts crew members, reads their reports, and checks
+  task each repo is on, starts subagent members, reads their reports, and checks
   them against the design's acceptance scenarios. It does not write
   product code itself.
-- A crew member: one crew member per unit of work, started by the agentdeck in the
+- A subagent member: one subagent member per unit of work, started by the agentdeck in the
   background. A unit is one `tasks.md` task, or one research or
   review job, or one read-only lookup (Jira, Datadog, Confluence).
-  Build crew members work in a separate git worktree per change, never in the
-  main checkout, at `~/repos/.worktrees/<repo>/<branch>`. A build crew member
+  Build subagent members work in a separate git worktree per change, never in the
+  main checkout, at `~/repos/.worktrees/<repo>/<branch>`. A build subagent member
   does its one task with test-driven development, verifies, ticks the
   box in `tasks.md`, and stops with a short report.
 
@@ -131,12 +131,12 @@ The folder is a local git repo for history. No remote, nothing pushed.
   checkout (`<repo>/openspec/changes/<change>/`), uncommitted where the
   repo does not commit `openspec/`. The agentdeck writes the proposal,
   design, specs and `tasks.md` there itself during clarify and propose.
-  Worktrees never get a copy. Build crew members read and tick `tasks.md` in
+  Worktrees never get a copy. Build subagent members read and tick `tasks.md` in
   the main checkout by absolute path. The design pane reads main checkouts
   only, so a change is never counted twice.
 - Call: the Jira key is captured during clarify. When the proposal is
   approved, the agentdeck creates the branch (`type/ticket-short-name`) and
-  its worktree. Each build crew member commits its own task's code in the
+  its worktree. Each build subagent member commits its own task's code in the
   worktree as one Conventional Commit, staging code files only, never
   `openspec/`. Pushing stays with the agentdeck, after Anthony says yes.
 - Call: the agentdeck may edit files under `openspec/` in the client's repo
@@ -145,18 +145,18 @@ The folder is a local git repo for history. No remote, nothing pushed.
 ### The stop rule across repos (option 1, picked)
 
 Each repo's change stops after every task, as the global rules say.
-Several repos may have a crew member running at the same time. A finished
+Several repos may have a subagent member running at the same time. A finished
 task becomes a "Waiting on you" item. Anthony approves in the agentdeck pane
 ("go on with sms-delivery"), and only then does the agentdeck start the
-crew member for the next task in that change.
+subagent member for the next task in that change.
 
 ### Actions outside the machine
 
-Crew members may read anything their client's tools allow. They may not
+Sub-agent members may read anything their client's tools allow. They may not
 change anything outside the machine: no `git push`, no Jira or
 Confluence writes, no Slack or email sends, no AWS changes. A
-PreToolUse hook enforces this for crew members: it blocks the call, tells the
-crew member to put the proposed action in its report instead, and logs a
+PreToolUse hook enforces this for subagent members: it blocks the call, tells the
+subagent member to put the proposed action in its report instead, and logs a
 "Waiting on you" item. The agentdeck then asks Anthony and, after a yes,
 does it itself, so the normal permission prompt appears in the left
 pane. Which MCP tools count as writes is decided by tool name (create,
@@ -167,31 +167,31 @@ override.
 ### Status data (hooks)
 
 Hook events append one JSON line each to `clients/<client>/state/`.
-Events needed: crew member started (with its task label), crew member used a tool
-(for the "now:" line), crew member stopped (done or failed), a write was
-blocked. The agentdeck labels each crew member when it starts one: the Agent
+Events needed: subagent member started (with its task label), subagent member used a tool
+(for the "now:" line), subagent member stopped (done or failed), a write was
+blocked. The agentdeck labels each subagent member when it starts one: the Agent
 call's description and the first line of its prompt carry
 `<repo> / <change> / task <n>: <task name>`, which the hook reads.
 
-Also check whether the stop event carries the crew member's final
+Also check whether the stop event carries the subagent member's final
 report; if not, the "done:" line shows the task name until the agentdeck
 has read the report.
 
 First build step is a short check of what this Claude Code version's
 hooks actually provide (which events fire for background subagents,
-and whether a crew member's start and stop can be tied to its label). If a
+and whether a subagent member's start and stop can be tied to its label). If a
 needed event is missing, stop and bring it back to Anthony before
 choosing a fallback.
 
 ### "Waiting on you" items
 
-- A crew member finished a task: waiting for "go on" (cleared when the next
-  crew member for that change starts, or the change is archived).
-- A proposal is ready for approval (cleared when its first build crew member
+- A subagent member finished a task: waiting for "go on" (cleared when the next
+  subagent member for that change starts, or the change is archived).
+- A proposal is ready for approval (cleared when its first build subagent member
   starts).
-- A blocked outside action from a crew member (cleared when the agentdeck runs
+- A blocked outside action from a subagent member (cleared when the agentdeck runs
   that action, or Anthony clears it).
-- A crew member failed.
+- A subagent member failed.
 - `agentdeck clear <n>` (or similar) clears an item by hand.
 
 ### Spec progress pane
@@ -216,12 +216,12 @@ by default or the location selected in `.agentdeck/config.json`.
   Claude Code enforces.
 - The OpenSpec skills in `~/.claude/skills` stay available (they are
   not plugins).
-- Client `CLAUDE.md` holds the agentdeck role and how this client's crew
+- Client `CLAUDE.md` holds the agentdeck role and how this client's subagent
   works: the repo roots, project conventions, and the global rules. The agentdeck
-  briefs each crew member from it, and crew members may read it
+  briefs each subagent member from it, and subagent members may read it
   themselves. Running `agentdeck <client>` counts as naming the client.
 
-### What crew members may do without asking
+### What subagent members may do without asking
 
 - Read anything, anywhere, including read-only tools and read-only AWS
   (`fsprod-read`).
@@ -245,15 +245,15 @@ about once a minute; the rest every few seconds.
   for running, a check for done, an x for failed, a block bar for design
   progress).
 - Two panes on the right, as sketched below. Pane borders carry titles
-  ("AgentDeck: acme", "Crew", "Waiting on you / Specs"); the active pane
+  ("AgentDeck: acme", "Sub-agent", "Waiting on you / Specs"); the active pane
   border is colored.
 - Mouse on, so panes can be scrolled and clicked.
-- Finished crew members stay listed, dimmed, until their item is
+- Finished subagent members stay listed, dimmed, until their item is
   cleared.
 
 ```
 +--------------------------+------------------------------+
-|                          | CREW                         |
+|                          | SUBAGENT                         |
 |                          | * example-api . task 2       |
 |                          |   now: running npm test      |
 |   AgentDeck: acme         | v sms-delivery . task 3      |
@@ -271,7 +271,7 @@ about once a minute; the rest every few seconds.
 ## Left to the build
 
 - Exact file formats for state, the renderer's colors and spacing,
-  refresh rate, how many finished crew members to keep.
+  refresh rate, how many finished subagent members to keep.
 - Whether one hook script handles all events or several.
 - Exact write-tool name patterns, as long as the anti-goals hold.
 - Where `agentdeck` is put on PATH (for example a link in `~/bin`).
@@ -285,27 +285,27 @@ about once a minute; the rest every few seconds.
 ## Update 2026-12-16: dispatcher mode
 
 After the first live run, Anthony wants the agentdeck to be only his
-interface to the crew, not a worker he watches.
+interface to the subagent, not a worker he watches.
 
-- The agentdeck hands every request to a background crew member at once,
+- The agentdeck hands every request to a background subagent member at once,
   replies in one line, and never does or waits on the work itself.
 - It speaks only for issues: blocked, failed, questions, or a finished
-  task that needs his go-ahead. It relays his answers to the crew.
+  task that needs his go-ahead. It relays his answers to the subagent.
 - When a change or job wraps up it gives a high-level summary, one line
   per task, built from `agentdeck.py summary <client>`.
-- The OpenSpec clarify and propose steps move to a design crew member,
+- The OpenSpec clarify and propose steps move to a design subagent member,
   which returns its questions (`RESULT: questions - ...`) as items.
   Approval before build is unchanged.
-- The Crew pane shows each running crew member's last three actions.
+- The Sub-agent pane shows each running subagent member's last three actions.
 - A new "Waiting on you" item flashes a tmux banner.
 
 ## Update 2026-12-16: client workspaces
 
 `~/repos` is out. Each client's work lives in `~/da_lab/clients/<client>/`:
 `projects/<project>/repos/<repo>` (clones), `projects/<project>/worktrees/
-<repo>/<branch>` (crew working copies) and `projects/<project>/docs/`.
+<repo>/<branch>` (subagent working copies) and `projects/<project>/docs/`.
 AgentDeck finds a client's workspace by name (override with `workspace` in
-`agentdeck.json`), reads specs from every project's repos, and lets crew
+`agentdeck.json`), reads specs from every project's repos, and lets subagent
 write only in that workspace's worktrees and OpenSpec change folders.
 Client workspaces are configurable through `AGENTDECK_WORKSPACES` or
 `.agentdeck/config.json`; no repository or organization paths are built in.
@@ -320,15 +320,15 @@ AGENTDECK.md inlined), not placed in the workspace, so ordinary Claude
 sessions in the client's repos never pick up the agentdeck role. Hooks
 passed with `--settings` were checked to run.
 
-## Update 2026-12-17: crew names, cards, easy exit
+## Update 2026-12-17: subagent names, cards, easy exit
 
-- Each crew member gets a name (sal, vito, vinnie, rocco...) for its
-  life, given by the agentdeck in the prompt header (`crew: <name> / ...`)
-  or picked by the hook if missing or taken. Anthony refers to crew and
-  their items by name (`rocco go`); the agentdeck's own items are `k1`,
+- Each subagent member gets a name (alpha, bravo, charlie, delta...) for its
+  life, given by the agentdeck in the prompt header (`subagent: <name> / ...`)
+  or picked by the hook if missing or taken. Anthony refers to subagent and
+  their items by name (`delta go`); the agentdeck's own items are `k1`,
   `k2`. Clearing is by name or id.
 - "Waiting on you" shows cards grouped by what is needed: Answer
-  (questions, with the crew member's own words), Approve (finished build
+  (questions, with the subagent member's own words), Approve (finished build
   task, with the next task it would start), Allow (blocked outside
   action), Fix (failure). Each card shows its age, grey to yellow to red,
   and the reply to type.
@@ -338,9 +338,9 @@ passed with `--settings` were checked to run.
 
 ## Update 2026-12-17: dispatch animation
 
-When a crew member starts, the hook opens a tmux pop-up (`agentdeck.py
-dispatch`) for about three seconds: a terminal animation of a crew member
-at a workstation and another moving a work item, with the crew member's
+When a subagent member starts, the hook opens a tmux pop-up (`agentdeck.py
+dispatch`) for about three seconds: a terminal animation of a subagent member
+at a workstation and another moving a work item, with the subagent member's
 name, a status line and the job. It closes by itself
 or on any key, and never blocks the hook.
 
@@ -350,47 +350,47 @@ car rolls across), count (counting the take) and espresso (a review session).
 ## Update 2026-12-17: animation moves to a corner pane
 
 The pop-up got in the way (it took the keyboard). The animation now
-lives in a fourth pane, bottom right, "The crew at work" (`agentdeck.py stage`):
-it loops the running crew's scenes, rotating between crew members every
+lives in a fourth pane, bottom right, "The subagent at work" (`agentdeck.py stage`):
+it loops the running subagent's scenes, rotating between subagent members every
 few seconds, and shows an idle social-club frame when nobody is out.
 
-## Update 2026-12-17: crew can bring in helpers
+## Update 2026-12-17: subagent can bring in helpers
 
-Crew members may start helpers (Claude Code allows three levels below
+Sub-agent members may start helpers (Claude Code allows three levels below
 the main session) for parallel pieces of their own task or research.
-Helpers are named after their crew member (`sal II`, `sal III`, numbered in order across all levels), shown
-indented under it in the Crew pane, counted in the corner pane, and
-make no cards: they report to their crew member. A helper's blocked
-outside action becomes a card under its crew member's name. The guard
-applies to helpers exactly as to crew.
+Helpers are named after their subagent member (`alpha II`, `alpha III`, numbered in order across all levels), shown
+indented under it in the Sub-agent pane, counted in the corner pane, and
+make no cards: they report to their subagent member. A helper's blocked
+outside action becomes a card under its subagent member's name. The guard
+applies to helpers exactly as to subagent.
 
-## Update 2026-12-17: Italian theme
+## Update 2026-12-17: terminal theme
 
-Black background in every pane. Pane borders green, the pane you are in
-red, each pane title led by a small green, white and red flag. Status
-bar black with a tricolore AGENTDECK badge; messages red.
+Black background in every pane. Pane borders use contrasting colors, with
+the active pane highlighted. Status bar black with an AGENTDECK badge;
+messages use the same high-contrast palette.
 
 ## Update 2026-12-17: the cast
 
-Each named crew member has their own look, color, role label and lines:
+Each named subagent member has their own look, color, role label and lines:
 build, planner, coordinator, implementer, review, tester, maintainer,
 analyst and researcher. Others get a generic figure in a rotating color.
 They appear, in their color, in every scene of the corner pane, and
-their name is colored to match in the Crew pane. Helpers (sal II, sal III) look
+their name is colored to match in the Sub-agent pane. Helpers (alpha II, alpha III) look
 like their user.
 
-Helpers of helpers (third level) show nested under their helper (sal IV),
-and their blocked actions file under the top crew member.
+Helpers of helpers (third level) show nested under their helper (alpha IV),
+and their blocked actions file under the top subagent member.
 
 Helper limits follow Claude Code's defaults (3 levels deep, at least 20 at once); profiles set neither.
 
 ## Update 2026-12-17: restart safety
 
-Closing the agentdeck window cuts off any crew still out. The exit button
-and F12 now ask with their names ("vito and sal are still out and will
+Closing the agentdeck window cuts off any subagent still out. The exit button
+and F12 now ask with their names ("bravo and alpha are still out and will
 be cut off. Exit anyway?"), and so do `agentdeck <c> stop` and `restart`.
 When a window starts fresh, anyone still marked out is marked "lost"
-(red "!" in the Crew pane) and gets a Fix card: `vito retry`.
+(red "!" in the Sub-agent pane) and gets a Fix card: `bravo retry`.
 
 ## Update 2026-12-17: the coordinator, and talking only to the coordinator
 
@@ -398,35 +398,35 @@ The agentdeck is now a neutral coordinator (AGENTDECK.md).
 The user talks only to AgentDeck, in plain words; AgentDeck matches what is said to
 the right job using the board, and asks one short question when it is
 ambiguous. Cards carry stable numbers (#1, #2) that never shift when
-others clear; replies read `3 go`, and `clear` takes the number. Crew
+others clear; replies read `3 go`, and `clear` takes the number. Sub-agent
 names stay in the panes as identifiers. Banners are prefixed "AgentDeck:".
 
 ## Update 2026-12-17: fixes from the first real run
 
-- Crew hand their final report back through the SubagentHandback tool,
+- Sub-agent hand their final report back through the SubagentHandback tool,
   so their last message can be empty. The hook now records that report
   and reads the RESULT line from it; before, questions and failures
   showed as "done" and made no card.
 - Claude Code's own background helpers (third-person progress summaries)
   fire SubagentStop with no start. A stop with no start and no RESULT
-  line is now ignored instead of becoming a phantom crew member.
-- Helper failures no longer flash a banner; they report to their crew
+  line is now ignored instead of becoming a phantom subagent member.
+- Helper failures no longer flash a banner; they report to their subagent
   member.
 
 ## Update 2026-12-17: stuck detector
 
-A running crew member with no activity (its own or its helpers') for
+A running subagent member with no activity (its own or its helpers') for
 `quiet_minutes` (agentdeck.json, default 10) gets one Fix card per quiet
 stretch, "gone quiet: no activity for 12m", with a banner; replies are
 retry, stop or wait. The board pane checks every second. The card clears
-itself when the crew member moves again or stops. The Crew pane shows
+itself when the subagent member moves again or stops. The Sub-agent pane shows
 "(quiet 6m)" in yellow from 5 minutes and red at the limit. Nothing is
 stopped automatically.
 
 ## Update 2026-12-17: desktop notifications
 
 Every banner (only cards make one: finished build tasks, failures,
-questions, blocked actions, quiet crew, and AgentDeck's own items) is also
+questions, blocked actions, quiet subagent, and AgentDeck's own items) is also
 posted as a macOS notification via `osascript`, titled "AgentDeck:
 <client>", so it reaches the user in another app. Turn off with
 "desktop_notifications": false in agentdeck.json. Routine progress posts
@@ -476,41 +476,40 @@ Terminal.app ignores terminal hyperlinks, so the board pane turns on mouse
 reporting and opens the link under a left click itself (`open <url>`).
 Selecting text in that pane needs Option-drag.
 
-## Update 2026-12-17: resumed crew, the head's name pick, tab title
+## Update 2026-12-17: resumed subagent, the head's name pick, tab title
 
 - When the head relays an answer with SendMessage, the same agent starts
-  again with no launch. It used to show as a new, unlabeled crew member
+  again with no launch. It used to show as a new, unlabeled subagent member
   with a different name, and its answered question card stayed up. Now a
-  repeat start keeps the crew member's name and job and clears its
+  repeat start keeps the subagent member's name and job and clears its
   earlier stop cards; each stop gets its own card key.
 - The head picks free names with `agentdeck.py names`; that pick is honored
   unless the name is out on a job right now (old cards no longer block it).
 - The terminal tab is titled "AgentDeck: <client>" (tmux set-titles).
 
-## Update 2026-12-17: crew personalities
+## Update 2026-12-17: subagent personalities
 
-AGENTDECK.md has a crew table: each named crew member's role label and
+AGENTDECK.md has a subagent table: each named subagent member's role label and
 communication style. The head puts it on the second line of each brief;
-crew report in a clear professional style with facts plain; the head passes
-reports on in its own voice. vito's
-nickname changed from "the Don" to "the Gentleman" so it does not clash
-with the head.
+subagent report in a clear professional style with facts plain; the head passes
+reports on in its own voice. bravo's
+nickname changed to a neutral default so it does not clash with the head.
 
 ## Update 2026-12-17: questions survive the next start
 
-The next crew member starting in a change used to clear every stop card
-of that change; with crew working side by side it swept away an
-unanswered question (gino's, 13 seconds after he asked). Now it clears
+The next subagent member starting in a change used to clear every stop card
+of that change; with subagent working side by side it swept away an
+unanswered question (november's, 13 seconds after he asked). Now it clears
 only finished (done) cards; questions and failures stay until cleared.
-A crew member whose question or failure card is gone shows as settled
-in the Crew pane ("- answered:" / "- handled:") instead of "?" forever.
+A subagent member whose question or failure card is gone shows as settled
+in the Sub-agent pane ("- answered:" / "- handled:") instead of "?" forever.
 
 ## Update 2026-12-17: issues
 
 The coordinator uses the neutral communication guidance in AGENTDECK.md.
 Bugs, errors, and failing tests are "issues"; fixed work is reported as
 fixed; flaky tests are identified explicitly; and clean runs are reported
-as verified. The crew use the same clear terminology. Facts stay exact.
+as verified. The subagent use the same clear terminology. Facts stay exact.
 
 ## Update 2026-12-17: continue the last chat
 
@@ -518,12 +517,12 @@ as verified. The crew use the same clear terminology. Facts stay exact.
 the client's workspace already has a chat (Claude Code keeps it under
 ~/.claude/projects/<workspace path with non-alphanumerics as '-'>), so he
 keeps the conversation, reports included, while loading the current
-role and profile. `agentdeck <c> fresh` starts a brand-new chat. Crew who
+role and profile. `agentdeck <c> fresh` starts a brand-new chat. Sub-agent who
 were out are still cut off by a restart; the warning covers that.
 
 ## Update 2026-12-17: scrolling
 
-The Crew and board panes redraw every second, so terminal scrollback
+The Sub-agent and board panes redraw every second, so terminal scrollback
 cannot help. Both panes now turn on mouse reporting and scroll with the
 wheel (3 lines a notch). When the content is longer than the pane, a
 grey line at the bottom says how many lines are below, and one at the
@@ -537,41 +536,41 @@ unticked tasks, with next task and code line) first, then SPECS DONE
 (every task ticked; one line each plus its code line), so finished work
 no longer sits between the changes still moving.
 
-## Update 2026-12-17: teams, crew roles and the feedback book
+## Update 2026-12-17: teams, subagent roles and the feedback book
 
-- Crew roles are Claude Code custom agent types, loaded at start with
+- Sub-agent roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
   sub_agents/<group>/AGENT.md (frontmatter: description, disallowedTools)
   plus sub_agents/<group>/GUIDE.md, the shared sub_agents/RULES.md, and the
   group table. Groups: design (Design:
-  vito, nicky), build (Build: rocco, frankie, sal, gino, benny, dom,
-  luca), review (Review: tony, paulie; no edit tools), research (Research:
-  vinnie, joey; no edit tools). Extras (carmine, sonny, mikey, fredo,
-  santino) are borrowed by any team. `agentdeck.py names <client> <role>`
-  lists free names, team first. Briefs no longer repeat the crew rules
+  bravo, hotel), build (Build: delta, foxtrot, alpha, november, oscar, mike,
+  lima), review (Review: echo, golf; no edit tools), research (Research:
+  charlie, india; no edit tools). Extras (juliet, kilo, papa, quebec,
+  romeo) are borrowed by any team. `agentdeck.py names <client> <role>`
+  lists free names, team first. Briefs no longer repeat the subagent rules
   (they were about 3,400 characters each, rules pasted 26 of 27 times).
-  The Crew pane shows the role before the repo. Superpowers skills stay
+  The Sub-agent pane shows the role before the repo. Superpowers skills stay
   the method; the role files only name which one to use. Note: a
   review or research still has Bash, so "read-only" there is a rule, not
   a lock.
-- The feedback book: crew record beefs about another's work with
+- The feedback book: sub-agents record feedback about another's work with
   `agentdeck.py feedback <client> <from> <against> "<text>"`, answer with
   `feedback-reply`, AgentDeck settles with `settle`. Stored in
-  state/beefs.jsonl. The fun corner (pane 4, now 19 lines) shows a
-  stare-down for 45 seconds after a new feedback, and the open beefs under
+  state/feedback_items.jsonl. The fun corner (pane 4, now 19 lines) shows a
+  feedback highlight for 45 seconds after a new feedback, and the open feedback items under
   the animation. Flavor only: movie-level heat, never changes the work.
 
 ## Update 2026-12-17: speed
 
-- Helper cap: a crew member (or helper) gets at most 3 helpers for the
-  whole job; the hook refuses a fourth (no card, the crew member just
+- Helper cap: a subagent member (or helper) gets at most 3 helpers for the
+  whole job; the hook refuses a fourth (no card, the subagent member just
   does the rest). Today 3 jobs brought in 15 helpers.
-- brief.md: the design crew writes builders' working notes in the change
+- brief.md: the design subagent writes builders' working notes in the change
   folder (test commands and baseline, house style, key files, gotchas);
   builders read it first and may add a Gotchas line. OpenSpec's design
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
-  makes the branch and worktree himself instead of sending crew.
+  makes the branch and worktree himself instead of sending subagent.
 - Scouts run on sonnet (`model:` in sub_agents/research.md); everyone else on
   Claude's default.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
@@ -599,28 +598,28 @@ THREADS section between Waiting on you and the specs:
 "[ ]" per open thread with its age, "[✓]" for one closed in the last day.
 The SessionStart hook still hands the open threads to the head.
 
-## Update 2026-12-17: crew must go out as a role; the feedback round
+## Update 2026-12-17: subagent must go out as a role; the feedback round
 
 After the restart the head (continuing his long chat) still sent 7 of 8
-crew as general-purpose, so they never got the role rules or the feedback
-book. The hook now refuses a head launch whose first line is a crew
+subagent as general-purpose, so they never got the role rules or the feedback
+book. The hook now refuses a head launch whose first line is a subagent
 header unless subagent_type is a role, and names the role to use.
-Helpers and non-crew agents are unaffected. sub_agents/RULES.md replaces "keep
+Helpers and non-subagent agents are unaffected. sub_agents/RULES.md replaces "keep
 it occasional" with a feedback round before every RESULT line: read the
 book, answer what is aimed at you, file one new feedback about someone
 else's work (style counts), pass only if you saw none.
 
-Update: the feedback round now files a new feedback only when something really bugged the crew member (about one job in four), not every job; answering beefs aimed at you is still every job.
+Update: the feedback round now files a new feedback only when a job reveals a real issue (about one job in four), not every job; answering feedback aimed at you is still every job.
 
 ## Update 2026-12-17: first review after the roles restart
 
 Checked AgentDeck's chat and the records from 15:56 on.
-- Working: every crew launch used a role (review, build, research);
+- Working: every subagent launch used a role (review, build, research);
   briefs 2.3 to 2.6k characters (down from about 3.4k); helper cap held
   (the 4 and 5 helper jobs were before it); the research ran on
   claude-sonnet-5-5, everyone else on the default; the SessionStart
   handoff reached him.
-- Not yet: no beefs, no ledger notes, no change briefs
+- Not yet: no feedback_items, no ledger notes, no change briefs
   (no new design since), and only 1 of 10 messages in the voice.
 - Fixed: the handoff now opens with a voice reminder and, when the
   ledger is empty, tells him to fill it
@@ -632,24 +631,24 @@ Checked AgentDeck's chat and the records from 15:56 on.
   own. He also made the review role invoke the code review skill
   first; kept.
 
-Update: five role crew ran the feedback round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another crew member's work, a design or brief that misled, working around their style), allows a feedback at a whole team, and says someone has to go first.
+Update: five role subagent ran the feedback round after the restart, found the book empty and all passed. The round now names the jobs that always count (fixing or reviewing another subagent member's work, a design or brief that misled, working around their style), allows a feedback at a whole team, and says someone has to go first.
 
-Update: the first feedback (sal vs nicky, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled beefs now stay in the book for a day, greyed and marked settled; the header counts both.
+Update: the first feedback (alpha vs hotel, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled feedback items now stay in the book for a day, greyed and marked settled; the header counts both.
 
 Update: the feedback book is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
 
-Update: the feedback book has its own pane (pane 5, "The feedback book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-feedback stare-down only.
+Update: the feedback book has its own pane (pane 5, "The feedback book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-feedback highlight only.
 
 ## Update 2026-12-17: the feedback book teaches
 
-- Crew write feedback as the real issue first (file, task, line or commit,
+- Sub-agent write feedback as the real issue first (file, task, line or commit,
   what it should have been), followed by relevant context.
 - `agentdeck.py settle <c> <n> <note|brief|rule|nothing> "<lesson>"` records
   what the feedback taught; the book shows "taught <where>: <lesson>" under
   a settled feedback. Note and brief lessons AgentDeck applies himself;
   rule lessons go to the user as a card and are applied only on go.
-- Sit-downs: when a week has passed since the last (`agentdeck.py sitdown`
-  marks it) and 3 or more beefs were settled since, the start-of-chat
+- Review sessions: when a week has passed since the last (`agentdeck.py review-session`
+  marks it) and 3 or more feedback items were settled since, the start-of-chat
   note tells AgentDeck one is due: read the whole book, find repeats,
   propose fixes.
 - The hook answers "ask" (the user confirms) when the head edits any
@@ -660,12 +659,12 @@ Update: the feedback book has its own pane (pane 5, "The feedback book"), split 
 
 AgentDeck runs in auto mode, where Claude Code's classifier can approve
 a push or a connector write without the user. The hook now answers
-"ask" for the head (never the crew, who stay blocked) on: anything the
-crew guard would block (git push in any form, GitHub writes, connector
+"ask" for the head (never the subagent, who stay blocked) on: anything the
+subagent guard would block (git push in any form, GitHub writes, connector
 writes, AWS changes, HTTP writes, installs, migrations, infrastructure),
 deleting branches or worktrees, hard resets, git clean -f, and edits to
 repo code or worktrees outside openspec changes. Checked: a hook "ask"
 prompts in auto mode (docs) and beats a matching allow rule (tested
 with claude -p: the write was refused, not allowed).
 Also fixed: the push block only matched "git push"; "git -C <repo>
-push" and other forms slipped past for crew too.
+push" and other forms slipped past for subagent too.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agentdeck <client>          open (or return to) that client's agentdeck window
 # agentdeck <client> wait ... add a "Waiting on you" item
-# agentdeck <client> clear X  clear items by crew name, agentdeck id (k1) or "all"
+# agentdeck <client> clear X  clear items by sub-agent name, agentdeck id (k1) or "all"
 # agentdeck <client> stop     close that client's agentdeck window
 # agentdeck <client> restart  close it and open it again (AgentDeck picks up his last chat)
 # agentdeck <client> fresh    close it and open it with a brand-new chat
@@ -38,7 +38,7 @@ if [ ! -f "$cdir/agentdeck.json" ]; then
   echo "New client '$client': made a default profile (superpowers only, no connectors)."
   echo "Add connectors in $cdir/.mcp.json and agentdeck.json when you need them."
 fi
-# Closing the window cuts off any crew still out: say who, and ask first.
+# Closing the window cuts off any sub-agents still out: say who, and ask first.
 confirm_close() {
   "${TM[@]}" has-session -t "=$client" 2>/dev/null || return 0
   out="$($AGENTDECK out "$client" | paste -sd, - | sed 's/,/, /g')"
@@ -63,12 +63,12 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   start="$AGENTDECK launch-head $client '$prompt'${fresh:+ --fresh}"
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T ": $client"
-  "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$AGENTDECK crew $client"
-  "${TM[@]}" select-pane -t "$client:1.2" -T "Crew"
+  "${TM[@]}" split-window -h -l 50% -t "$client:1.1" -c "$ws" "$AGENTDECK sub_agents $client"
+  "${TM[@]}" select-pane -t "$client:1.2" -T "Sub-agents"
   "${TM[@]}" split-window -v -l 70% -t "$client:1.2" -c "$ws" "$AGENTDECK board $client"
   "${TM[@]}" select-pane -t "$client:1.3" -T "Waiting on you / Specs"
   "${TM[@]}" split-window -v -l 19 -t "$client:1.3" -c "$ws" "$AGENTDECK stage $client"
-  "${TM[@]}" select-pane -t "$client:1.4" -T "The crew at work"
+  "${TM[@]}" select-pane -t "$client:1.4" -T "Sub-agents at work"
   "${TM[@]}" split-window -h -l 60% -t "$client:1.4" -c "$ws" "$AGENTDECK book $client"
   "${TM[@]}" select-pane -t "$client:1.5" -T "The feedback book"
   "${TM[@]}" set -g @agentdeck "$HOME_DIR/agentdeck.py"

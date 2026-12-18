@@ -141,6 +141,7 @@ else
   echo "AgentDeck is installed."
   echo "Run: agentdeck              # list clients"
   echo "     agentdeck <client>     # open a client workspace"
+  echo "     agentdeck update       # safely fetch updates and refresh the runtime"
   echo "If 'agentdeck' is not found, add $prefix to PATH:"
   echo "  export PATH=\"$prefix:\$PATH\""
 fi

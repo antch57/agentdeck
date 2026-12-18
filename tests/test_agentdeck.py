@@ -29,7 +29,7 @@ def make_client(root):
 
 
 def run_hook(root, payload, as_sent=False):
-    """Run the hook. Crew launches from the head get the build role unless as_sent."""
+    """Run the hook. Sub-agent launches from the head get the build role unless as_sent."""
     inp = payload.get("tool_input")
     if (not as_sent and payload.get("tool_name") in ("Agent", "Task") and not payload.get("agent_id")
             and isinstance(inp, dict) and "subagent_type" not in inp):
@@ -116,8 +116,8 @@ class LabelTest(unittest.TestCase):
 class GuardTest(unittest.TestCase):
     allowed = ["mcp__atlassian__"]
 
-    def check(self, tool, inp, crew=True):
-        return agentdeck.guard(tool, inp, crew, self.allowed, "/ws")
+    def check(self, tool, inp, subagent=True):
+        return agentdeck.guard(tool, inp, subagent, self.allowed, "/ws")
 
     def test_reads_are_fine(self):
         self.assertIsNone(self.check("Read", {"file_path": "/etc/hosts"}))
@@ -126,7 +126,7 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(self.check("mcp__atlassian__executeRead", {}))
         self.assertIsNone(self.check("Bash", {"command": "ls db/migrations"}))
 
-    def test_outside_actions_blocked_for_crew(self):
+    def test_outside_actions_blocked_for_subagent(self):
         for cmd in ["git push origin x", "cd a && git push", "gh pr create -t x", "npm install left-pad",
                     "pip install x", "brew install x", "aws s3 rm s3://b/k", "npx prisma migrate deploy",
                     "curl -X POST https://x"]:
@@ -150,12 +150,12 @@ class GuardTest(unittest.TestCase):
         self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
     def test_agentdeck_itself_not_guarded_except_profile(self):
-        self.assertIsNone(self.check("Bash", {"command": "git push"}, crew=False))
-        self.assertIsNotNone(self.check("mcp__claude_ai_Apollo_io__apollo_contacts_search", {}, crew=False))
+        self.assertIsNone(self.check("Bash", {"command": "git push"}, subagent=False))
+        self.assertIsNotNone(self.check("mcp__claude_ai_Apollo_io__apollo_contacts_search", {}, subagent=False))
 
 
 class HookFlowTest(Base):
-    def test_full_crew_lifecycle(self):
+    def test_full_subagent_lifecycle(self):
         r = self.root
         run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
                      "tool_input": {"description": "sms task 3",
@@ -163,15 +163,15 @@ class HookFlowTest(Base):
         run_hook(r, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "general-purpose"})
         run_hook(r, {"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
                      "tool_input": {"command": "npm test"}})
-        crew = agentdeck.crew_state("acme")
-        self.assertEqual(crew[0]["status"], "running")
-        self.assertEqual(crew[0]["repo"], "sms")
-        self.assertIn("npm test", crew[0]["now"])
+        subagent = agentdeck.subagent_state("acme")
+        self.assertEqual(subagent[0]["status"], "running")
+        self.assertEqual(subagent[0]["repo"], "sms")
+        self.assertIn("npm test", subagent[0]["now"])
         run_hook(r, {"hook_event_name": "SubagentStop", "agent_id": "a1",
                      "last_assistant_message": "All good.\nRESULT: done - retry queue + 4 tests"})
-        crew = agentdeck.crew_state("acme")
-        self.assertEqual(crew[0]["status"], "done")
-        self.assertEqual(crew[0]["now"], "retry queue + 4 tests")
+        subagent = agentdeck.subagent_state("acme")
+        self.assertEqual(subagent[0]["status"], "done")
+        self.assertEqual(subagent[0]["now"], "retry queue + 4 tests")
         items = agentdeck.waiting_items("acme")
         self.assertEqual(len(items), 1)
         self.assertIn("sms", items[0]["text"])
@@ -185,7 +185,7 @@ class HookFlowTest(Base):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a9"})
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a9",
                              "last_assistant_message": "RESULT: failed - tests red"})
-        self.assertEqual(agentdeck.crew_state("acme")[0]["status"], "failed")
+        self.assertEqual(agentdeck.subagent_state("acme")[0]["status"], "failed")
 
     def test_blocked_call_denies_and_waits(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
@@ -208,10 +208,10 @@ class HookFlowTest(Base):
         run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
                      "tool_input": {"description": "A", "prompt": "repo: one / change: c / task 1: a"},
                      "tool_response": {"agentId": "x1"}})
-        by = {c["id"]: c["repo"] for c in agentdeck.crew_state("acme")}
+        by = {c["id"]: c["repo"] for c in agentdeck.subagent_state("acme")}
         self.assertEqual(by, {"x1": "one", "x2": "two"})
 
-    def test_guard_error_fails_closed_for_crew(self):
+    def test_guard_error_fails_closed_for_subagent(self):
         (self.client / "agentdeck.json").write_text("not json")
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "a1",
                                    "tool_name": "Bash", "tool_input": {"command": "ls"}})
@@ -238,9 +238,9 @@ class DispatcherTest(Base):
         self.start("a1", "repo: sms / change: c / task 1: x")
         for cmd in ["ls", "npm test", "git diff", "git status"]:
             self.tool("a1", cmd)
-        feed = [f["now"] for f in agentdeck.crew_state("acme")[0]["feed"]]
+        feed = [f["now"] for f in agentdeck.subagent_state("acme")[0]["feed"]]
         self.assertEqual(feed, ["running git status", "running git diff", "running npm test"])
-        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 60))
+        text = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 60))
         self.assertIn("running npm test", text)
         self.assertNotIn("running ls", text)
 
@@ -248,7 +248,7 @@ class DispatcherTest(Base):
         self.start("s1", "repo: sms / change: c / task: draft design")
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "s1",
                              "last_assistant_message": "Q1 ...\nRESULT: questions - 2 questions on retry limits"})
-        c = agentdeck.crew_state("acme")[0]
+        c = agentdeck.subagent_state("acme")[0]
         self.assertEqual(c["status"], "questions")
         items = agentdeck.waiting_items("acme")
         self.assertEqual(items[0]["kind"], "stop")
@@ -287,7 +287,7 @@ class StackingTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id="j1")
         self.hook(hook_event_name="SubagentStop", agent_id="j1", last_assistant_message="RESULT: done - it is in review")
         self.assertEqual(agentdeck.waiting_items("acme"), [])
-        self.assertEqual(agentdeck.crew_state("acme")[0]["status"], "done")
+        self.assertEqual(agentdeck.subagent_state("acme")[0]["status"], "done")
 
     def test_lookup_failed_or_questions_still_waits(self):
         for aid, res in (("f1", "RESULT: failed - no access"), ("q1", "RESULT: questions - which board?")):
@@ -306,7 +306,7 @@ class StackingTest(Base):
                   tool_input={"description": "d", "prompt": "repo: sms / change: c / task 1: x"},
                   tool_response={"agentId": "b1"})
         self.hook(hook_event_name="SubagentStart", agent_id="b1")
-        c = agentdeck.crew_state("acme")[0]
+        c = agentdeck.subagent_state("acme")[0]
         self.assertEqual((c["repo"], c["task"]), ("sms", "task 1: x"))
 
     def test_profile_blocks_make_no_item(self):
@@ -466,7 +466,7 @@ class NewClientTest(Base):
         self.assertEqual(md.read_text(), "mine")
 
 
-class CrewNamesTest(Base):
+class SubagentNamesTest(Base):
     def start(self, aid, header):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
                              "tool_input": {"description": "d", "prompt": header}})
@@ -476,50 +476,50 @@ class CrewNamesTest(Base):
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": aid, "last_assistant_message": msg})
 
     def names(self):
-        return {c["id"]: c["name"] for c in agentdeck.crew_state("acme")}
+        return {c["id"]: c["name"] for c in agentdeck.subagent_state("acme")}
 
     def test_names_come_from_header_or_are_assigned(self):
-        self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
+        self.start("a1", "subagent: bravo / repo: sms / change: c / task 1: x")
         self.start("a2", "repo: api / change: c / task 1: y")
         self.start("a3", "repo: - / change: - / task: lookup")
         n = self.names()
-        self.assertEqual(n["a1"], "vito")
-        self.assertIn(n["a2"], agentdeck.CREW_NAMES)
+        self.assertEqual(n["a1"], "bravo")
+        self.assertIn(n["a2"], agentdeck.SUBAGENT_NAMES)
         self.assertEqual(len(set(n.values())), 3)
-        self.assertIn("vito", agentdeck.CREW_NAMES)
+        self.assertIn("bravo", agentdeck.SUBAGENT_NAMES)
 
     def test_taken_header_name_is_replaced(self):
-        self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
-        self.start("a2", "crew: sal / repo: api / change: c / task 1: y")
+        self.start("a1", "subagent: alpha / repo: sms / change: c / task 1: x")
+        self.start("a2", "subagent: alpha / repo: api / change: c / task 1: y")
         n = self.names()
-        self.assertEqual(n["a1"], "sal")
-        self.assertNotEqual(n["a2"], "sal")
+        self.assertEqual(n["a1"], "alpha")
+        self.assertNotEqual(n["a2"], "alpha")
 
     def test_name_frees_up_after_item_is_cleared(self):
-        self.start("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.start("a1", "subagent: alpha / repo: sms / change: c / task 1: x")
         self.stop("a1", "RESULT: done - ok")
-        self.assertNotIn("sal", agentdeck.free_names("acme"))
-        agentdeck.clear_items("acme", ["sal"])
-        self.assertIn("sal", agentdeck.free_names("acme"))
+        self.assertNotIn("alpha", agentdeck.free_names("acme"))
+        agentdeck.clear_items("acme", ["alpha"])
+        self.assertIn("alpha", agentdeck.free_names("acme"))
 
-    def test_items_carry_crew_name_kind_and_detail(self):
-        self.start("q1", "crew: vinnie / repo: api / change: design-x / task: draft design")
+    def test_items_carry_subagent_name_kind_and_detail(self):
+        self.start("q1", "subagent: charlie / repo: api / change: design-x / task: draft design")
         self.stop("q1", "Draft is ready.\na) max retries? (suggest 5)\nb) Slack or PagerDuty?\n"
                         "RESULT: questions - 2 questions")
-        self.start("f1", "crew: rocco / repo: pno / change: c / task 2: auth")
+        self.start("f1", "subagent: delta / repo: pno / change: c / task 2: auth")
         self.stop("f1", "RESULT: failed - tests red: auth mock missing")
         run_hook(self.root, {"hook_event_name": "PreToolUse", "agent_id": "f1",
                              "tool_name": "Bash", "tool_input": {"command": "git push"}})
         agentdeck.add_wait("acme", "approve proposal design-x")
         by = {it["id"]: it for it in agentdeck.waiting_items("acme")}
-        self.assertEqual(by["vinnie"]["group"], "answer")
-        self.assertIn("b) Slack or PagerDuty?", by["vinnie"]["detail"])
-        self.assertNotIn("RESULT", " ".join(by["vinnie"]["detail"]))
-        self.assertEqual(sorted(it["group"] for it in agentdeck.waiting_items("acme") if it["id"] == "rocco"),
+        self.assertEqual(by["charlie"]["group"], "answer")
+        self.assertIn("b) Slack or PagerDuty?", by["charlie"]["detail"])
+        self.assertNotIn("RESULT", " ".join(by["charlie"]["detail"]))
+        self.assertEqual(sorted(it["group"] for it in agentdeck.waiting_items("acme") if it["id"] == "delta"),
                          ["allow", "fix"])
         self.assertEqual(by["k1"]["group"], "approve")
         allow = [it for it in agentdeck.waiting_items("acme") if it["group"] == "allow"]
-        self.assertEqual(allow[0]["id"], "rocco")
+        self.assertEqual(allow[0]["id"], "delta")
 
     def test_agentdeck_items_keep_their_ids(self):
         agentdeck.add_wait("acme", "one")
@@ -531,27 +531,27 @@ class CrewNamesTest(Base):
         d = self.repos / "pno" / "openspec" / "changes" / "c"
         d.mkdir(parents=True)
         (d / "tasks.md").write_text("- [x] 1 a\n- [x] 2 auth\n- [ ] 3 dead-letter alarm\n")
-        self.start("a1", "crew: rocco / repo: pno / change: c / task 2: auth")
+        self.start("a1", "subagent: delta / repo: pno / change: c / task 2: auth")
         self.stop("a1", "RESULT: done - auth + 4 tests")
-        self.start("q1", "crew: vinnie / repo: api / change: s / task: design")
+        self.start("q1", "subagent: charlie / repo: api / change: s / task: design")
         self.stop("q1", "a) retries?\nRESULT: questions - 1")
         text = agentdeck.strip_ansi(agentdeck.render_board("acme", 70))
         self.assertLess(text.index("ANSWER"), text.index("APPROVE"))
-        self.assertIn("vinnie", text)
+        self.assertIn("charlie", text)
         self.assertIn("a) retries?", text)
         self.assertIn("1 go", text)
         self.assertIn("Next", text)
         self.assertIn("3 dead-letter alarm", text)
         self.assertIn("+", text.replace("\u250c", "+"))  # boxed card corner
-        self.assertIn("rocco", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
+        self.assertIn("delta", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70)))
 
     def test_cards_are_boxed_and_wrap_instead_of_cutting(self):
         long = "x " * 80 + "END"
-        self.start("a1", "crew: tony / repo: api / change: c / task 1: t")
+        self.start("a1", "subagent: echo / repo: api / change: c / task 1: t")
         self.stop("a1", "RESULT: failed - " + long)
         lines = agentdeck.strip_ansi(agentdeck.render_board("acme", 50)).splitlines()
         card = [ln for ln in lines if ln.startswith(("\u250c", "\u2502", "\u2514"))]
-        self.assertTrue(card[0].startswith("\u250c") and "FIX" in card[0] and "tony" in card[0])
+        self.assertTrue(card[0].startswith("\u250c") and "FIX" in card[0] and "echo" in card[0])
         self.assertTrue(card[-1].startswith("\u2514"))
         self.assertTrue(all(len(ln) == 50 for ln in card), [len(ln) for ln in card])
         self.assertTrue(all(ln.endswith(("\u2510", "\u2502", "\u2518")) for ln in card))
@@ -562,13 +562,13 @@ class CrewNamesTest(Base):
 
 class DispatchAnimationTest(Base):
     def test_frames_are_fixed_size_plain_text(self):
-        frames = agentdeck.dispatch_frames("vito", "sms-delivery . task 4: dead-letter alarm", 44)
+        frames = agentdeck.dispatch_frames("bravo", "sms-delivery . task 4: dead-letter alarm", 44)
         self.assertGreaterEqual(len(frames), 10)
         sizes = {(len(f), max(len(agentdeck.strip_ansi(ln)) for ln in f)) for f in frames}
         self.assertEqual(len(sizes), 1)
         self.assertLessEqual(max(w for _, w in sizes), 44)
         text = "".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
-        self.assertIn("VITO", text)
+        self.assertIn("BRAVO", text)
         self.assertIn("dead-letter alarm", text)
         self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))
         self.assertNotEqual(frames[0], frames[1])  # it actually moves
@@ -577,7 +577,7 @@ class DispatchAnimationTest(Base):
         self.assertGreaterEqual(len(agentdeck.SCENES), 4)
         self.assertIn("ride", agentdeck.SCENES)
         for scene in agentdeck.SCENES:
-            frames = agentdeck.dispatch_frames("sal", "api . task 1: x", 44, scene=scene)
+            frames = agentdeck.dispatch_frames("alpha", "api . task 1: x", 44, scene=scene)
             self.assertEqual(len({len(f) for f in frames}), 1, scene)
             self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for f in frames for ln in f), 44, scene)
             self.assertGreater(len({tuple(f) for f in frames}), 3, scene)
@@ -589,25 +589,25 @@ class DispatchAnimationTest(Base):
                              "tool_input": {"description": "d", "prompt": header}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid})
 
-    def test_each_named_crew_member_looks_different(self):
-        named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
+    def test_each_named_subagent_member_looks_different(self):
+        named = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
         figs = [tuple(agentdeck.figure(n)["rows"]) for n in named]
         self.assertEqual(len(set(figs)), len(named))
         faces = [agentdeck.figure(n)["rows"][2].strip() for n in named]
         self.assertEqual(len(set(faces)), len(named))
         self.assertEqual(len({agentdeck.figure(n)["color"] for n in named}), len(named))
-        for n in named + ["santino"]:
+        for n in named + ["romeo"]:
             f = agentdeck.figure(n)
             self.assertEqual({len(r) for r in f["rows"]}, {7}, n)
             self.assertTrue(f["quotes"], n)
 
-    def test_scenes_show_that_crew_members_face_in_color(self):
+    def test_scenes_show_that_subagent_members_face_in_color(self):
         for scene in agentdeck.SCENES:
-            frames = agentdeck.dispatch_frames("tony", "api . task 1: x", 46, scene=scene)
+            frames = agentdeck.dispatch_frames("echo", "api . task 1: x", 46, scene=scene)
             plain = "\n".join(agentdeck.strip_ansi("\n".join(f)) for f in frames)
             self.assertIn("B_B", plain, scene)
             raw = "".join("".join(f) for f in frames)
-            self.assertIn(agentdeck.figure("tony")["color"], raw, scene)
+            self.assertIn(agentdeck.figure("echo")["color"], raw, scene)
             self.assertIn("REVIEWER", plain.upper(), scene)
 
     def test_stage_idles_when_nobody_is_out(self):
@@ -616,7 +616,7 @@ class DispatchAnimationTest(Base):
         self.assertIn("OFF DUTY", text.upper())
 
     def test_idle_stage_shows_the_whole_cast_in_different_scenes(self):
-        named = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey"]
+        named = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india"]
         seen, scenes = set(), set()
         for t in range(0, 12 * 9, 12):
             text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))
@@ -628,23 +628,23 @@ class DispatchAnimationTest(Base):
         b = agentdeck.render_stage("acme", 46, 13, 1)
         self.assertNotEqual(a, b)  # idle scenes move too
 
-    def test_stage_plays_running_crew_and_fits(self):
-        self.start("a1", "crew: vito / repo: sms / change: c / task 4: alarm")
+    def test_stage_plays_running_subagent_and_fits(self):
+        self.start("a1", "subagent: bravo / repo: sms / change: c / task 4: alarm")
         frames = [agentdeck.render_stage("acme", 46, 13, t) for t in range(4)]
-        self.assertIn("VITO", agentdeck.strip_ansi("\n".join(frames[0])))
+        self.assertIn("BRAVO", agentdeck.strip_ansi("\n".join(frames[0])))
         self.assertNotEqual(frames[0], frames[1])
         for f in frames:
             self.assertLessEqual(len(f), 13)
             self.assertLessEqual(max(len(agentdeck.strip_ansi(ln)) for ln in f), 46)
 
-    def test_stage_rotates_between_running_crew(self):
-        self.start("a1", "crew: vito / repo: sms / change: c / task 1: x")
-        self.start("a2", "crew: sal / repo: api / change: c / task 1: y")
-        seen = {n for t in range(0, 60, 4) for n in ("VITO", "SAL")
+    def test_stage_rotates_between_running_subagent(self):
+        self.start("a1", "subagent: bravo / repo: sms / change: c / task 1: x")
+        self.start("a2", "subagent: alpha / repo: api / change: c / task 1: y")
+        seen = {n for t in range(0, 60, 4) for n in ("BRAVO", "ALPHA")
                 if n in agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 46, 13, t)))}
-        self.assertEqual(seen, {"VITO", "SAL"})
+        self.assertEqual(seen, {"BRAVO", "ALPHA"})
 
-    def test_crew_start_no_longer_pops_up(self):
+    def test_subagent_start_no_longer_pops_up(self):
         log = self.root / "popup.log"
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
         self.assertFalse(log.exists())
@@ -655,9 +655,9 @@ class HelpersTest(Base):
         return run_hook(self.root, kw)
 
     def test_three_helpers_a_job_then_no_more(self):
-        self.boss_sends("a1", "crew: rocco / repo: api / change: c / task 1: x")
+        self.boss_sends("a1", "subagent: delta / repo: api / change: c / task 1: x")
         for k in range(1, 4):
-            self.crew_sends("a1", "h%d" % k)
+            self.subagent_sends("a1", "h%d" % k)
         out = self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                         tool_input={"description": "helper", "prompt": "one more"})
         d = json.loads(out)["hookSpecificOutput"]
@@ -674,91 +674,91 @@ class HelpersTest(Base):
                   tool_input={"description": "d", "prompt": header})
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
-    def crew_sends(self, parent, child, prompt="find the auth mock"):
+    def subagent_sends(self, parent, child, prompt="find the auth mock"):
         self.hook(hook_event_name="PreToolUse", agent_id=parent, tool_name="Agent",
                   tool_input={"description": "helper", "prompt": prompt})
         self.hook(hook_event_name="SubagentStart", agent_id=child)
 
     def by_id(self):
-        return {c["id"]: c for c in agentdeck.crew_state("acme")}
+        return {c["id"]: c for c in agentdeck.subagent_state("acme")}
 
-    def test_helper_belongs_to_its_crew_member(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
-        self.crew_sends("a1", "h1")
-        self.crew_sends("a1", "h2", "write the alarm test")
+    def test_helper_belongs_to_its_subagent_member(self):
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 4: alarm")
+        self.subagent_sends("a1", "h1")
+        self.subagent_sends("a1", "h2", "write the alarm test")
         c = self.by_id()
-        self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "sal II"))
-        self.assertEqual(c["h2"]["name"], "sal III")
+        self.assertEqual((c["h1"]["parent"], c["h1"]["name"]), ("a1", "alpha II"))
+        self.assertEqual(c["h2"]["name"], "alpha III")
         self.assertEqual(c["h2"]["task"], "write the alarm test")
-        order = [x["id"] for x in agentdeck.crew_state("acme")]
+        order = [x["id"] for x in agentdeck.subagent_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "h2"])
-        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 70))
-        self.assertIn("sal II", text)
+        text = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70))
+        self.assertIn("alpha II", text)
 
     def test_helpers_do_not_make_cards(self):
-        self.boss_sends("a1", "crew: sal / repo: - / change: - / task: lookup")
-        self.crew_sends("a1", "h1")
-        self.crew_sends("a1", "h2")
+        self.boss_sends("a1", "subagent: alpha / repo: - / change: - / task: lookup")
+        self.subagent_sends("a1", "h1")
+        self.subagent_sends("a1", "h2")
         self.hook(hook_event_name="SubagentStop", agent_id="h1", last_assistant_message="RESULT: done - found it")
         self.hook(hook_event_name="SubagentStop", agent_id="h2", last_assistant_message="RESULT: failed - nope")
         self.assertEqual(agentdeck.waiting_items("acme"), [])
         self.assertEqual(self.by_id()["h2"]["status"], "failed")
 
-    def test_helper_block_lands_on_its_crew_member(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
-        self.crew_sends("a1", "h1")
+    def test_helper_block_lands_on_its_subagent_member(self):
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 4: alarm")
+        self.subagent_sends("a1", "h1")
         out = self.hook(hook_event_name="PreToolUse", agent_id="h1", tool_name="Bash",
                         tool_input={"command": "git push"})
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
         items = agentdeck.waiting_items("acme")
-        self.assertEqual((items[0]["id"], items[0]["group"]), ("sal", "allow"))
-        self.assertIn("sal II", " ".join(items[0]["detail"]))
+        self.assertEqual((items[0]["id"], items[0]["group"]), ("alpha", "allow"))
+        self.assertIn("alpha II", " ".join(items[0]["detail"]))
 
     def test_helper_does_not_steal_a_boss_launch(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 1: x")
         self.hook(hook_event_name="PreToolUse", tool_name="Agent",
-                  tool_input={"description": "d", "prompt": "crew: vito / repo: api / change: c / task 1: y"})
-        self.crew_sends("a1", "h1")          # helper starts while vito's launch is still pending
+                  tool_input={"description": "d", "prompt": "subagent: bravo / repo: api / change: c / task 1: y"})
+        self.subagent_sends("a1", "h1")          # helper starts while bravo's launch is still pending
         self.hook(hook_event_name="SubagentStart", agent_id="a2")
         c = self.by_id()
-        self.assertEqual(c["h1"]["name"], "sal II")
-        self.assertEqual((c["a2"]["name"], c["a2"]["repo"]), ("vito", "api"))
+        self.assertEqual(c["h1"]["name"], "alpha II")
+        self.assertEqual((c["a2"]["name"], c["a2"]["repo"]), ("bravo", "api"))
 
     def test_helpers_of_helpers_show_and_report_to_the_top(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
-        self.crew_sends("a1", "h1", "write the tests")
-        self.crew_sends("h1", "g1", "find the fixtures")
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 4: alarm")
+        self.subagent_sends("a1", "h1", "write the tests")
+        self.subagent_sends("h1", "g1", "find the fixtures")
         c = self.by_id()
-        self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "sal III"))
-        order = [x["id"] for x in agentdeck.crew_state("acme")]
+        self.assertEqual((c["g1"]["parent"], c["g1"]["name"]), ("h1", "alpha III"))
+        order = [x["id"] for x in agentdeck.subagent_state("acme")]
         self.assertEqual(order[:3], ["a1", "h1", "g1"])
-        self.assertIn("sal III", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
+        self.assertIn("alpha III", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70)))
         self.hook(hook_event_name="PreToolUse", agent_id="g1", tool_name="Bash",
                   tool_input={"command": "git push"})
         items = agentdeck.waiting_items("acme")
-        self.assertEqual(items[0]["id"], "sal")
-        self.assertIn("sal III", " ".join(items[0]["detail"]))
+        self.assertEqual(items[0]["id"], "alpha")
+        self.assertIn("alpha III", " ".join(items[0]["detail"]))
         self.hook(hook_event_name="SubagentStop", agent_id="g1", last_assistant_message="RESULT: failed - x")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
-    def test_generations_are_numbered_across_the_family(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 4: alarm")
+    def test_generations_are_numbered_across_the_helper_chain(self):
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 4: alarm")
         for k in range(1, 4):
-            self.crew_sends("a1", "h%d" % k)
-        self.crew_sends("h1", "g1")
-        self.crew_sends("h2", "g2")
+            self.subagent_sends("a1", "h%d" % k)
+        self.subagent_sends("h1", "g1")
+        self.subagent_sends("h2", "g2")
         c = self.by_id()
-        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 4)], ["sal II", "sal III", "sal IV"])
-        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("sal V", "sal VI"))
-        self.assertEqual(agentdeck.figure("sal VI")["rows"], agentdeck.figure("sal")["rows"])
-        self.assertEqual(agentdeck.figure("sal III")["color"], agentdeck.figure("sal")["color"])
+        self.assertEqual([c["h%d" % k]["name"] for k in range(1, 4)], ["alpha II", "alpha III", "alpha IV"])
+        self.assertEqual((c["g1"]["name"], c["g2"]["name"]), ("alpha V", "alpha VI"))
+        self.assertEqual(agentdeck.figure("alpha VI")["rows"], agentdeck.figure("alpha")["rows"])
+        self.assertEqual(agentdeck.figure("alpha III")["color"], agentdeck.figure("alpha")["color"])
 
     def test_long_names_keep_a_space_before_the_task(self):
-        self.boss_sends("a1", "crew: santino / repo: api / change: c / task 1: review")
+        self.boss_sends("a1", "subagent: romeo / repo: api / change: c / task 1: review")
         for k in range(1, 4):
-            self.crew_sends("a1", "h%d" % k, "job number %d" % k)
-        lines = agentdeck.strip_ansi(agentdeck.render_crew("acme", 100)).splitlines()
-        rows = [ln for ln in lines if "+- santino" in ln]
+            self.subagent_sends("a1", "h%d" % k, "job number %d" % k)
+        lines = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100)).splitlines()
+        rows = [ln for ln in lines if "+- romeo" in ln]
         self.assertEqual(len(rows), 3)
         starts = {ln.index("job number") for ln in rows}
         self.assertEqual(len(starts), 1, rows)   # tasks line up
@@ -766,12 +766,12 @@ class HelpersTest(Base):
             name_end = ln.index("job number")
             self.assertEqual(ln[name_end - 1], " ", ln)
 
-    def test_stage_counts_helpers_but_shows_crew(self):
-        self.boss_sends("a1", "crew: sal / repo: sms / change: c / task 1: x")
-        self.crew_sends("a1", "h1")
+    def test_stage_counts_helpers_but_shows_subagent(self):
+        self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 1: x")
+        self.subagent_sends("a1", "h1")
         text = agentdeck.strip_ansi("\n".join(agentdeck.render_stage("acme", 60, 13, 0)))
-        self.assertIn("SAL", text)
-        self.assertNotIn("SAL II", text)
+        self.assertIn("ALPHA", text)
+        self.assertNotIn("ALPHA II", text)
         self.assertIn("1 helper", text)
 
 
@@ -783,28 +783,28 @@ class RestartSafetyTest(Base):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={"description": "d", "prompt": header})
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
-    def test_exit_prompt_names_crew_still_out(self):
+    def test_exit_prompt_names_subagent_still_out(self):
         self.assertEqual(agentdeck.exit_prompt("acme"), "Exit agentdeck? (y/n)")
-        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        self.send("a2", "crew: sal / repo: - / change: - / task: lookup")
+        self.send("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
+        self.send("a2", "subagent: alpha / repo: - / change: - / task: lookup")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
-        self.assertEqual(agentdeck.crew_out("acme"), ["vito", "sal"])
-        self.assertIn("vito and sal are still out", agentdeck.exit_prompt("acme"))
+        self.assertEqual(agentdeck.subagent_out("acme"), ["bravo", "alpha"])
+        self.assertIn("bravo and alpha are still out", agentdeck.exit_prompt("acme"))
 
     def test_a_helper_still_working_counts_as_out(self):
-        self.send("a1", "crew: santino / repo: api / change: c / task: review")
+        self.send("a1", "subagent: romeo / repo: api / change: c / task: review")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "review the trims"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - reviewed")
-        self.assertEqual(agentdeck.crew_out("acme"), ["santino II"])
-        self.assertIn("santino II is still out", agentdeck.exit_prompt("acme"))
+        self.assertEqual(agentdeck.subagent_out("acme"), ["romeo II"])
+        self.assertIn("romeo II is still out", agentdeck.exit_prompt("acme"))
 
-    def test_a_fresh_start_marks_crew_cut_off(self):
-        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        self.send("a2", "crew: sal / repo: api / change: d / task 1: y")
+    def test_a_fresh_start_marks_subagent_cut_off(self):
+        self.send("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
+        self.send("a2", "subagent: alpha / repo: api / change: d / task 1: y")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
@@ -812,11 +812,11 @@ class RestartSafetyTest(Base):
         agentdeck.mark_lost("acme")
         c = {x["id"]: x for x in agentdeck.fold("acme")[0]}
         self.assertEqual((c["a1"]["status"], c["h1"]["status"], c["a2"]["status"]), ("lost", "lost", "done"))
-        self.assertEqual(agentdeck.crew_out("acme"), [])
+        self.assertEqual(agentdeck.subagent_out("acme"), [])
         fix = [it for it in agentdeck.waiting_items("acme") if it["group"] == "fix"]
-        self.assertEqual([it["id"] for it in fix], ["vito"])
+        self.assertEqual([it["id"] for it in fix], ["bravo"])
         self.assertIn("cut off", " ".join(r[1] for r in agentdeck.card_sections(fix[0], "")))
-        self.assertIn("lost", agentdeck.strip_ansi(agentdeck.render_crew("acme", 70)))
+        self.assertIn("lost", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70)))
 
     def test_lost_marker_is_harmless_with_nobody_out(self):
         agentdeck.mark_lost("acme")
@@ -833,31 +833,31 @@ class HeadTest(Base):
         self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=msg)
 
     def test_items_get_stable_numbers(self):
-        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        self.finish("a2", "crew: sal / repo: api / change: d / task 1: y", "RESULT: questions - 2 questions")
+        self.finish("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
+        self.finish("a2", "subagent: alpha / repo: api / change: d / task 1: y", "RESULT: questions - 2 questions")
         agentdeck.add_wait("acme", "approve the proposal")
         nums = {it["id"]: it["num"] for it in agentdeck.waiting_items("acme")}
-        self.assertEqual(nums, {"vito": 1, "sal": 2, "k1": 3})
+        self.assertEqual(nums, {"bravo": 1, "alpha": 2, "k1": 3})
         agentdeck.clear_items("acme", ["1"])
         nums = {it["id"]: it["num"] for it in agentdeck.waiting_items("acme")}
-        self.assertEqual(nums, {"sal": 2, "k1": 3})  # numbers never shift
+        self.assertEqual(nums, {"alpha": 2, "k1": 3})  # numbers never shift
 
     def test_cards_are_answered_to_the_head_by_number(self):
-        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.finish("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
         it = agentdeck.waiting_items("acme")[0]
         rows = dict(agentdeck.card_sections(it, ""))
         self.assertIn("1 go", rows["Reply"])
-        self.assertNotIn("vito go", rows["Reply"])
+        self.assertNotIn("bravo go", rows["Reply"])
         card = agentdeck.strip_ansi("\n".join(agentdeck.render_card(it, 60, "", it["ts"])))
         self.assertIn("#1", card)
-        self.assertIn("vito", card)  # who is on it still shows, as flavor
+        self.assertIn("bravo", card)  # who is on it still shows, as flavor
 
-    def test_crew_names_still_clear(self):
-        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x")
-        self.assertEqual(agentdeck.clear_items("acme", ["vito"]), 1)
+    def test_subagent_names_still_clear(self):
+        self.finish("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
+        self.assertEqual(agentdeck.clear_items("acme", ["bravo"]), 1)
 
     def test_banner_comes_from_the_head(self):
-        self.finish("a1", "crew: vito / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
+        self.finish("a1", "subagent: bravo / repo: sms / change: c / task 2: x", "RESULT: failed - tests broke")
         log = (self.root / "notify.log").read_text()
         self.assertIn("AgentDeck", log)
 
@@ -871,7 +871,7 @@ class HandbackTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
     def test_report_handed_back_by_tool_is_read(self):
-        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.send("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="SubagentHandback",
                   tool_input={"report": "two things, boss:\n1. retries?\n2. which queue?\n"
                                         "RESULT: questions - 2 about the queue"})
@@ -882,13 +882,13 @@ class HandbackTest(Base):
         self.assertEqual(it["group"], "answer")
         self.assertIn("2. which queue?", " ".join(it["detail"]))
 
-    def test_unknown_agent_without_result_is_not_crew(self):
+    def test_unknown_agent_without_result_is_not_subagent(self):
         self.hook(hook_event_name="SubagentStop", agent_id="zz",
-                  last_assistant_message="Vito finished the read-only review of open changes.")
+                  last_assistant_message="Bravo finished the read-only review of open changes.")
         self.assertEqual(agentdeck.fold("acme")[0], [])
 
     def test_helper_failure_does_not_flash_a_banner(self):
-        self.send("a1", "crew: vito / repo: sms / change: c / task 2: x")
+        self.send("a1", "subagent: bravo / repo: sms / change: c / task 2: x")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
@@ -910,8 +910,8 @@ class QuietTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
         return agentdeck.fold("acme")[0][-1]["start"]
 
-    def test_quiet_crew_gets_a_fix_card_once(self):
-        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+    def test_quiet_subagent_gets_a_fix_card_once(self):
+        t0 = self.send("a1", "subagent: delta / repo: sms / change: c / task 2: x")
         agentdeck.check_quiet("acme", t0 + 9 * 60)
         self.assertEqual(agentdeck.waiting_items("acme"), [])
         agentdeck.check_quiet("acme", t0 + 11 * 60)
@@ -919,21 +919,21 @@ class QuietTest(Base):
         items = agentdeck.waiting_items("acme")
         self.assertEqual(len(items), 1)
         it = items[0]
-        self.assertEqual((it["group"], it["id"]), ("fix", "rocco"))
+        self.assertEqual((it["group"], it["id"]), ("fix", "delta"))
         rows = dict(agentdeck.card_sections(it, ""))
         self.assertIn("gone quiet", rows["Problem"])
         self.assertIn("1 retry", rows["Reply"])
         self.assertIn("1 stop", rows["Reply"])
         self.assertIn("quiet", (self.root / "notify.log").read_text())
 
-    def test_card_goes_away_when_crew_gets_moving(self):
-        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+    def test_card_goes_away_when_subagent_gets_moving(self):
+        t0 = self.send("a1", "subagent: delta / repo: sms / change: c / task 2: x")
         agentdeck.check_quiet("acme", t0 + 11 * 60)
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Read", tool_input={"file_path": "/x"})
         self.assertEqual(agentdeck.waiting_items("acme"), [])
 
-    def test_busy_helpers_keep_their_crew_member_off_the_list(self):
-        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+    def test_busy_helpers_keep_their_subagent_member_off_the_list(self):
+        t0 = self.send("a1", "subagent: delta / repo: sms / change: c / task 2: x")
         self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
                   tool_input={"description": "h", "prompt": "help"})
         self.hook(hook_event_name="SubagentStart", agent_id="h1")
@@ -948,7 +948,7 @@ class QuietTest(Base):
         data["quiet_minutes"] = 3
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps(data))
-        t0 = self.send("a1", "crew: rocco / repo: sms / change: c / task 2: x")
+        t0 = self.send("a1", "subagent: delta / repo: sms / change: c / task 2: x")
         agentdeck.check_quiet("acme", t0 + 4 * 60)
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
@@ -961,7 +961,7 @@ class QuietTest(Base):
 class DesktopTest(Base):
     def card(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                             "tool_input": {"description": "d", "prompt": "crew: sal / repo: sms / change: c / task 4: alarm"}})
+                             "tool_input": {"description": "d", "prompt": "subagent: alpha / repo: sms / change: c / task 4: alarm"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
                              "last_assistant_message": "RESULT: done - alarm's handled"})
@@ -976,11 +976,11 @@ class DesktopTest(Base):
         self.card()
         log = (self.root / "desktop.log").read_text()
         self.assertIn("AgentDeck: acme", log)
-        self.assertIn("sal", log)
+        self.assertIn("alpha", log)
 
     def test_routine_progress_posts_nothing(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                             "tool_input": {"description": "d", "prompt": "crew: sal / repo: - / change: - / task: lookup"}})
+                             "tool_input": {"description": "d", "prompt": "subagent: alpha / repo: - / change: - / task: lookup"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
         run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1", "last_assistant_message": "RESULT: done - ok"})
         self.assertFalse((self.root / "desktop.log").exists())
@@ -997,15 +997,15 @@ class DesktopTest(Base):
         return str(f)
 
     def test_notification_uses_plain_agentdeck_details_when_the_tool_is_there(self):
-        cmd = agentdeck.desktop_cmd("acme", "sal's done", self.fake_notifier(0))
+        cmd = agentdeck.desktop_cmd("acme", "alpha's done", self.fake_notifier(0))
         subprocess.run(cmd, timeout=10)
         args = (self.root / "notifier.args").read_text()
         self.assertIn("-title AgentDeck: acme", args)
-        self.assertIn("-message sal's done", args)
+        self.assertIn("-message alpha's done", args)
         self.assertNotIn("contentImage", args)
 
     def test_falls_back_to_plain_when_the_tool_is_refused(self):
-        cmd = agentdeck.desktop_cmd("acme", "sal's done", self.fake_notifier(3))
+        cmd = agentdeck.desktop_cmd("acme", "alpha's done", self.fake_notifier(3))
         self.assertIn("||", cmd[-1])
         self.assertIn("osascript", cmd[-1])
 
@@ -1020,7 +1020,7 @@ class DesktopTest(Base):
             del os.environ["AGENTDECK_NOTIFIER_APP"]
 
     def test_plain_notification_without_the_tool(self):
-        cmd = agentdeck.desktop_cmd("acme", "sal's done", None)
+        cmd = agentdeck.desktop_cmd("acme", "alpha's done", None)
         self.assertIn("osascript", " ".join(cmd))
         self.assertNotIn("contentImage", " ".join(cmd))
 
@@ -1148,22 +1148,22 @@ class ResumeTest(Base):
     def hook(self, **kw):
         return run_hook(self.root, kw)
 
-    def test_resumed_crew_member_keeps_who_they_are(self):
+    def test_resumed_subagent_member_keeps_who_they_are(self):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent",
-                  tool_input={"description": "d", "prompt": "crew: rocco / repo: api / change: refactor / task: update design"})
+                  tool_input={"description": "d", "prompt": "subagent: delta / repo: api / change: refactor / task: update design"})
         self.hook(hook_event_name="SubagentStart", agent_id="a1")
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 3 naming")
         self.assertEqual(agentdeck.waiting_items("acme")[0]["group"], "answer")
         # The head relays the answer with SendMessage: the same agent starts again, with no launch.
         self.hook(hook_event_name="SubagentStart", agent_id="a1")
-        crew = agentdeck.fold("acme")[0]
-        self.assertEqual(len(crew), 1)
-        c = crew[0]
-        self.assertEqual((c["name"], c["repo"], c["task"], c["status"]), ("rocco", "api", "update design", "running"))
+        subagent = agentdeck.fold("acme")[0]
+        self.assertEqual(len(subagent), 1)
+        c = subagent[0]
+        self.assertEqual((c["name"], c["repo"], c["task"], c["status"]), ("delta", "api", "update design", "running"))
         self.assertEqual(agentdeck.waiting_items("acme"), [])  # the answered question card is gone
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: questions - 1 more")
         items = agentdeck.waiting_items("acme")
-        self.assertEqual([(it["id"], it["group"]) for it in items], [("rocco", "answer")])  # a new card shows
+        self.assertEqual([(it["id"], it["group"]) for it in items], [("delta", "answer")])  # a new card shows
 
 
 class NamePickTest(Base):
@@ -1175,39 +1175,39 @@ class NamePickTest(Base):
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
 
     def test_the_heads_pick_wins_unless_that_name_is_out(self):
-        self.send("a1", "crew: sal / repo: api / change: c / task 1: x")
+        self.send("a1", "subagent: alpha / repo: api / change: c / task 1: x")
         self.hook(hook_event_name="SubagentStop", agent_id="a1", last_assistant_message="RESULT: done - ok")
-        self.send("a2", "crew: sal / repo: api / change: d / task 1: y")   # sal has a card, but is not out
-        self.send("a3", "crew: sal / repo: api / change: e / task 1: z")   # sal is out now: pick another
+        self.send("a2", "subagent: alpha / repo: api / change: d / task 1: y")   # alpha has a card, but is not out
+        self.send("a3", "subagent: alpha / repo: api / change: e / task 1: z")   # alpha is out now: pick another
         names = {c["id"]: c["name"] for c in agentdeck.fold("acme")[0]}
-        self.assertEqual(names["a2"], "sal")
-        self.assertNotEqual(names["a3"], "sal")
+        self.assertEqual(names["a2"], "alpha")
+        self.assertNotEqual(names["a3"], "alpha")
 
 
 class SameChangeTest(Base):
     def hook(self, **kw):
         return run_hook(self.root, kw)
 
-    def run_crew(self, aid, name, task, result):
+    def run_subagent(self, aid, name, task, result):
         self.hook(hook_event_name="PreToolUse", tool_name="Agent", tool_input={
-            "description": "d", "prompt": "crew: %s / repo: api / change: refactor / task %s" % (name, task)})
+            "description": "d", "prompt": "subagent: %s / repo: api / change: refactor / task %s" % (name, task)})
         self.hook(hook_event_name="SubagentStart", agent_id=aid)
         if result:
             self.hook(hook_event_name="SubagentStop", agent_id=aid, last_assistant_message=result)
 
-    def test_next_crew_in_a_change_does_not_sweep_away_a_question(self):
-        self.run_crew("a1", "dom", "3.2: x", "RESULT: done - ok")
-        self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
-        self.run_crew("a3", "benny", "3.2: fixup", None)   # started 13s later, same change
+    def test_next_subagent_in_a_change_does_not_sweep_away_a_question(self):
+        self.run_subagent("a1", "mike", "3.2: x", "RESULT: done - ok")
+        self.run_subagent("a2", "november", "3.3: y", "RESULT: questions - 1 about two scenarios")
+        self.run_subagent("a3", "oscar", "3.2: fixup", None)   # started 13s later, same change
         groups = {(it["id"], it["group"]) for it in agentdeck.waiting_items("acme")}
-        self.assertIn(("gino", "answer"), groups)      # still waiting for the boss
-        self.assertNotIn(("dom", "approve"), groups)   # a finished task is cleared as before
+        self.assertIn(("november", "answer"), groups)      # still waiting for the boss
+        self.assertNotIn(("mike", "approve"), groups)   # a finished task is cleared as before
 
-    def test_answered_crew_member_shows_settled(self):
-        self.run_crew("a2", "gino", "3.3: y", "RESULT: questions - 1 about two scenarios")
-        self.assertIn("asks:", agentdeck.strip_ansi(agentdeck.render_crew("acme", 80)))
-        agentdeck.clear_items("acme", ["gino"])
-        text = agentdeck.strip_ansi(agentdeck.render_crew("acme", 80))
+    def test_answered_subagent_member_shows_settled(self):
+        self.run_subagent("a2", "november", "3.3: y", "RESULT: questions - 1 about two scenarios")
+        self.assertIn("asks:", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 80)))
+        agentdeck.clear_items("acme", ["november"])
+        text = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 80))
         self.assertNotIn("asks:", text)
         self.assertIn("answered:", text)
 
@@ -1262,15 +1262,15 @@ class TeamsTest(Base):
         seen = [n for _, names, _ in agentdeck.TEAMS.values() for n in names]
         self.assertEqual(len(seen), len(set(seen)))
         self.assertTrue(set(agentdeck.CAST) <= set(seen))
-        self.assertEqual(agentdeck.team_of("tony"), "review")
-        self.assertEqual(agentdeck.team_of("rocco II"), "build")
-        self.assertIsNone(agentdeck.team_of("santino"))
+        self.assertEqual(agentdeck.team_of("echo"), "review")
+        self.assertEqual(agentdeck.team_of("delta II"), "build")
+        self.assertIsNone(agentdeck.team_of("romeo"))
 
     def test_names_for_a_role_start_with_that_team_then_extras(self):
         names = agentdeck.free_names("acme", "review")
-        self.assertEqual(names[:2], ["tony", "paulie"])
-        self.assertNotIn("rocco", names)
-        self.assertIn("santino", names)
+        self.assertEqual(names[:2], ["echo", "golf"])
+        self.assertNotIn("delta", names)
+        self.assertIn("romeo", names)
 
     def test_agents_json_has_all_groups(self):
         agents = json.loads(agentdeck.agents_json("acme"))
@@ -1281,18 +1281,18 @@ class TeamsTest(Base):
         })
         for a in agents.values():
             self.assertTrue(a["description"])
-            self.assertIn("RESULT:", a["prompt"])        # shared crew rules are included
-            self.assertIn("agentdeck.py beef", a["prompt"])
+            self.assertIn("RESULT:", a["prompt"])        # shared subagent rules are included
+            self.assertIn("agentdeck.py feedback", a["prompt"])
         self.assertIn("Edit", agents["review"]["disallowedTools"])
         self.assertNotIn("disallowedTools", agents["build"])
 
 
 class RoleRowTest(Base):
-    def test_crew_row_shows_the_role(self):
+    def test_subagent_row_shows_the_role(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
-            "description": "d", "subagent_type": "review", "prompt": "crew: tony / repo: api / change: c / task: review"}})
+            "description": "d", "subagent_type": "review", "prompt": "subagent: echo / repo: api / change: c / task: review"}})
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "review"})
-        self.assertIn("tony    review . api . review", agentdeck.strip_ansi(agentdeck.render_crew("acme", 100)))
+        self.assertIn("echo    review . api . review", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 100)))
 
 
 class SetupTest(Base):
@@ -1360,18 +1360,18 @@ class LedgerTest(Base):
 
 
 class RoleRequiredTest(Base):
-    def test_head_must_name_a_role_for_crew(self):
+    def test_head_must_name_a_role_for_subagent(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
-            "description": "d", "prompt": "crew: rocco / repo: api / change: c / task 1: x"}}, as_sent=True)
+            "description": "d", "prompt": "subagent: delta / repo: api / change: c / task 1: x"}}, as_sent=True)
         d = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertIn("subagent_type", d["permissionDecisionReason"])
         self.assertEqual(agentdeck.read_events("acme"), [])        # nothing launched on the books
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
-            "description": "d", "subagent_type": "build", "prompt": "crew: rocco / repo: api / change: c / task 1: x"}})
+            "description": "d", "subagent_type": "build", "prompt": "subagent: delta / repo: api / change: c / task 1: x"}})
         self.assertNotIn("deny", out)
 
-    def test_helpers_and_non_crew_agents_are_not_affected(self):
+    def test_helpers_and_non_subagent_agents_are_not_affected(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "agent_id": "a1",
                                    "tool_input": {"description": "h", "prompt": "find the mock"}})
         self.assertNotIn("deny", out)
@@ -1379,10 +1379,10 @@ class RoleRequiredTest(Base):
             "description": "docs", "subagent_type": "claude-code-guide", "prompt": "how do hooks work"}}, as_sent=True)
         self.assertNotIn("deny", out)
 
-    def test_every_role_does_a_beef_round(self):
+    def test_every_role_does_a_feedback_round(self):
         for a in json.loads(agentdeck.agents_json("acme")).values():
             self.assertIn("feedback round", a["prompt"])
-            self.assertIn("fixing or reviewing another crew member's work", a["prompt"])
+            self.assertIn("fixing or reviewing another subagent member's work", a["prompt"])
 
 
 class GhApiTest(unittest.TestCase):
@@ -1407,30 +1407,30 @@ class GhApiTest(unittest.TestCase):
 
 class LearningTest(Base):
     def test_settling_records_what_it_taught(self):
-        agentdeck.add_beef("acme", "frankie", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
-        self.assertEqual(agentdeck.settle_beef("acme", "1", "note", "fluentcloud-api regexes end in \\z"), 1)
-        b = agentdeck.load_beefs("acme")[0]
+        agentdeck.add_feedback("acme", "foxtrot", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
+        self.assertEqual(agentdeck.settle_feedback("acme", "1", "note", "fluentcloud-api regexes end in \\z"), 1)
+        b = agentdeck.load_feedback_items("acme")[0]
         self.assertEqual((b["taught"], b["lesson"]), ("note", "fluentcloud-api regexes end in \\z"))
         text = agentdeck.strip_ansi(agentdeck.render_book("acme", 100))
         self.assertIn("taught note: fluentcloud-api regexes end in", text)
 
     def test_unknown_lesson_kind_refused(self):
-        agentdeck.add_beef("acme", "a", "b", "x")
+        agentdeck.add_feedback("acme", "a", "b", "x")
         with self.assertRaises(SystemExit):
-            agentdeck.settle_beef("acme", "1", "vibes", "x")
+            agentdeck.settle_feedback("acme", "1", "vibes", "x")
 
-    def test_sitdown_due_after_a_week_with_settled_beefs(self):
+    def test_review_session_due_after_a_week_with_settled_feedback_items(self):
         for k in range(3):
-            agentdeck.add_beef("acme", "a", "b", "x%d" % k)
-        agentdeck.settle_beef("acme", "all")
-        self.assertIn("sit-down", agentdeck.ledger_context("acme"))
-        agentdeck.mark_sitdown("acme")
-        self.assertNotIn("sit-down is due", agentdeck.ledger_context("acme"))
+            agentdeck.add_feedback("acme", "a", "b", "x%d" % k)
+        agentdeck.settle_feedback("acme", "all")
+        self.assertIn("review session", agentdeck.ledger_context("acme"))
+        agentdeck.mark_review_session("acme")
+        self.assertNotIn("review session is due", agentdeck.ledger_context("acme"))
         for k in range(3):
-            agentdeck.add_beef("acme", "a", "b", "y%d" % k)
-        agentdeck.settle_beef("acme", "all")
-        self.assertNotIn("sit-down is due", agentdeck.ledger_context("acme"))          # not a week yet
-        self.assertIn("sit-down is due", agentdeck.ledger_context("acme", now=time.time() + 8 * 86400))
+            agentdeck.add_feedback("acme", "a", "b", "y%d" % k)
+        agentdeck.settle_feedback("acme", "all")
+        self.assertNotIn("review session is due", agentdeck.ledger_context("acme"))          # not a week yet
+        self.assertIn("review session is due", agentdeck.ledger_context("acme", now=time.time() + 8 * 86400))
 
     def test_head_editing_agentdeck_files_asks_the_boss(self):
         root = str(Path(agentdeck.__file__).resolve().parent)
@@ -1442,13 +1442,13 @@ class LearningTest(Base):
         for cmd in ["python3 %s/agentdeck.py note acme \"x\"" % root, "python3 %s/agentdeck.py board acme --once | head" % root]:
             self.assertEqual(ask(tool_name="Bash", tool_input={"command": cmd}), {}, cmd)
 
-    def test_crew_rules_require_specific_feedback(self):
+    def test_subagent_rules_require_specific_feedback(self):
         for a in json.loads(agentdeck.agents_json("acme")).values():
             self.assertIn("real issue first", a["prompt"])
 
 
 class GitPushFormsTest(unittest.TestCase):
-    def test_every_push_form_is_blocked_for_crew(self):
+    def test_every_push_form_is_blocked_for_subagent(self):
         for c in ["git push", "git -C /r/api push origin x", "git -c user.name=x push", "git --no-pager push",
                   "cd /r && git push -u origin x", "git -C repo push --force-with-lease"]:
             self.assertEqual(agentdeck.guard("Bash", {"command": c}, True, [], "/ws"), "git push", c)
@@ -1491,90 +1491,90 @@ class HeadAsksTest(Base):
         for tool, inp in cases:
             self.assertIsNone(self.decide(tool, inp), (tool, inp))
 
-    def test_crew_are_unchanged(self):
+    def test_subagent_are_unchanged(self):
         self.assertIsNone(self.decide("Edit", {"file_path": str(self.root / "ws/projects/p1/worktrees/api/feat/x/a.php")},
                                       agent="a1"))
         self.assertEqual(self.decide("Bash", {"command": "git push"}, agent="a1"), "deny")
 
 
-class BeefTest(Base):
+class FeedbackTest(Base):
     def test_file_reply_settle(self):
-        n = agentdeck.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")
+        n = agentdeck.add_feedback("acme", "delta", "bravo", "task 3 says queue table. there is no queue table.")
         self.assertEqual(n, 1)
-        agentdeck.reply_beef("acme", 1, "vito", "section 2 of the design. read the whole thing.")
-        b = agentdeck.load_beefs("acme")[0]
-        self.assertEqual((b["from"], b["against"], b["settled"]), ("rocco", "vito", False))
-        self.assertEqual(b["replies"], [("vito", "section 2 of the design. read the whole thing.")])
-        self.assertEqual(agentdeck.settle_beef("acme", "1"), 1)
-        self.assertTrue(agentdeck.load_beefs("acme")[0]["settled"])
+        agentdeck.reply_feedback("acme", 1, "bravo", "section 2 of the design. read the whole thing.")
+        b = agentdeck.load_feedback_items("acme")[0]
+        self.assertEqual((b["from"], b["against"], b["settled"]), ("delta", "bravo", False))
+        self.assertEqual(b["replies"], [("bravo", "section 2 of the design. read the whole thing.")])
+        self.assertEqual(agentdeck.settle_feedback("acme", "1"), 1)
+        self.assertTrue(agentdeck.load_feedback_items("acme")[0]["settled"])
 
     def book(self, width=60, now=None):
         return [agentdeck.strip_ansi(l) for l in agentdeck.render_book("acme", width, now).splitlines()]
 
     def test_the_book_has_its_own_pane_and_the_corner_is_animation_only(self):
-        agentdeck.add_beef("acme", "tony", "rocco", "four-space indents in a two-space file. animals.")
-        old = time.time() + 120          # past the fresh-beef glare
+        agentdeck.add_feedback("acme", "echo", "delta", "four-space indents in a two-space file. animals.")
+        old = time.time() + 120          # past the fresh-feedback glare
         corner = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 46, 13, 0, now=old))
         self.assertIn("OFF DUTY", corner)
-        self.assertNotIn("BEEF BOOK", corner)
+        self.assertNotIn("FEEDBACK BOOK", corner)
         text = "\n".join(self.book())
-        self.assertIn("BEEF BOOK  1 open", text)
-        self.assertIn("tony vs rocco", text)
+        self.assertIn("FEEDBACK BOOK  1 open", text)
+        self.assertIn("echo vs delta", text)
 
-    def test_fresh_beef_gets_the_stare_down(self):
-        agentdeck.add_beef("acme", "tony", "rocco", "animals.")
+    def test_fresh_feedback_gets_a_highlight(self):
+        agentdeck.add_feedback("acme", "echo", "delta", "animals.")
         text = "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0))
-        self.assertIn("BEEF: TONY VS ROCCO", text)
+        self.assertIn("FEEDBACK: ECHO VS DELTA", text)
 
-    def test_long_beefs_wrap_instead_of_cutting(self):
+    def test_long_feedback_items_wrap_instead_of_cutting(self):
         long = "the design says one thing and tasks.md says another and nobody told me " * 3
-        agentdeck.add_beef("acme", "sal", "nicky", long.strip())
-        agentdeck.reply_beef("acme", 1, "nicky", "read the design, section two, all of it, slowly " * 2)
+        agentdeck.add_feedback("acme", "alpha", "hotel", long.strip())
+        agentdeck.reply_feedback("acme", 1, "hotel", "read the design, section two, all of it, slowly " * 2)
         lines = self.book()
         self.assertTrue(all(len(l) <= 60 for l in lines), lines)
         text = " ".join(l.strip() for l in lines)
         self.assertIn("nobody told me the design says", text)
         self.assertTrue(text.rstrip().endswith("slowly"), text)
-        agentdeck.settle_beef("acme", "1")
+        agentdeck.settle_feedback("acme", "1")
         self.assertGreater(len(self.book()), 3)
 
     def test_long_book_scrolls_in_its_pane(self):
         for k in range(12):
-            agentdeck.add_beef("acme", "sal", "nicky", "beef number %d" % k)
+            agentdeck.add_feedback("acme", "alpha", "hotel", "feedback number %d" % k)
         lines = self.book()
         view, off = agentdeck.scroll_view(lines, 0, 8)
         self.assertIn("more below", view[-1])
-        self.assertIn("beef number 11", "\n".join(view))         # newest first
+        self.assertIn("feedback number 11", "\n".join(view))         # newest first
         view, off = agentdeck.scroll_view(lines, 99, 8)
-        self.assertIn("beef number 0", "\n".join(view))
+        self.assertIn("feedback number 0", "\n".join(view))
 
     def test_tally(self):
-        agentdeck.add_beef("acme", "sal", "nicky", "a")
-        agentdeck.add_beef("acme", "sal", "build", "b")
-        agentdeck.add_beef("acme", "tony", "nicky", "c")
+        agentdeck.add_feedback("acme", "alpha", "hotel", "a")
+        agentdeck.add_feedback("acme", "alpha", "build", "b")
+        agentdeck.add_feedback("acme", "echo", "hotel", "c")
         text = "\n".join(self.book(80))
-        self.assertIn("filed: sal 2, tony 1", text)
-        self.assertIn("aimed at: nicky 2, build 1", text)
+        self.assertIn("filed: alpha 2, echo 1", text)
+        self.assertIn("aimed at: hotel 2, build 1", text)
 
     def test_empty_book_still_shows(self):
         text = "\n".join(self.book())
-        self.assertIn("BEEF BOOK  0 open", text)
+        self.assertIn("FEEDBACK BOOK  0 open", text)
         self.assertIn("no feedback", text)
 
-    def test_settled_beefs_stay_marked_settled(self):
-        agentdeck.add_beef("acme", "tony", "rocco", "animals.")
-        agentdeck.settle_beef("acme", "all")
+    def test_settled_feedback_items_stay_marked_settled(self):
+        agentdeck.add_feedback("acme", "echo", "delta", "animals.")
+        agentdeck.settle_feedback("acme", "all")
         text = "\n".join(self.book())
-        self.assertIn("BEEF BOOK  0 open, 1 settled", text)
-        self.assertIn("settled #1 tony vs rocco", text)
-        self.assertNotIn("BEEF:", "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0)))
-        self.assertIn("tony vs rocco", "\n".join(self.book(now=time.time() + 30 * 86400)))
+        self.assertIn("FEEDBACK BOOK  0 open, 1 settled", text)
+        self.assertIn("settled #1 echo vs delta", text)
+        self.assertNotIn("FEEDBACK:", "\n".join(agentdeck.strip_ansi(l) for l in agentdeck.render_stage("acme", 60, 20, 0)))
+        self.assertIn("echo vs delta", "\n".join(self.book(now=time.time() + 30 * 86400)))
 
 
 class RenderTest(Base):
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
-        for text in (agentdeck.render_crew("acme", 30), agentdeck.render_board("acme", 30)):
+        for text in (agentdeck.render_subagent("acme", 30), agentdeck.render_board("acme", 30)):
             for line in text.splitlines():
                 self.assertLessEqual(len(agentdeck.strip_ansi(line)), 30, line)
             self.assertFalse(any(ord(ch) > 0x1F000 for ch in text))

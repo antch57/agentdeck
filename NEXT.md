@@ -18,11 +18,11 @@ first for how everything works today.
 - Memory: open threads go to the ledger (board section OPEN THREADS), handed
   to AgentDeck at every
   start, resume and condensing, with a voice reminder.
-- Feedback book (own pane): crew file beefs about each other's work, the
-  real issue first, then a joke. Settling records a lesson (note,
-  brief, rule, nothing); weekly sit-downs look for repeats. Rule changes
+- Feedback book (own pane): sub-agents file feedback about each other's work, the
+  real issue first, then relevant context. Settling records a lesson (note,
+  brief, rule, nothing); weekly review sessions look for repeats. Rule changes
   wait for the user.
-- Safety: crew are blocked from anything outward. AgentDeck's outward
+- Safety: sub-agents are blocked from anything outward. AgentDeck's outward
   or destructive actions, repo code edits and AgentDeck file edits make
   Claude Code ask the user, even in auto mode.
 - 147 tests, all passing: `python3 -m unittest tests.test_agentdeck`.
@@ -34,12 +34,12 @@ The board already polls each change's pull request every minute
 (read-only `gh`). Also count new review comments and failed checks
 (Bugbot, Sonar, people). When one shows up, AgentDeck sends a build to
 fix it in go mode and asks the user only for judgment calls. Pushes
-still need a yes. Today frankie was sent by hand for Bugbot and Sonar on
+still need a yes. Today foxtrot was sent by hand for Bugbot and Sonar on
 the refactor pull request.
 
 ### 2. Stats
 `agentdeck.py stats <client>`: per team and per day, jobs, median time, helpers
-used, failures and questions, beefs, and how often the user was
+used, failures and questions, feedback_items, and how often the user was
 prompted. Read it before and after a change to see if it helped (go
 mode, briefs, the helper cap).
 
@@ -67,11 +67,11 @@ where the time goes.
 
 - AgentDeck uses the voice and fills the ledger (the
   start-of-chat note now tells him to).
-- Beefs arrive in the issue-then-joke form, and settled beefs carry a
+- Feedback items arrive with the issue first and relevant context, and settled feedback carries a
   lesson.
 - Approval prompts appear for pushes, connector writes and AgentDeck file
   edits, and AgentDeck says what each is for.
-- Unverified: the feedback stare-down and review session reminders in a real run.
+- Unverified: the feedback highlight and review session reminders in a real run.
 
 ## On a new laptop
 
@@ -119,7 +119,7 @@ agentdeck <client> stop   # stop it when finished
 Run the test suite from the checkout:
 
 ```sh
-python3 -m unittest tests.test_kp
+python3 -m unittest tests.test_agentdeck
 ```
 
 Client state (`clients/*/state/`: board events, ledger, feedback book) is not in

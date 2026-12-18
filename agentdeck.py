@@ -3,13 +3,13 @@
 
 Usage:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
-  agentdeck.py crew <client> [--once]   Crew pane
+  agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Waiting on you / Specs pane
   agentdeck.py status <client>          tmux status bar text
   agentdeck.py refresh-mcp <client>     Refresh connector status cache
   agentdeck.py wait <client> <text>     Add a "Waiting on you" item
-  agentdeck.py clear <client> <id|all>. Clear items by crew name or agentdeck id (k1)
-  agentdeck.py names <client>           Crew names free to use
+  agentdeck.py clear <client> <id|all>. Clear items by subagent name or agentdeck id (k1)
+  agentdeck.py names <client>           Sub-agent names free to use
   agentdeck.py summary <client>         Finished work grouped by repo and change
   agentdeck.py launch-head <client> <prompt-file> [--fresh]
                                       Start the configured AI harness
@@ -215,17 +215,17 @@ def installed_plugins():
 NEW_CLIENT_MD = """# AgentDeck: {client}
 
 You are **AgentDeck**, the orchestration assistant for the client {client}. The user talks to you in
-the left pane of the agentdeck tmux window and you send out **crew**
+the left pane of the agentdeck tmux window and you send out **subagent**
 (background subagents) to do the work. His global rules in
 the configured harness and AgentDeck profile apply in full, to you and to
-every crew member.
+every subagent member.
 
 Starting `agentdeck {client}` counts as Anthony naming the client: do not
 ask which client he is working for.
 
 ## At the start of a session
 
-Say in two or three lines what the panes show: crew out, items waiting,
+Say in two or three lines what the panes show: subagent out, items waiting,
 specs in progress. Then ask what he wants to work on.
 
 ## {client} specifics
@@ -430,23 +430,23 @@ def norm_id(a):
 HEADER = re.compile(r"repo:\s*(?P<repo>[^/\n]+?)\s*/\s*change:\s*(?P<change>[^/\n]+?)\s*/\s*(?P<task>task[^\n]*)", re.I)
 
 
-CREW_NAMES = ["sal", "vito", "vinnie", "rocco", "tony", "frankie", "paulie", "nicky", "joey",
-              "carmine", "sonny", "luca", "dom", "gino", "benny", "mikey", "fredo", "santino",
+SUBAGENT_NAMES = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+              "juliet", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo",
               "quinn", "riley", "casey", "jordan", "alex", "taylor", "morgan", "sam",
               "devon", "harper", "reese", "skyler"]
-CREW_TAG = re.compile(r"crew:\s*([A-Za-z]+)", re.I)
+SUBAGENT_TAG = re.compile(r"subagent:\s*([A-Za-z]+)", re.I)
 
 
 def parse_label(description, prompt):
     first = (prompt or "").strip().splitlines()[0] if (prompt or "").strip() else ""
-    tag = CREW_TAG.search(first)
-    crew = tag.group(1).lower() if tag else ""
+    tag = SUBAGENT_TAG.search(first)
+    subagent = tag.group(1).lower() if tag else ""
     m = HEADER.search(first)
     if m:
         clean = lambda v: "" if v.strip() in ("-", "none", "n/a") else v.strip()
         task = re.sub(r"^task\s*:\s*", "", m["task"].strip(), flags=re.I)
-        return {"repo": clean(m["repo"]), "change": clean(m["change"]), "task": task, "crew": crew}
-    return {"repo": "", "change": "", "task": (description or first or "").strip(), "crew": crew}
+        return {"repo": clean(m["repo"]), "change": clean(m["change"]), "task": task, "subagent": subagent}
+    return {"repo": "", "change": "", "task": (description or first or "").strip(), "subagent": subagent}
 
 
 # ---------- guard ----------
@@ -516,12 +516,12 @@ def under(path, base):
     return None
 
 
-def guard(tool, inp, is_crew, allowed_prefixes, ws):
+def guard(tool, inp, is_subagent, allowed_prefixes, ws):
     """Return a reason string to block, or None to allow."""
     if tool.startswith("mcp__"):
         if not any(tool.startswith(p) for p in allowed_prefixes):
             return PROFILE_BLOCK
-        if not is_crew:
+        if not is_subagent:
             return None
         toks = tokens(tool.split("__")[-1])
         if any(t in WRITE_VERBS for t in toks):
@@ -529,7 +529,7 @@ def guard(tool, inp, is_crew, allowed_prefixes, ws):
         if any(t in READ_VERBS for t in toks):
             return None
         return "it may change something outside the machine"
-    if not is_crew:
+    if not is_subagent:
         return None
     if tool == "Bash":
         cmd = inp.get("command", "")
@@ -549,7 +549,7 @@ def guard(tool, inp, is_crew, allowed_prefixes, ws):
             return None
         if rel and (WORKTREE.match(rel) or OPENSPEC_CHANGE.search(rel)):
             return None
-        return "writing outside the crew member's worktree"
+        return "writing outside the subagent member's worktree"
     return None
 
 
@@ -674,11 +674,11 @@ HEAD_ASKS = [
 
 def head_needs_yes(tool, inp, allowed_prefixes, ws):
     """Outward or hard-to-undo actions by the user require confirmation, whatever the
-    permission mode. The crew rules decide what they would be; the head may do them, with a yes."""
+    permission mode. The subagent rules decide what they would be; the head may do them, with a yes."""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         rel = (under(inp.get("file_path") or inp.get("notebook_path") or "", ws) or "").lstrip("/")
         if re.match(r"projects/[^/]+/(repos|worktrees)/", rel) and not OPENSPEC_CHANGE.search(rel):
-            return "editing repo code yourself (that is crew work)"
+            return "editing repo code yourself (that is subagent work)"
         return None
     if tool == "Bash":
         for pat, why in HEAD_ASKS:
@@ -700,7 +700,7 @@ def edits_agentdeck(tool, inp):
     return False
 
 
-MAX_HELPERS = 3   # per crew member (or helper), for the whole job
+MAX_HELPERS = 3   # per subagent member (or helper), for the whole job
 
 
 def handle_hook(client, d):
@@ -718,10 +718,10 @@ def handle_hook(client, d):
                     "the user's confirmation."}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and inp.get("subagent_type", "general-purpose") not in TEAMS:
-            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "build"
+            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "AgentDeck rule: crew go out as a role. Send this again with "
-                    "subagent_type set to one of %s (for this crew member: %s), and drop the pasted crew rules "
+                    "permissionDecisionReason": "AgentDeck rule: subagent go out as a role. Send this again with "
+                    "subagent_type set to one of %s (for this subagent member: %s), and drop the pasted subagent rules "
                     "from the brief; the role carries them." % (", ".join(TEAMS), role)}}
         if aid and tool in ("Agent", "Task"):
             used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
@@ -741,7 +741,7 @@ def handle_hook(client, d):
                 append(client, {"type": "blocked", "agent": aid, "tool": tool,
                                 "what": describe_now(tool, inp), "why": reason})
             if needs_you(tool, reason):
-                who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "crew")
+                who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "sub-agent")
                 notify(client, "%s wants to %s. your decision is required" % (who, describe_now(tool, inp)))
             msg = ("Blocked by agentdeck: " + reason + ". Do not retry or work around this. "
                    "Put the exact action you wanted in your final report so the agentdeck can ask the user.")
@@ -751,7 +751,7 @@ def handle_hook(client, d):
         if aid:
             append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
             if tool == "SubagentHandback":
-                # Crew hand their final report back through this tool, not as their last message.
+                # Sub-agent hand their final report back through this tool, not as their last message.
                 text = "\n".join(v for v in inp.values() if isinstance(v, str))
                 append(client, {"type": "report", "agent": aid, "text": text})
             if tool in ("Agent", "Task"):
@@ -786,13 +786,13 @@ def handle_hook(client, d):
         detail = [ln.strip()[:200] for ln in lines[-6:]]
         append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
                         "result": result, "detail": detail})
-        crew = {c["id"]: c for c in fold(client)[0]}
-        c = crew.get(aid, {})
+        subagent = {c["id"]: c for c in fold(client)[0]}
+        c = subagent.get(aid, {})
         if c.get("parent") or (kind == "done" and not (c.get("repo") and c.get("change"))):
-            return None  # helpers report to their crew member; finished lookups need no banner
+            return None  # helpers report to their subagent member; finished lookups need no banner
         line = {"done": "%s says it's handled: %s", "failed": "%s hit a problem: %s",
                 "questions": "%s's got questions on %s"}[kind]
-        notify(client, line % (c.get("name") or "crew", c.get("task", "")))
+        notify(client, line % (c.get("name") or "sub-agent", c.get("task", "")))
     return None
 
 
@@ -810,29 +810,29 @@ def roman(n):
     return out
 
 
-def helper_name(crew, boss):
-    """sal's whole family, at any level, numbered in order: sal II, sal III, sal IV."""
+def helper_name(subagent, boss):
+    """alpha's full helper chain, at any level, numbered in order: alpha II, alpha III, alpha IV."""
     top = boss
-    while top.get("parent") in crew:
-        top = crew[top["parent"]]
+    while top.get("parent") in subagent:
+        top = subagent[top["parent"]]
 
-    def in_family(c):
-        while c.get("parent") in crew:
-            c = crew[c["parent"]]
+    def in_chain(c):
+        while c.get("parent") in subagent:
+            c = subagent[c["parent"]]
             if c is top:
                 return True
         return False
 
-    return "%s %s" % (top["name"], roman(sum(1 for x in crew.values() if in_family(x)) + 2))
+    return "%s %s" % (top["name"], roman(sum(1 for x in subagent.values() if in_chain(x)) + 2))
 
 
 def fold(client):
-    crew, order, launches, items, cleared, early = {}, [], [], [], set(), {}
+    subagent, order, launches, items, cleared, early = {}, [], [], [], set(), {}
     sublaunches = []
     waits = 0
 
     def taken():
-        live = {c["name"] for c in crew.values() if c["status"] == "running"}
+        live = {c["name"] for c in subagent.values() if c["status"] == "running"}
         return live | {it["id"] for it in items if it["key"] not in cleared}
 
     for e in read_events(client):
@@ -841,37 +841,37 @@ def fold(client):
             launches.append(e)
         elif t == "sublaunch":
             sublaunches.append(e)
-        elif t == "start" and e["agent"] in crew:
-            # Resumed: the head sent this crew member an answer (SendMessage). Same name and job;
+        elif t == "start" and e["agent"] in subagent:
+            # Resumed: the head sent this subagent member an answer (SendMessage). Same name and job;
             # its earlier cards were answered.
-            c = crew[e["agent"]]
+            c = subagent[e["agent"]]
             c.update(status="running", end=None, now="back on the job")
-            touch(crew, c, e["ts"])
+            touch(subagent, c, e["ts"])
             order.remove(c["id"])
             order.append(c["id"])
             cleared.update(it["key"] for it in items if it.get("agent") == c["id"] and it["kind"] == "stop")
         elif t == "start":
             lab = early.pop(e["agent"], None)
             if lab is None:
-                # The start belongs to whichever kind of launch happened last (boss or crew).
+                # The start belongs to whichever kind of launch happened last (boss or subagent).
                 queues = [q for q in (launches, sublaunches) if q]
                 q = max(queues, key=lambda q: q[-1]["ts"]) if queues else None
                 lab = q.pop(0) if q else {}
-            boss = crew.get(lab.get("parent") or "")
+            boss = subagent.get(lab.get("parent") or "")
             if boss:
-                name = helper_name(crew, boss)
+                name = helper_name(subagent, boss)
             else:
                 used = taken()
-                want = lab.get("crew", "")
-                out_now = {x["name"] for x in crew.values() if x["status"] == "running"}
+                want = lab.get("subagent", "")
+                out_now = {x["name"] for x in subagent.values() if x["status"] == "running"}
                 name = want if want and want not in out_now else next(
-                    (n for n in CREW_NAMES if n not in used), "crew%d" % (len(order) + 1))
+                    (n for n in SUBAGENT_NAMES if n not in used), "subagent%d" % (len(order) + 1))
             c = {"id": e["agent"], "name": name, "agent_type": e.get("agent_type", ""), "start": e["ts"],
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or e.get("agent_type", ""),
                  "parent": boss["id"] if boss else "", "last": e["ts"]}
-            crew[e["agent"]] = c
-            touch(crew, c, e["ts"])
+            subagent[e["agent"]] = c
+            touch(subagent, c, e["ts"])
             order.append(e["agent"])
             if c["repo"] and not boss:
                 for it in items:
@@ -881,7 +881,7 @@ def fold(client):
                             and it["kind"] == "stop" and it.get("status") == "done"):
                         cleared.add(it["key"])
         elif t == "bind":
-            c = crew.get(e["agent"])
+            c = subagent.get(e["agent"])
             if e.get("parent"):
                 sublaunches = [x for x in sublaunches if not (x.get("parent") == e["parent"]
                                                               and x.get("description") == e.get("description"))]
@@ -894,65 +894,65 @@ def fold(client):
                 for it in items:
                     if it.get("agent") == c["id"]:
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
-        elif t == "tool" and e.get("agent") in crew:
-            c = crew[e["agent"]]
-            touch(crew, c, e["ts"])
+        elif t == "tool" and e.get("agent") in subagent:
+            c = subagent[e["agent"]]
+            touch(subagent, c, e["ts"])
             c["now"] = e["now"]
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
         elif t == "stop":
-            c = crew.get(e["agent"])
+            c = subagent.get(e["agent"])
             if not c and (e.get("inferred") or not e.get("kind")):
                 continue  # not one of ours: no start seen and no RESULT line (Claude Code's own helpers)
             if not c:
                 used = taken()
-                c = {"id": e["agent"], "name": next((n for n in CREW_NAMES if n not in used), "crew"),
-                     "agent_type": "", "start": e["ts"], "repo": "", "change": "", "task": "crew member", "feed": []}
-                crew[e["agent"]] = c
+                c = {"id": e["agent"], "name": next((n for n in SUBAGENT_NAMES if n not in used), "sub-agent"),
+                     "agent_type": "", "start": e["ts"], "repo": "", "change": "", "task": "subagent member", "feed": []}
+                subagent[e["agent"]] = c
                 order.append(e["agent"])
             status = e.get("kind") or ("done" if e.get("ok") else "failed")
             c.update(end=e["ts"], status=status, now=e.get("result", ""))
             if c.get("parent"):
-                continue  # helpers report to their crew member, not to the boss
+                continue  # helpers report to their subagent member, not to the boss
             it = {"key": "stop:%s:%s" % (e["agent"], e["ts"]), "kind": "stop", "agent": c["id"], "id": c["name"], "task": c["task"],
                   "group": GROUP_OF[status], "repo": c["repo"], "change": c["change"], "ok": e.get("ok"),
                   "status": status, "ts": e["ts"], "result": e.get("result", ""), "detail": e.get("detail", [])}
             it["text"] = item_text(c, it)
             # Only things that need a decision wait: a finished build task (needs a go-ahead),
-            # a failure, or questions. A finished lookup or research job just shows in the Crew pane.
+            # a failure, or questions. A finished lookup or research job just shows in the Sub-agent pane.
             if status != "done" or (c["repo"] and c["change"]):
                 items.append(it)
         elif t == "blocked":
             if not needs_you(e.get("tool", ""), e.get("why", "")):
                 continue
-            c = crew.get(e["agent"], {})
+            c = subagent.get(e["agent"], {})
             who = ""
-            if c.get("parent") in crew:
+            if c.get("parent") in subagent:
                 who = c["name"] + " "
-                while c.get("parent") in crew:
-                    c = crew[c["parent"]]
+                while c.get("parent") in subagent:
+                    c = subagent[c["parent"]]
             what = e.get("what", e.get("tool"))
             items.append({"key": "blk:%s" % e["ts"], "kind": "blocked", "agent": e["agent"],
-                          "id": c.get("name", "crew"), "group": "allow", "ts": e["ts"],
+                          "id": c.get("name", "sub-agent"), "group": "allow", "ts": e["ts"],
                           "repo": c.get("repo", ""), "change": c.get("change", ""), "task": c.get("task", ""),
                           "detail": ["%swants to %s (%s)" % (who, re.sub(r"^running ", "run: ", what or ""), e.get("why"))],
-                          "text": "%s was blocked from %s (%s)" % (c.get("repo") or "crew", what, e.get("why"))})
+                          "text": "%s was blocked from %s (%s)" % (c.get("repo") or "sub-agent", what, e.get("why"))})
         elif t == "wait":
             waits += 1
             items.append({"key": "w:%s" % e["ts"], "kind": "wait", "id": "k%d" % waits, "group": "approve",
                           "ts": e["ts"], "detail": [], "text": e["text"]})
         elif t == "clear":
             cleared.update(e.get("keys", []))
-        elif t == "quiet" and e.get("agent") in crew:
-            c = crew[e["agent"]]
+        elif t == "quiet" and e.get("agent") in subagent:
+            c = subagent[e["agent"]]
             it = {"key": "quiet:%s:%s" % (c["id"], e["since"]), "kind": "quiet", "agent": c["id"],
                   "id": c["name"], "task": c["task"], "group": "fix", "repo": c["repo"], "change": c["change"],
                   "ts": e["ts"], "since": e["since"], "detail": [],
                   "result": "gone quiet: no activity for %s" % ago(e["ts"] - e["since"])}
-            it["text"] = "%s %s has gone quiet" % (c["repo"] or "crew", c["task"])
+            it["text"] = "%s %s has gone quiet" % (c["repo"] or "sub-agent", c["task"])
             items.append(it)
         elif t == "lost":
-            # The agentdeck window was closed while these crew were out: they stopped with it.
-            for c in crew.values():
+            # The agentdeck window was closed while these subagent were out: they stopped with it.
+            for c in subagent.values():
                 if c["status"] != "running":
                     continue
                 c.update(end=e["ts"], status="lost", now="cut off when the agentdeck window closed")
@@ -966,23 +966,23 @@ def fold(client):
     for k, it in enumerate(items, 1):
         it["num"] = k  # stable: a card keeps its number until it is cleared
     for it in items:
-        # A quiet card goes away by itself once that crew member moves again or stops.
-        c = crew.get(it.get("agent"), {})
+        # A quiet card goes away by itself once that subagent member moves again or stops.
+        c = subagent.get(it.get("agent"), {})
         if it["kind"] == "quiet" and (c.get("status") != "running" or c.get("last", 0) > it["since"]):
             cleared.add(it["key"])
     pending = [it for it in items if it["key"] not in cleared]
     open_for = {it.get("agent") for it in pending}
-    for c in crew.values():
+    for c in subagent.values():
         # A question or failure whose card is gone has been dealt with.
         c["settled"] = c["status"] in ("questions", "failed") and c["id"] not in open_for
-    return [crew[i] for i in order], pending
+    return [subagent[i] for i in order], pending
 
 
-def touch(crew, c, ts):
-    """Activity by a crew member or any of its helpers counts for the whole family."""
+def touch(subagent, c, ts):
+    """Activity by a sub-agent or any of its helpers counts for the whole helper chain."""
     while c:
         c["last"] = max(c.get("last", 0), ts)
-        c = crew.get(c.get("parent") or "")
+        c = subagent.get(c.get("parent") or "")
 
 
 def quiet_limit(client):
@@ -998,7 +998,7 @@ def quiet_color(seconds, limit):
 
 
 def check_quiet(client, now=None):
-    """Put up a Fix card, once per quiet stretch, for crew with no activity past the limit."""
+    """Put up a Fix card, once per quiet stretch, for subagent with no activity past the limit."""
     now = now or time.time()
     limit = quiet_limit(client)
     seen = {(e.get("agent"), e.get("since")) for e in read_events(client) if e.get("type") == "quiet"}
@@ -1011,10 +1011,10 @@ def check_quiet(client, now=None):
         notify(client, "%s's gone quiet, %s on %s. say retry or stop" % (c["name"], ago(now - c["last"]), c["task"]))
 
 
-def crew_out(client):
-    """Who a restart would cut off: running crew, plus running helpers whose crew member is not."""
-    crew = fold(client)[0]
-    by_id = {c["id"]: c for c in crew}
+def subagent_out(client):
+    """Who a restart would cut off: running subagent, plus running helpers whose subagent member is not."""
+    subagent = fold(client)[0]
+    by_id = {c["id"]: c for c in subagent}
 
     def boss_running(c):
         while c.get("parent") in by_id:
@@ -1023,11 +1023,11 @@ def crew_out(client):
                 return True
         return False
 
-    return [c["name"] for c in crew if c["status"] == "running" and not boss_running(c)]
+    return [c["name"] for c in subagent if c["status"] == "running" and not boss_running(c)]
 
 
 def exit_prompt(client):
-    out = crew_out(client)
+    out = subagent_out(client)
     if not out:
         return "Exit agentdeck? (y/n)"
     who = out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
@@ -1036,19 +1036,19 @@ def exit_prompt(client):
 
 def mark_lost(client):
     """Called when a agentdeck window starts fresh: anyone still marked running was cut off."""
-    if crew_out(client) or any(c["status"] == "running" for c in fold(client)[0]):
+    if subagent_out(client) or any(c["status"] == "running" for c in fold(client)[0]):
         append(client, {"type": "lost"})
 
 
 # The sub-agent groups (sub_agents/<group>/AGENT.md plus GUIDE.md).
 TEAMS = {
-    "design": ("Design", ["vito", "nicky"],
+    "design": ("Design", ["bravo", "hotel"],
              "Turn goals into a clear plan, acceptance criteria, and implementation notes."),
-    "build": ("Build", ["rocco", "frankie", "sal", "gino", "benny", "dom", "luca"],
+    "build": ("Build", ["delta", "foxtrot", "alpha", "november", "oscar", "mike", "lima"],
                 "Implement the assigned work and report verification results."),
-    "review": ("Review", ["tony", "paulie"],
+    "review": ("Review", ["echo", "golf"],
                  "Check correctness, safety, maintainability, and edge cases."),
-    "research": ("Research", ["vinnie", "joey"],
+    "research": ("Research", ["charlie", "india"],
               "Gather relevant evidence and communicate findings clearly."),
     "qa": ("QA", ["quinn", "riley"],
            "Validate behavior, regressions, and edge cases."),
@@ -1063,7 +1063,7 @@ TEAMS = {
     "triage": ("Triage", ["reese", "skyler"],
                "Reproduce, classify, and prioritize incoming work."),
 }
-EXTRAS = ["carmine", "sonny", "mikey", "fredo", "santino"]   # borrowed by any team when busy
+EXTRAS = ["juliet", "kilo", "papa", "quebec", "romeo"]   # borrowed by any team when busy
 
 
 def team_of(name):
@@ -1072,13 +1072,13 @@ def team_of(name):
 
 
 def free_names(client, role=None):
-    crew, items = fold(client)
-    used = {c["name"] for c in crew if c["status"] == "running"} | {it["id"] for it in items}
-    order = TEAMS[role][1] + EXTRAS if role in TEAMS else CREW_NAMES
+    subagent, items = fold(client)
+    used = {c["name"] for c in subagent if c["status"] == "running"} | {it["id"] for it in items}
+    order = TEAMS[role][1] + EXTRAS if role in TEAMS else SUBAGENT_NAMES
     return [n for n in order if n not in used]
 
 
-# ---------- crew roles (custom agent types) ----------
+# ---------- subagent roles (custom agent types) ----------
 
 
 def agents_json(client):
@@ -1202,101 +1202,101 @@ def ledger_context(client, now=None):
     agentdeck = Path(__file__).resolve()
     empty = not any(not n["closed"] for n in load_ledger(client))
     fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now." if empty else "")
-    if sitdown_due(client, now):
-        fill += (" A sit-down is due: read the full feedback log (`python3 %s beefs %s --all`), look for recurring "
-                 "issues, propose fixes to the user, then `python3 %s sitdown %s`." % (agentdeck, client, agentdeck, client))
+    if review_session_due(client, now):
+        fill += (" A review session is due: read the full feedback log (`python3 %s feedback_items %s --all`), look for recurring "
+                 "issues, propose fixes to the user, then `python3 %s review-session %s`." % (agentdeck, client, agentdeck, client))
     return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads: what is paused, waiting or "
             "promised, carried across chats. "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
             "Check the board too (`python3 %s board %s --once`)." % (agentdeck, client, agentdeck, client, agentdeck, client) + fill)
 
 
-# ---------- the beef book ----------
+# ---------- the feedback book ----------
 
 
-def beef_file(client):
-    return state_dir(client) / "beefs.jsonl"
+def feedback_file(client):
+    return state_dir(client) / "feedback_items.jsonl"
 
 
-def beef_event(client, ev):
+def feedback_event(client, ev):
     ev.setdefault("ts", time.time())
-    with open(beef_file(client), "a") as f:
+    with open(feedback_file(client), "a") as f:
         f.write(json.dumps(ev) + "\n")
 
 
-def load_beefs(client):
-    f = beef_file(client)
-    beefs = []
+def load_feedback_items(client):
+    f = feedback_file(client)
+    feedback_items = []
     for line in (f.read_text().splitlines() if f.exists() else []):
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if e["type"] == "beef":
-            beefs.append({"num": len(beefs) + 1, "from": e["from"], "against": e["against"], "text": e["text"],
+        if e["type"] == "feedback":
+            feedback_items.append({"num": len(feedback_items) + 1, "from": e["from"], "against": e["against"], "text": e["text"],
                           "ts": e["ts"], "replies": [], "settled": False, "taught": None, "lesson": ""})
-        elif 0 < e.get("num", 0) <= len(beefs):
-            b = beefs[e["num"] - 1]
+        elif 0 < e.get("num", 0) <= len(feedback_items):
+            b = feedback_items[e["num"] - 1]
             if e["type"] == "reply":
                 b["replies"].append((e["who"], e["text"]))
             elif e["type"] == "settle":
                 b["settled"] = e["ts"]
                 b["taught"], b["lesson"] = e.get("taught"), e.get("lesson", "")
-    return beefs
+    return feedback_items
 
 
-def add_beef(client, who, against, text):
-    beef_event(client, {"type": "beef", "from": who.lower(), "against": against.lower().replace("the ", ""), "text": text})
-    return len(load_beefs(client))
+def add_feedback(client, who, against, text):
+    feedback_event(client, {"type": "feedback", "from": who.lower(), "against": against.lower().replace("the ", ""), "text": text})
+    return len(load_feedback_items(client))
 
 
-def reply_beef(client, num, who, text):
-    beef_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
+def reply_feedback(client, num, who, text):
+    feedback_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
 
 
-LESSONS = ("note", "brief", "rule", "nothing")   # where a settled beef's lesson went
+LESSONS = ("note", "brief", "rule", "nothing")   # where a settled feedback's lesson went
 
 
-def settle_beef(client, which, taught=None, lesson=""):
+def settle_feedback(client, which, taught=None, lesson=""):
     if taught and taught not in LESSONS:
         raise SystemExit("taught must be one of: " + ", ".join(LESSONS))
-    nums = [b["num"] for b in load_beefs(client) if not b["settled"]
+    nums = [b["num"] for b in load_feedback_items(client) if not b["settled"]
             and (which == "all" or str(b["num"]) == str(which).lstrip("#"))]
     for n in nums:
-        beef_event(client, {"type": "settle", "num": n, "taught": taught, "lesson": lesson})
+        feedback_event(client, {"type": "settle", "num": n, "taught": taught, "lesson": lesson})
     return len(nums)
 
 
-def sitdown_file(client):
-    return state_dir(client) / "sitdown"
+def review_session_file(client):
+    return state_dir(client) / "review_session"
 
 
-def mark_sitdown(client):
-    sitdown_file(client).write_text(str(time.time()))
+def mark_review_session(client):
+    review_session_file(client).write_text(str(time.time()))
 
 
-def sitdown_due(client, now=None):
-    """A week since the last sit-down, and at least 3 beefs settled since then."""
+def review_session_due(client, now=None):
+    """A week since the last review session, and at least 3 feedback_items settled since then."""
     now = now or time.time()
-    f = sitdown_file(client)
+    f = review_session_file(client)
     last = float(f.read_text()) if f.exists() else 0.0
-    since = [b for b in load_beefs(client) if b["settled"] and b["settled"] > last]
+    since = [b for b in load_feedback_items(client) if b["settled"] and b["settled"] > last]
     return now - last >= 7 * 86400 and len(since) >= 3
 
 
 def render_book(client, width, now=None):
-    """The beef book pane, a running tally: open beefs first, then settled ones, newest first,
+    """The feedback book pane, a running tally: open feedback_items first, then settled ones, newest first,
     wrapped to the pane. The pane's loop scrolls it."""
     import textwrap
     from collections import Counter
-    beefs = load_beefs(client)[::-1]
-    open_ = [b for b in beefs if not b["settled"]]
-    sat = [b for b in beefs if b["settled"]]
-    out = [RED + BOLD + " BEEF BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
-    if not beefs:
+    feedback_items = load_feedback_items(client)[::-1]
+    open_ = [b for b in feedback_items if not b["settled"]]
+    sat = [b for b in feedback_items if b["settled"]]
+    out = [RED + BOLD + " FEEDBACK BOOK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
+    if not feedback_items:
         return "\n".join(out + [fit(GREY + " no feedback recorded. the team is ready.", width)])
-    filed = Counter(b["from"] for b in beefs).most_common()
-    aimed = Counter(b["against"] for b in beefs).most_common()
+    filed = Counter(b["from"] for b in feedback_items).most_common()
+    aimed = Counter(b["against"] for b in feedback_items).most_common()
     out.append(fit(GREY + " filed: " + ", ".join("%s %d" % x for x in filed) + "  |  aimed at: "
                    + ", ".join("%s %d" % x for x in aimed) + RESET, width))
     wrap = lambda text, lead: textwrap.wrap(text, max(width - len(lead), 10)) or [""]
@@ -1319,12 +1319,12 @@ def render_book(client, width, now=None):
     return "\n".join(out)
 
 
-def stare_frame(beef, width, tick):
-    """A fresh beef: the two of them nose to nose."""
-    a, b = figure(beef["from"]), figure(beef["against"])
+def feedback_frame(feedback, width, tick):
+    """A fresh feedback highlight showing both sides."""
+    a, b = figure(feedback["from"]), figure(feedback["against"])
     sparks = ["!!", "#$", "%!", "@!"][tick % 4]
-    title = " BEEF: %s VS %s" % (beef["from"].upper(), beef["against"].upper())
-    lines = [RED + BOLD + title[:width] + RESET, GREY + ' "%s"' % beef["text"][:width - 4] + RESET, ""]
+    title = " FEEDBACK: %s VS %s" % (feedback["from"].upper(), feedback["against"].upper())
+    lines = [RED + BOLD + title[:width] + RESET, GREY + ' "%s"' % feedback["text"][:width - 4] + RESET, ""]
     for ra, rb in zip(a["rows"], b["rows"]):
         lines.append("  " + a["color"] + ra + RESET + "  " + RED + (sparks if ra.strip().startswith("(") else "  ")
                      + RESET + "  " + b["color"] + rb + RESET)
@@ -1340,7 +1340,7 @@ def needs_you(tool, why):
 
 
 def item_text(c, it):
-    who = c.get("repo") or c.get("agent_type") or "crew"
+    who = c.get("repo") or c.get("agent_type") or "sub-agent"
     task = c.get("task", "")
     if it.get("status") == "questions":
         return "%s %s has questions for you" % (who, task)
@@ -1349,10 +1349,10 @@ def item_text(c, it):
     return "%s %s done, ok to continue?" % (who, task)
 
 
-def crew_state(client):
-    crew, items = fold(client)
+def subagent_state(client):
+    subagent, items = fold(client)
     pending_agents = {it.get("agent") for it in items}
-    top = [c for c in crew if not c.get("parent")]
+    top = [c for c in subagent if not c.get("parent")]
     running = [c for c in top if c["status"] == "running"]
     waiting = [c for c in top if c["status"] != "running" and c["id"] in pending_agents]
     rest = [c for c in top if c["status"] != "running" and c["id"] not in pending_agents]
@@ -1362,7 +1362,7 @@ def crew_state(client):
     def add(c, depth):
         c["depth"] = depth
         out.append(c)
-        for h in crew:
+        for h in subagent:
             if h.get("parent") == c["id"]:
                 h["dim"] = h["status"] != "running"
                 add(h, depth + 1)
@@ -1381,7 +1381,7 @@ def add_wait(client, text):
 
 
 def clear_items(client, which):
-    """Clear items by card number (2 or #2), crew name, agentdeck id (k1), or "all"."""
+    """Clear items by card number (2 or #2), subagent name, agentdeck id (k1), or "all"."""
     items = waiting_items(client)
     want = {w.lower() for w in which}
     keys = [it["key"] for it in items if "all" in want or it["id"].lower() in want
@@ -1391,7 +1391,7 @@ def clear_items(client, which):
 
 
 def summary(client):
-    """Finished crew work grouped by repo and change, in the order it ran."""
+    """Finished subagent work grouped by repo and change, in the order it ran."""
     groups = {}
     for c in fold(client)[0]:
         if c["status"] == "running" or c.get("parent"):
@@ -1663,18 +1663,18 @@ def header(title, width):
     return BOLD + CYAN + title + RESET + " " + GREY + "-" * max(width - len(title) - 1, 0) + RESET
 
 
-def render_crew(client, width):
+def render_subagent(client, width):
     now = time.time()
     limit = quiet_limit(client)
-    crew = crew_state(client)
-    running = sum(1 for c in crew if c["status"] == "running")
-    lines = [header("CREW  %d running" % running, width)]
-    if not crew:
-        lines.append(GREY + "  no crew out" + RESET)
+    subagent = subagent_state(client)
+    running = sum(1 for c in subagent if c["status"] == "running")
+    lines = [header("SUBAGENT  %d running" % running, width)]
+    if not subagent:
+        lines.append(GREY + "  no subagent out" + RESET)
     # Name columns fit the longest name shown, always with a space before the task.
-    top_w = max([8] + [len(c["name"]) + 1 for c in crew if not c.get("parent")])
-    help_w = max([10] + [len(c["name"]) + 1 for c in crew if c.get("parent")])
-    for c in crew:
+    top_w = max([8] + [len(c["name"]) + 1 for c in subagent if not c.get("parent")])
+    help_w = max([10] + [len(c["name"]) + 1 for c in subagent if c.get("parent")])
+    for c in subagent:
         sym = {"running": YELLOW + ("*" if int(now) % 2 else "o"), "done": GREEN + "v", "failed": RED + "x",
                "questions": YELLOW + "?", "lost": RED + "!"}[c["status"]]
         if c.get("settled"):
@@ -1915,25 +1915,25 @@ def c256(n):
     return "\033[38;5;%dm" % n
 
 
-# Each crew member's look: rows are hat, hat, face, body, legs (7 wide each).
+# Each subagent member's look: rows are hat, hat, face, body, legs (7 wide each).
 CAST = {
-    "sal":     ("Builder",      34,  ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "],
+    "alpha":     ("Builder",      34,  ["  ___  ", " _|_|_ ", " (o_o) ", " /|_|\\ ", "  / \\  "],
                 ["Implementation in progress.", "I will report when verified."]),
-    "vito":    ("Designer",     160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
+    "bravo":    ("Designer",     160, [" _____ ", " |___| ", " (-_-) ", " /|_|\\ ", "  / \\| "],
                 ["The plan is clear.", "I will check the requirements."]),
-    "vinnie":  ("Coordinator",  220, ["       ", "  ___  ", " (^_^) ", " /|_|\\ ", "  / \\  "],
+    "charlie":  ("Coordinator",  220, ["       ", "  ___  ", " (^_^) ", " /|_|\\ ", "  / \\  "],
                 ["I will coordinate the next step.", "The dependency is identified."]),
-    "rocco":   ("Implementer",  33,  ["       ", "  ,-,  ", " (=_=) ", " /|_|\\ ", "  | |  "],
+    "delta":   ("Implementer",  33,  ["       ", "  ,-,  ", " (=_=) ", " /|_|\\ ", "  | |  "],
                 ["Working through the implementation.", "I will keep the scope focused."]),
-    "tony":    ("Reviewer",     170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
+    "echo":    ("Reviewer",     170, ["  ___  ", " _|_|_ ", " (B_B) ", " /|||\\ ", "  / \\  "],
                 ["I am checking the edge cases.", "The evidence will guide the review."]),
-    "frankie": ("Tester",       44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
+    "foxtrot": ("Tester",       44,  ["       ", "  ///  ", " (o_o)-", " /|_|\\ ", "  / \\  "],
                 ["Running the checks.", "I will report exact failures."]),
-    "paulie":  ("Maintainer",   250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
+    "golf":  ("Maintainer",   250, ["       ", " ,___, ", "~(o_o)~", " /|_|\\ ", "  / \\  "],
                 ["Reviewing the broader impact.", "The existing pattern is documented."]),
-    "nicky":   ("Analyst",      208, ["       ", "  ,=.  ", " (o_O) ", " /|_|\\ ", "  / \\  "],
+    "hotel":   ("Analyst",      208, ["       ", "  ,=.  ", " (o_O) ", " /|_|\\ ", "  / \\  "],
                 ["Reading the details.", "I found one more consideration."]),
-    "joey":    ("Researcher",   213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
+    "india":    ("Researcher",   213, ["       ", "  .-.  ", " (*_*) ", " /|_|\\ ", "  / \\  "],
                 ["Starting the investigation.", "I will verify the assumption."]),
 }
 EXTRA_COLORS = [77, 167, 179, 75, 140, 80, 245, 173, 211]
@@ -1942,7 +1942,7 @@ QUOTES = ["Understood.", "I will investigate.", "I will handle the next step.", 
 
 
 def figure(name):
-    """A crew member's look, nickname, color and lines. Helpers (sal II, sal III) look like their boss."""
+    """A subagent member's look, nickname, color and lines. Helpers (alpha II, alpha III) look like their boss."""
     base = name.lower().split(" ")[0]
     if base in CAST:
         nick, color, rows, quotes = CAST[base]
@@ -1960,7 +1960,7 @@ def arms(body, f):
 
 
 def scene_office(f, inner, put, fig):
-    """The crew member at a workstation while another moves a work item across."""
+    """The subagent member at a workstation while another moves a work item across."""
     put(0, 6 + (f % 3), "~")
     rows = fig["rows"]
     for r, part in enumerate(rows):
@@ -1973,7 +1973,7 @@ def scene_office(f, inner, put, fig):
 
 
 def scene_ride(f, inner, put, fig):
-    """The crew member drives the car across, wheels turning."""
+    """The subagent member drives the car across, wheels turning."""
     x = -18 + f * 5
     wheel = "(o)" if f % 2 else "(_)"
     face = fig["rows"][2].strip()
@@ -2021,7 +2021,7 @@ SCENES = {"office": scene_office, "ride": scene_ride, "count": scene_count, "esp
 
 
 def dispatch_frames(name, task, width=44, count=12, scene="office", off_duty=False):
-    """Frames for a crew member at work. Plain text plus color, fixed size."""
+    """Frames for a subagent member at work. Plain text plus color, fixed size."""
     import textwrap
     inner = width - 2
     fig = figure(name)
@@ -2067,22 +2067,22 @@ def idle_pick(tick):
     return list(CAST)[k % len(CAST)], list(SCENES)[k % len(SCENES)]
 
 
-BEEF_STARE_SECONDS = 45
+FEEDBACK_HIGHLIGHT_SECONDS = 45
 
 
 def render_stage(client, width, height, tick, now=None):
-    """The crew at work: running crew scenes (or the team off duty), with a feedback
-    while a beef is fresh. The beef book has its own pane."""
+    """The subagent at work: running subagent scenes (or the team off duty), with a feedback
+    while a feedback is fresh. The feedback book has its own pane."""
     now = now or time.time()
-    fresh = [b for b in load_beefs(client) if not b["settled"] and now - b["ts"] < BEEF_STARE_SECONDS]
-    top = stare_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)
+    fresh = [b for b in load_feedback_items(client) if not b["settled"] and now - b["ts"] < FEEDBACK_HIGHLIGHT_SECONDS]
+    top = feedback_frame(fresh[-1], width, tick) if fresh else stage_frame(client, width, tick)
     return [fit(ln, width) for ln in top][:height]
 
 
 def stage_frame(client, width, tick):
-    crew = fold(client)[0]
-    running = [(k, c) for k, c in enumerate(crew) if c["status"] == "running" and not c.get("parent")]
-    helpers = sum(1 for c in crew if c["status"] == "running" and c.get("parent"))
+    subagent = fold(client)[0]
+    running = [(k, c) for k, c in enumerate(subagent) if c["status"] == "running" and not c.get("parent")]
+    helpers = sum(1 for c in subagent if c["status"] == "running" and c.get("parent"))
     if not running:
         name, scene = idle_pick(tick)
         return dispatch_frames(name, "No active tasks. The team is ready.", width, scene=scene,
@@ -2228,14 +2228,14 @@ def main(argv):
         except Exception as exc:
             with open(state_dir(client) / "hook-errors.log", "a") as f:
                 f.write("%s %r\n" % (time.ctime(), exc))
-            # Fail closed for crew tool calls: never let an error wave an action through.
+            # Fail closed for subagent tool calls: never let an error wave an action through.
             if '"PreToolUse"' in raw and '"agent_id"' in raw:
                 print(json.dumps({"hookSpecificOutput": {
                     "hookEventName": "PreToolUse", "permissionDecision": "deny",
                     "permissionDecisionReason": "Blocked by agentdeck: the guard hit an error. Report this action instead."}}))
         return 0
-    if cmd == "crew":
-        loop(render_crew, client, "--once" in argv)
+    if cmd == "sub_agents":
+        loop(render_subagent, client, "--once" in argv)
     elif cmd == "board":
         def board(cl, w):
             check_quiet(cl)
@@ -2254,11 +2254,11 @@ def main(argv):
     elif cmd == "stage":
         stage_loop(client)
     elif cmd == "out":
-        print("\n".join(crew_out(client)))
+        print("\n".join(subagent_out(client)))
     elif cmd == "exit-prompt":
         print(exit_prompt(client))
     elif cmd == "exit-confirm":
-        # Exit button / F12: ask with the names of crew still out, then close the window.
+        # Exit button / F12: ask with the names of subagent still out, then close the window.
         subprocess.run(["tmux", "-L", "agentdeck", "confirm-before", "-c", argv[3], "-p", exit_prompt(client),
                         "kill-session -t =" + client])
     elif cmd == "mark-lost":
@@ -2283,20 +2283,20 @@ def main(argv):
         print("on the books as %s" % add_note(client, " ".join(argv[3:])))
     elif cmd == "close":
         print("closed %d" % close_note(client, *argv[3:]))
-    elif cmd == "beef":
-        n = add_beef(client, argv[3], argv[4], " ".join(argv[5:]))
-        print("beef #%d is on the books" % n)
-    elif cmd == "beef-reply":
-        reply_beef(client, argv[3].lstrip("#"), argv[4], " ".join(argv[5:]))
+    elif cmd == "feedback":
+        n = add_feedback(client, argv[3], argv[4], " ".join(argv[5:]))
+        print("feedback #%d is on the books" % n)
+    elif cmd == "feedback-reply":
+        reply_feedback(client, argv[3].lstrip("#"), argv[4], " ".join(argv[5:]))
         print("said his piece")
     elif cmd == "settle":
-        print("settled %d" % settle_beef(client, argv[3] if len(argv) > 3 else "all",
+        print("settled %d" % settle_feedback(client, argv[3] if len(argv) > 3 else "all",
                                          argv[4] if len(argv) > 4 else None, " ".join(argv[5:])))
-    elif cmd == "sitdown":
-        mark_sitdown(client)
+    elif cmd == "review-session":
+        mark_review_session(client)
         print("the team reviewed the feedback log")
-    elif cmd == "beefs":
-        for b in load_beefs(client):
+    elif cmd == "feedback_items":
+        for b in load_feedback_items(client):
             if not b["settled"] or "--all" in argv:
                 print("#%d %s vs %s: %s%s" % (b["num"], b["from"], b["against"], b["text"],
                                               " (settled)" if b["settled"] else ""))
@@ -2314,7 +2314,7 @@ def main(argv):
         print(summary(client))
     elif cmd == "clear":
         if not argv[3:]:
-            print("Say what to clear: a crew name, a agentdeck id like k1, or all")
+            print("Say what to clear: a subagent name, a agentdeck id like k1, or all")
             return 1
         print("cleared %d" % clear_items(client, argv[3:]))
     else:

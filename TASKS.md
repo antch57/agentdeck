@@ -7,7 +7,7 @@ event and `tasks.md` files), then the code.
 - [x] 1. Install tmux with Homebrew. Make the `agentdeck` folder a local
       git repo (no remote) and commit `DESIGN.md` and `TASKS.md`.
       Check: `tmux -V` works, `git log` shows the commit.
-- [ ] 2. Hook check. Confirm which hook events fire for background crew
+- [ ] 2. Hook check. Confirm which hook events fire for background subagent
       members in Claude Code 2.1.350, what each carries (the task
       label, an id tying start to stop, the final report), and whether
       claude.ai connectors can be hidden per folder. Report findings.
@@ -16,14 +16,14 @@ event and `tasks.md` files), then the code.
       `.claude/settings.json` (only explicitly enabled plugins, deny rules)
       and `.mcp.json`. Check: a session started there lists only those
       tools and plugins.
-- [ ] 4. Event hook: records crew started, now-doing, stopped and
+- [ ] 4. Event hook: records subagent started, now-doing, stopped and
       result into the client's state directory. Check: tests pass, and one
-      real harmless crew member shows up correctly in the state file.
-- [x] 5. Guard hook: blocks crew members from anything outside the
+      real harmless subagent member shows up correctly in the state file.
+- [x] 5. Guard hook: blocks subagent members from anything outside the
       machine or outside their worktree, and logs a "Waiting on you"
       item. Check: tests for each blocked kind, using fake tool calls
       only (nothing real is sent).
-- [x] 6. Crew pane renderer. Check: tests from fake events (running,
+- [x] 6. Sub-agent pane renderer. Check: tests from fake events (running,
       done, failed, narrow pane), then a look at it in tmux.
 - [x] 7. Waiting on you / Specs pane renderer. Check: tests from fake
       `tasks.md` files and waiting items, archived changes skipped.
@@ -38,7 +38,7 @@ event and `tasks.md` files), then the code.
 
 ## Notes from the build (2026-12-16)
 
-- Step 2 was answered from the Claude Code docs: tool hooks inside a crew
+- Step 2 was answered from the Claude Code docs: tool hooks inside a subagent
   member carry `agent_id`; SubagentStop carries `last_assistant_message`;
   SubagentStart has no task label, so the label comes from the agentdeck's
   own Agent call. A live test run was not possible from the build
@@ -49,10 +49,10 @@ event and `tasks.md` files), then the code.
   there lists only these tools and plugins.
 - Client-specific claude.ai connectors stay account-managed. Every other
   connector is blocked by the guard hook unless explicitly configured, for
-  the agentdeck and the crew alike.
+  the agentdeck and the subagent alike.
 - Steps 3, 4 and 9 are built but left unticked: their live checks run in
   step 10.
-- Open risk: background crew cannot answer permission prompts. The
+- Open risk: background subagent cannot answer permission prompts. The
   profile allows git add/commit/status/diff/log and common test, lint
-  and build commands; anything else a crew member needs will stall or
-  be denied. Step 10 checks this with one real crew task.
+  and build commands; anything else a subagent member needs will stall or
+  be denied. Step 10 checks this with one real subagent task.

@@ -187,7 +187,7 @@ Create or edit it after the client has been initialized:
 | `workspace` | Override this client's workspace path | `<workspaces>/<client>` |
 | `harness` | Harness adapter used to launch the head agent | global `harness` |
 | `harness_command` | List or shell-like command template for a custom harness | global `harness_command` |
-| `quiet_minutes` | Minutes before inactive crew creates a waiting card | `10` |
+| `quiet_minutes` | Minutes before inactive subagent creates a waiting card | `10` |
 | `desktop_notifications` | Enable desktop notifications for waiting cards | `true` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
@@ -338,6 +338,11 @@ The launcher and updater can also be run directly:
 bin/agentdeck <client>
 bin/update
 ```
+
+`agentdeck update` is safe to run regularly. It fast-forwards a clean checkout
+from its `origin` branch, skips source updates when local changes are present,
+refreshes dependencies and panes, and runs the test suite. The launcher also
+starts the updater's quiet weekly check automatically.
 
 ## How it is organized
 
