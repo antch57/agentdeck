@@ -438,6 +438,52 @@ class HookFlowTest(Base):
         run_hook(self.root, {"hook_event_name": "UserPromptSubmit", "user_prompt": "no all"})
         self.assertEqual(agentdeck.waiting_items("acme"), [])
 
+    def test_numbered_head_authorization_allows_only_matching_action_once(self):
+        push = "git" + " push"
+        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                  "tool_input": {"command": push + " origin feature"}}
+        first = json.loads(run_hook(self.root, action))
+        self.assertEqual(first["hookSpecificOutput"]["permissionDecision"], "ask")
+        card = agentdeck.waiting_items("acme")[0]
+        self.assertEqual(card["group"], "allow")
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit",
+                             "prompt": "%d yes" % card["num"]})
+        self.assertEqual(agentdeck.waiting_items("acme")[0]["key"], card["key"])
+        self.assertEqual(run_hook(self.root, action), "")
+        other = dict(action, tool_input={"command": push + " origin other"})
+        denied = json.loads(run_hook(self.root, other))
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
+
+    def test_numbered_approval_consumes_through_normalized_copilot_hook(self):
+        for i in range(15):
+            agentdeck.add_wait("acme", "unrelated %d" % i)
+        push = "git" + " push"
+        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                  "tool_input": {"command": push + " origin main"}}
+        first = json.loads(run_hook(self.root, action))
+        self.assertEqual(first["hookSpecificOutput"]["permissionDecision"], "ask")
+        card = next(item for item in agentdeck.waiting_items("acme") if item["kind"] == "head_approval")
+        self.assertEqual(card["num"], 16)
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit",
+                             "prompt": "%d yes" % card["num"]})
+        copilot_action = {"hook_event_name": "PreToolUse",
+                          "toolCalls": [{"toolName": "bash",
+                                         "toolArgs": {"command": push + " origin main"}}]}
+        self.assertEqual(run_hook(self.root, copilot_action), "")
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 15)
+        denied = json.loads(run_hook(self.root, copilot_action))
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_malformed_or_unrelated_head_approval_stays_pending(self):
+        push = "git" + " push"
+        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                  "tool_input": {"command": push + " origin feature"}}
+        json.loads(run_hook(self.root, action))
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit", "prompt": "99 yes"})
+        self.assertNotEqual(run_hook(self.root, action), "")
+        self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
+
 
 class DispatcherTest(Base):
     def start(self, aid, header):

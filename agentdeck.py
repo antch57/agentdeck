@@ -34,6 +34,7 @@ Internal commands:
   agentdeck.py workspace-home           Print the configured workspace directory
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -575,9 +576,7 @@ def normalize_hook_payload(client, payload):
         call = d
     if call is not None:
         d["_copilot"] = True
-        tool = call.get("tool_name") or call.get("toolName") or ""
-        if isinstance(tool, str) and tool.lower() in ("agent", "task"):
-            tool = "Agent"
+        tool = canonical_tool_name(call.get("tool_name") or call.get("toolName") or "")
         d["tool_name"] = tool
         args = call.get("tool_input")
         if args is None:
@@ -600,6 +599,8 @@ def normalize_hook_payload(client, payload):
         if not d.get("hook_event_name"):
             d["hook_event_name"] = "PostToolUse" if ("toolResult" in call or "tool_response" in call) else "PreToolUse"
 
+    if "tool_name" in d:
+        d["tool_name"] = canonical_tool_name(d["tool_name"])
     if not d.get("agent_id"):
         for key in ("agentId", "agentID", "subagentId", "subagentID"):
             if key in d:
@@ -960,6 +961,73 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws):
     return None
 
 
+CANONICAL_TOOL_NAMES = {
+    name.casefold(): name
+    for name in ("Agent", "Task", "Bash", "Edit", "Write", "MultiEdit", "NotebookEdit",
+                 "Read", "Grep", "Glob", "Skill", "SubagentHandback")
+}
+
+
+def canonical_tool_name(tool):
+    """Normalize harness casing for tools with one shared hook contract."""
+    value = str(tool or "")
+    return CANONICAL_TOOL_NAMES.get(value.casefold(), value)
+
+
+def approval_action_key(tool, inp):
+    """Return a stable, exact key for a gated head action."""
+    payload = {"tool": canonical_tool_name(tool), "input": inp if isinstance(inp, dict) else {}}
+    try:
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        encoded = repr(payload)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def pending_head_approvals(client):
+    """Return live head approvals and their explicitly authorized actions."""
+    cleared, consumed, authorized, approvals = set(), set(), {}, []
+    for event in read_events(client):
+        kind = event.get("type")
+        if kind == "clear":
+            cleared.update(event.get("keys", []))
+        elif kind == "head_approval":
+            approvals.append({
+                "key": event.get("key") or "head:%s" % event.get("ts"),
+                "action_key": event.get("action_key", ""),
+            })
+        elif kind == "authorize":
+            authorized[event.get("action_key")] = event.get("approval_key")
+        elif kind == "consume_authorization":
+            consumed.add(event.get("action_key"))
+    live = [a for a in approvals if a["key"] not in cleared and a["action_key"] not in consumed]
+    return live, {k: v for k, v in authorized.items() if k and k not in consumed}
+
+
+def request_head_approval(client, tool, inp, why):
+    """Create one card for a gated head action, without changing its guard."""
+    action_key = approval_action_key(tool, inp)
+    live, _ = pending_head_approvals(client)
+    if not any(a["action_key"] == action_key for a in live):
+        append(client, {"type": "head_approval", "key": "head:" + action_key,
+                        "action_key": action_key, "tool": tool,
+                        "what": describe_now(tool, inp), "why": why})
+        notify(client, "head wants to %s. your decision is required" % describe_now(tool, inp))
+    return action_key
+
+
+def consume_head_authorization(client, tool, inp):
+    """Consume only an authorization for this exact tool/input pair."""
+    action_key = approval_action_key(tool, inp)
+    live, authorized = pending_head_approvals(client)
+    approval_key = authorized.get(action_key)
+    if not approval_key or not any(a["action_key"] == action_key and a["key"] == approval_key for a in live):
+        return False
+    append(client, {"type": "consume_authorization", "action_key": action_key})
+    append(client, {"type": "clear", "keys": [approval_key]})
+    return True
+
+
 def edits_agentdeck(tool, inp):
     """Is the head about to change AgentDeck's own files (anything beyond running agentdeck.py)?"""
     root = str(Path(__file__).resolve().parent)
@@ -995,6 +1063,9 @@ def handle_hook(client, d):
         return None
     if ev == "PreToolUse":
         if not aid and edits_agentdeck(tool, inp):
+            if consume_head_authorization(client, tool, inp):
+                return None
+            request_head_approval(client, tool, inp, "editing AgentDeck's own files")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                     "permissionDecisionReason": "AgentDeck's own files (rules, roles, code) change only with "
                     "the user's confirmation."}}
@@ -1015,6 +1086,11 @@ def handle_hook(client, d):
         reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
         if not aid and not reason:
             why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client))
+            if why:
+                if consume_head_authorization(client, tool, inp):
+                    why = None
+                else:
+                    request_head_approval(client, tool, inp, why)
             if why:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                         "permissionDecisionReason": "AgentDeck: %s needs the user's confirmation." % why}}
@@ -1248,6 +1324,12 @@ def fold(client):
                           "repo": c.get("repo", ""), "change": c.get("change", ""), "task": c.get("task", ""),
                           "detail": ["%swants to %s (%s)" % (who, re.sub(r"^running ", "run: ", what or ""), e.get("why"))],
                           "text": "%s was blocked from %s (%s)" % (c.get("repo") or "sub-agent", what, e.get("why"))})
+        elif t == "head_approval":
+            items.append({"key": e.get("key") or "head:%s" % e["ts"], "kind": "head_approval",
+                          "id": "head", "group": "allow", "ts": e["ts"],
+                          "action_key": e.get("action_key", ""), "tool": e.get("tool", ""),
+                          "detail": ["head wants to %s (%s)" % (e.get("what", e.get("tool", "action")), e.get("why", "confirmation required"))],
+                          "text": "head wants to %s" % e.get("what", e.get("tool", "action"))})
         elif t == "wait":
             waits += 1
             items.append({"key": "w:%s" % e["ts"], "kind": "wait", "id": "k%d" % waits, "group": "approve",
@@ -1797,17 +1879,35 @@ def add_wait(client, text):
 
 
 def clear_response_cards(client, prompt):
-    """Clear the current approval card when the head answers yes/no in chat."""
+    """Apply a numbered head approval response to exactly one matching card."""
     text = str(prompt or "").strip().lower()
-    match = re.fullmatch(r"(?:yes|y|no|n)(?:\s+all)?[.!]?", text)
+    match = re.fullmatch(r"(?:(#?\d+)\s+)?(yes|y|no|n)(?:\s+all)?[.!]?", text)
     if not match:
         return 0
-    approvals = [it for it in waiting_items(client) if it.get("group") == "approve"]
-    if not approvals:
+    number, answer = match.group(1), match.group(2)
+    cards = [it for it in waiting_items(client) if it.get("group") in ("approve", "allow")]
+    if not cards:
         return 0
-    keys = [it["key"] for it in approvals] if re.search(r"\ball\b", text) else [approvals[0]["key"]]
-    append(client, {"type": "clear", "keys": keys})
-    return len(keys)
+    if re.search(r"\ball\b", text):
+        targets = [it for it in cards if it.get("group") == "approve"]
+    elif number:
+        target = next((it for it in cards if str(it.get("num")) == number.lstrip("#")), None)
+        targets = [target] if target else []
+    else:
+        targets = [cards[0]]
+    targets = [it for it in targets if it]
+    if not targets:
+        return 0
+    authorized = []
+    if answer in ("yes", "y"):
+        authorized = [it for it in targets if it.get("kind") == "head_approval"]
+        for it in authorized:
+            append(client, {"type": "authorize", "approval_key": it["key"],
+                             "action_key": it.get("action_key", "")})
+        targets = [it for it in targets if it.get("kind") != "head_approval"]
+    if targets:
+        append(client, {"type": "clear", "keys": [it["key"] for it in targets]})
+    return len(authorized) + len(targets)
 
 
 def clear_items(client, which):
