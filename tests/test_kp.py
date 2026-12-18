@@ -1322,6 +1322,48 @@ class GhApiTest(unittest.TestCase):
             self.assertEqual(self.check(c), "GitHub write", c)
 
 
+class LearningTest(Base):
+    def test_settling_records_what_it_taught(self):
+        kp.add_beef("acme", "frankie", "muscle", "regex ends in $ not \\z. Bugbot read it, you didn't.")
+        self.assertEqual(kp.settle_beef("acme", "1", "recall", "fluentcloud-api regexes end in \\z"), 1)
+        b = kp.load_beefs("acme")[0]
+        self.assertEqual((b["taught"], b["lesson"]), ("recall", "fluentcloud-api regexes end in \\z"))
+        text = kp.strip_ansi(kp.render_book("acme", 100))
+        self.assertIn("taught recall: fluentcloud-api regexes end in", text)
+
+    def test_unknown_lesson_kind_refused(self):
+        kp.add_beef("acme", "a", "b", "x")
+        with self.assertRaises(SystemExit):
+            kp.settle_beef("acme", "1", "vibes", "x")
+
+    def test_sitdown_due_after_a_week_with_settled_beefs(self):
+        for k in range(3):
+            kp.add_beef("acme", "a", "b", "x%d" % k)
+        kp.settle_beef("acme", "all")
+        self.assertIn("sit-down", kp.ledger_context("acme"))
+        kp.mark_sitdown("acme")
+        self.assertNotIn("sit-down is due", kp.ledger_context("acme"))
+        for k in range(3):
+            kp.add_beef("acme", "a", "b", "y%d" % k)
+        kp.settle_beef("acme", "all")
+        self.assertNotIn("sit-down is due", kp.ledger_context("acme"))          # not a week yet
+        self.assertIn("sit-down is due", kp.ledger_context("acme", now=time.time() + 8 * 86400))
+
+    def test_head_editing_kingpin_files_asks_the_boss(self):
+        root = str(Path(kp.__file__).resolve().parent)
+        ask = lambda **kw: json.loads(run_hook(self.root, dict(hook_event_name="PreToolUse", **kw)) or "{}")
+        d = ask(tool_name="Edit", tool_input={"file_path": root + "/crew/spec.md"})
+        self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
+        d = ask(tool_name="Bash", tool_input={"command": "cd %s && python3 - <<'EOF'\nopen('kp.py','w')\nEOF" % root})
+        self.assertEqual(d["hookSpecificOutput"]["permissionDecision"], "ask")
+        for cmd in ["python3 %s/kp.py note acme \"x\"" % root, "python3 %s/kp.py board acme --once | head" % root]:
+            self.assertEqual(ask(tool_name="Bash", tool_input={"command": cmd}), {}, cmd)
+
+    def test_crew_rules_want_the_real_issue_then_the_joke(self):
+        for a in json.loads(kp.agents_json("acme")).values():
+            self.assertIn("then the joke", a["prompt"])
+
+
 class BeefTest(Base):
     def test_file_reply_settle(self):
         n = kp.add_beef("acme", "rocco", "vito", "task 3 says queue table. there is no queue table.")

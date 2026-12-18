@@ -449,6 +449,17 @@ def notify(client, text):
 AGENT_ID = re.compile(r"agentId[\"']?\s*[:=]\s*[\"']?([A-Za-z0-9_-]+)")
 
 
+def edits_kingpin(tool, inp):
+    """Is the head about to change Kingpin's own files (anything beyond running kp.py)?"""
+    root = str(Path(__file__).resolve().parent)
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return (inp.get("file_path") or inp.get("notebook_path") or "").startswith(root + "/")
+    if tool == "Bash":
+        cmd = re.sub(r"python3\s+" + re.escape(root) + r"/kp\.py\b", "", inp.get("command", ""))
+        return root in cmd
+    return False
+
+
 MAX_HELPERS = 3   # per crew member (or helper), for the whole job
 
 
@@ -461,6 +472,10 @@ def handle_hook(client, d):
         return {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                        "additionalContext": ledger_context(client)}}
     if ev == "PreToolUse":
+        if not aid and edits_kingpin(tool, inp):
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                    "permissionDecisionReason": "Kingpin's own files (rules, roles, code) change only with "
+                    "the boss's yes."}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and inp.get("subagent_type", "general-purpose") not in TEAMS:
             role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("crew") or "") or "builder"
@@ -922,11 +937,14 @@ VOICE_REMINDER = ("Speak as Don Alessandro \"Ristretto\" Salvatori in every mess
                   "instead of them. Your earlier messages in this chat may be plain; from here on, use the voice.")
 
 
-def ledger_context(client):
+def ledger_context(client, now=None):
     kp = Path(__file__).resolve()
     empty = not any(not n["closed"] for n in load_ledger(client))
     fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now, and save "
             "the boss's decisions and lasting facts from this chat to Recall." if empty else "")
+    if sitdown_due(client, now):
+        fill += (" A sit-down is due: read the whole beef book (`python3 %s beefs %s --all`), look for the same "
+                 "trouble coming back, propose fixes to the boss, then `python3 %s sitdown %s`." % (kp, client, kp, client))
     return (VOICE_REMINDER + "\n\n" + render_ledger(client) + "\n\nThese are your open threads, Ristretto: what is paused, waiting or "
             "promised, carried across chats. Decisions and facts live in Recall (search it for this client's work). "
             "Keep the threads current: `python3 %s note %s \"<one line>\"` and `python3 %s close %s <L number>`. "
@@ -956,13 +974,14 @@ def load_beefs(client):
             continue
         if e["type"] == "beef":
             beefs.append({"num": len(beefs) + 1, "from": e["from"], "against": e["against"], "text": e["text"],
-                          "ts": e["ts"], "replies": [], "settled": False})
+                          "ts": e["ts"], "replies": [], "settled": False, "taught": None, "lesson": ""})
         elif 0 < e.get("num", 0) <= len(beefs):
             b = beefs[e["num"] - 1]
             if e["type"] == "reply":
                 b["replies"].append((e["who"], e["text"]))
             elif e["type"] == "settle":
                 b["settled"] = e["ts"]
+                b["taught"], b["lesson"] = e.get("taught"), e.get("lesson", "")
     return beefs
 
 
@@ -975,12 +994,34 @@ def reply_beef(client, num, who, text):
     beef_event(client, {"type": "reply", "num": int(num), "who": who.lower(), "text": text})
 
 
-def settle_beef(client, which):
+LESSONS = ("recall", "brief", "rule", "nothing")   # where a settled beef's lesson went
+
+
+def settle_beef(client, which, taught=None, lesson=""):
+    if taught and taught not in LESSONS:
+        raise SystemExit("taught must be one of: " + ", ".join(LESSONS))
     nums = [b["num"] for b in load_beefs(client) if not b["settled"]
             and (which == "all" or str(b["num"]) == str(which).lstrip("#"))]
     for n in nums:
-        beef_event(client, {"type": "settle", "num": n})
+        beef_event(client, {"type": "settle", "num": n, "taught": taught, "lesson": lesson})
     return len(nums)
+
+
+def sitdown_file(client):
+    return state_dir(client) / "sitdown"
+
+
+def mark_sitdown(client):
+    sitdown_file(client).write_text(str(time.time()))
+
+
+def sitdown_due(client, now=None):
+    """A week since the last sit-down, and at least 3 beefs settled since then."""
+    now = now or time.time()
+    f = sitdown_file(client)
+    last = float(f.read_text()) if f.exists() else 0.0
+    since = [b for b in load_beefs(client) if b["settled"] and b["settled"] > last]
+    return now - last >= 7 * 86400 and len(since) >= 3
 
 
 def render_book(client, width, now=None):
@@ -1011,6 +1052,9 @@ def render_book(client, width, now=None):
             chunk = [head] + ["   " + ln for ln in rest]
         for name, text in b["replies"][-1:]:
             chunk += [GREY + "    " + ln + RESET for ln in wrap(name + ": " + text, "    ")]
+        if b.get("taught") and b["taught"] != "nothing":
+            chunk += [GREEN + "    " + ln + RESET for ln in
+                      wrap("taught %s: %s" % (b["taught"], b["lesson"]) if b["lesson"] else "taught " + b["taught"], "    ")]
         out += [fit(ln, width) for ln in chunk]
     return "\n".join(out)
 
@@ -1936,7 +1980,11 @@ def main(argv):
         reply_beef(client, argv[3].lstrip("#"), argv[4], " ".join(argv[5:]))
         print("said his piece")
     elif cmd == "settle":
-        print("settled %d" % settle_beef(client, argv[3] if len(argv) > 3 else "all"))
+        print("settled %d" % settle_beef(client, argv[3] if len(argv) > 3 else "all",
+                                         argv[4] if len(argv) > 4 else None, " ".join(argv[5:])))
+    elif cmd == "sitdown":
+        mark_sitdown(client)
+        print("the family sat down")
     elif cmd == "beefs":
         for b in load_beefs(client):
             if not b["settled"] or "--all" in argv:

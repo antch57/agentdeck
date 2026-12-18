@@ -44,8 +44,15 @@ and answer one aimed at you (see them with `python3 {kp} beefs {client}`):
   file, a test that tests nothing, a commit message that rambles, a
   reviewer who nitpicks, a builder who skipped the design, a scout who
   brought back gossip instead of facts.
-- Name the file, task, line or commit, so the beef is real. One line,
-  in character.
+- Write it as the real issue first, then the joke: say exactly what
+  went wrong (file, task, line or commit, and what it should have
+  been), plainly enough that someone could fix it from your words
+  alone. Then end with one funny line in character, a jab at the
+  other crew member or their team. Like sal's:
+  "tasks.md 5.1 orders whitespace-only text refused, url host and
+  case-insensitive scheme, but the spec still says 'starting https://
+  or http://' and lengths only. Thirty years in and I still gotta read
+  the fine print the Bookkeepers forgot to write."
 - The heat is movie level and the anger is flavor only: trash talk,
   eye rolls, "who taught you to name a variable?". No real threats, no
   slurs, nothing about real people. A beef never changes the work:

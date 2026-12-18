@@ -653,3 +653,19 @@ Update: the first beef (sal vs nicky, 16:34) was settled by Ristretto 5 minutes 
 Update: the beef book is a running tally: every beef stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the book scrolls with the mouse wheel in the fun corner while the animation stays put.
 
 Update: the beef book has its own pane (pane 5, "The beef book"), split from the fun corner with 60% of its width; it redraws every second and scrolls with the wheel like the board. The corner (pane 4) is the animation and the fresh-beef stare-down only.
+
+## Update 2026-12-17: the beef book teaches
+
+- Crew write a beef as the real issue first (file, task, line or
+  commit, what it should have been), then one funny line in character.
+- `kp.py settle <c> <n> <recall|brief|rule|nothing> "<lesson>"` records
+  what the beef taught; the book shows "taught <where>: <lesson>" under
+  a settled beef. Recall and brief lessons Ristretto applies himself;
+  rule lessons go to the boss as a card and are applied only on go.
+- Sit-downs: when a week has passed since the last (`kp.py sitdown`
+  marks it) and 3 or more beefs were settled since, the start-of-chat
+  note tells Ristretto one is due: read the whole book, find repeats,
+  propose fixes.
+- The hook answers "ask" (the boss confirms) when the head edits any
+  file in the Kingpin folder, by edit tool or by a shell command that
+  names the folder for anything but running kp.py.
