@@ -119,6 +119,12 @@ semantic-version workflow needs `contents: write` and
 The merge-controlled tag workflow and release workflow need `contents: write`;
 no token is stored in the repository.
 
+If the GitHub Release is already published but the Homebrew job needs to be
+retried, use the workflow's **Run workflow** action and enter the existing
+`release_tag` (for example, `v0.1.0`). This dispatch path skips GitHub Release
+publication, downloads only that tagged asset, and opens or updates the
+corresponding Homebrew formula pull request.
+
 ### Homebrew distribution
 
 `agentdeck.rb` is tap scaffolding for a macOS Homebrew formula. The

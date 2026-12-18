@@ -111,6 +111,15 @@ class PackageTest(unittest.TestCase):
 
     def test_release_workflow_retries_archive_download_with_bounded_backoff(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("release_tag:", workflow)
+        self.assertIn("default: v0.1.0", workflow)
+        self.assertIn("release_tag must match vMAJOR.MINOR.PATCH", workflow)
+        self.assertIn("if: github.event_name == 'push'", workflow)
+        self.assertIn(
+            "github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name",
+            workflow,
+        )
         self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
         self.assertIn('gh release view "$RELEASE_TAG"', workflow)
         self.assertIn('gh api', workflow)
@@ -120,3 +129,5 @@ class PackageTest(unittest.TestCase):
         self.assertIn("delay=5", workflow)
         self.assertIn("delay=$((delay * 2))", workflow)
         self.assertIn("Authenticated release archive download failed after $max_attempts attempts", workflow)
+        self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
+        self.assertIn("Homebrew formula PR already exists", workflow)

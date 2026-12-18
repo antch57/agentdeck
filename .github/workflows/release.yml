@@ -4,12 +4,20 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to retry for Homebrew
+        required: true
+        default: v0.1.0
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +56,12 @@ jobs:
 
   homebrew:
     needs: release
+    if: >-
+      always() &&
+      (github.event_name == 'workflow_dispatch' || needs.release.result == 'success')
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,9 +70,12 @@ jobs:
       - name: Download release archive and calculate SHA-256
         id: checksum
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::release_tag must match vMAJOR.MINOR.PATCH: $RELEASE_TAG"
+            exit 1
+          fi
           version="${RELEASE_TAG#v}"
           asset_name="agentdeck-${version}.tar.gz"
           max_attempts=5
@@ -117,12 +133,24 @@ jobs:
         run: |
           branch="agentdeck/v$VERSION"
           git fetch origin main --prune
-          git switch -c "$branch"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git switch --track -c "$branch" "origin/$branch"
+          else
+            git switch -c "$branch" origin/main
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add agentdeck.rb
-          git commit -m "agentdeck $VERSION"
-          git push --set-upstream origin "$branch"
-          gh pr create --repo antch57/homebrew-tap --base main --head "$branch" \
-            --title "agentdeck $VERSION" \
-            --body "Update AgentDeck to v$VERSION and refresh the release archive checksum."
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already matches v$VERSION."
+          else
+            git commit -m "agentdeck $VERSION"
+            git push --set-upstream origin "$branch"
+          fi
+          if [ "$(gh pr list --repo antch57/homebrew-tap --head "$branch" --json number --jq 'length')" -gt 0 ]; then
+            echo "Homebrew formula PR already exists for $branch; updated branch if needed."
+          else
+            gh pr create --repo antch57/homebrew-tap --base main --head "$branch" \
+              --title "agentdeck $VERSION" \
+              --body "Update AgentDeck to v$VERSION and refresh the release archive checksum."
+          fi
