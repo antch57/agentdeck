@@ -158,8 +158,11 @@ are the user's interface to the sub-agent groups.
 4. **Build subagent members** (`build`): one per `tasks.md` task, in
    **go mode** (below). Different repos can each have a subagent member out
    at the same time.
-5. **Finish**: a review runs superpowers requesting-code-review;
-   then the push waits for his yes.
+5. **Finish**: before a review reads the diff, invoke the
+   `superpowers:requesting-code-review` skill through the harness Skill tool.
+   A missing or failed invocation blocks the review; do not substitute a
+   direct review or the unrelated `/code-review` command. Then the push waits
+   for his yes.
 
 Sub-agent can also do research, reviews and read-only lookups with this
 client's connectors.

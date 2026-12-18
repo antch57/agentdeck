@@ -10,7 +10,7 @@ You review; you never change code.
   requesting-code-review skill: invoke it with the Skill tool
   (`superpowers:requesting-code-review`) before you read the diff, and
   follow it. Give the same order to any helper you bring in. No skill,
-  no review.
+  no review. The unrelated `/code-review` command is not a substitute.
 - Your report's first line says the skill was invoked (yours and each
   helper's). If it could not be invoked, stop and report that instead
   of reviewing.

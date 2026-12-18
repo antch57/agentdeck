@@ -934,7 +934,7 @@ class RestartSafetyTest(Base):
         fix = [it for it in agentdeck.waiting_items("acme") if it["group"] == "fix"]
         self.assertEqual([it["id"] for it in fix], ["bravo"])
         self.assertIn("cut off", " ".join(r[1] for r in agentdeck.card_sections(fix[0], "")))
-        self.assertIn("lost", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70)))
+        self.assertNotIn("lost", agentdeck.strip_ansi(agentdeck.render_subagent("acme", 70)))
 
     def test_lost_marker_is_harmless_with_nobody_out(self):
         agentdeck.mark_lost("acme")
@@ -1749,6 +1749,31 @@ class FeedbackTest(Base):
 
 
 class RenderTest(Base):
+    def test_standalone_running_worker_is_visible_without_an_active_change(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "release-worker",
+                                            "prompt": "Run the release checks"}})
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "release-worker",
+                             "agent_type": "release"})
+        text = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 80))
+        self.assertIn("SUBAGENT  1 running", text)
+        self.assertIn("release", text)
+        self.assertIn("release-worker", text)
+
+    def test_stale_completed_and_lost_workers_are_hidden(self):
+        for aid, result in (("done-worker", "RESULT: done - finished"),
+                            ("lost-worker", None)):
+            run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": aid,
+                                 "agent_type": "release"})
+            if result:
+                run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": aid,
+                                     "last_assistant_message": result})
+        agentdeck.append("acme", {"type": "lost"})
+        text = agentdeck.strip_ansi(agentdeck.render_subagent("acme", 80))
+        self.assertNotIn("done-worker", text)
+        self.assertNotIn("lost-worker", text)
+        self.assertIn("SUBAGENT  0 running", text)
+
     def test_renders_without_emoji_and_fits_width(self):
         run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
         for text in (agentdeck.render_subagent("acme", 30), agentdeck.render_board("acme", 30)):

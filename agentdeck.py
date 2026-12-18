@@ -1637,8 +1637,15 @@ def subagent_state(client):
     pending_agents = {it.get("agent") for it in items}
     top = [c for c in subagent if not c.get("parent")]
     running = [c for c in top if c["status"] == "running"]
-    waiting = [c for c in top if c["status"] != "running" and c["id"] in pending_agents]
-    rest = [c for c in top if c["status"] != "running" and c["id"] not in pending_agents]
+    waiting = [c for c in top if c["status"] not in ("running", "lost") and c["id"] in pending_agents]
+    # The pane is a live worker view, not a history list. Keep a just-finished
+    # row briefly for handoff context, but do not let old standalone work or
+    # lost workers displace current workers. Pending decisions remain in
+    # ``waiting`` regardless of age.
+    now = time.time()
+    rest = [c for c in top if c["status"] not in ("running", "lost")
+            and c["id"] not in pending_agents
+            and now - (c.get("end") or now) < 60]
     for c in rest:
         c["dim"] = True
     out = []
