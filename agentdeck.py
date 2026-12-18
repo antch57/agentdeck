@@ -59,6 +59,88 @@ def settings():
     return data
 
 
+BUILTIN_PERSONALITIES = Path(__file__).resolve().parent / "personalities"
+USER_PERSONALITIES = Path.home() / ".agentdeck" / "personalities"
+
+
+def personality_name():
+    return os.environ.get("AGENTDECK_PERSONALITY") or settings().get("personality") or "default"
+
+
+def personality_path(name=None):
+    name = name or personality_name()
+    candidate = Path(os.path.expanduser(name))
+    if candidate.is_file():
+        return candidate
+    if candidate.suffix != ".md":
+        name += ".md"
+    for directory in (USER_PERSONALITIES, BUILTIN_PERSONALITIES):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError("personality not found: %s (use `agentdeck.py personality list`)" % name)
+
+
+def personality_text():
+    path = personality_path()
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        raise RuntimeError("could not read personality %s: %s" % (path, exc)) from exc
+    if not text.strip():
+        raise RuntimeError("personality is empty: %s" % path)
+    return text.strip()
+
+
+def available_personalities():
+    names = set()
+    for directory in (BUILTIN_PERSONALITIES, USER_PERSONALITIES):
+        if directory.exists():
+            names |= {p.stem for p in directory.glob("*.md") if p.is_file()}
+    return sorted(names)
+
+
+def personality_config_path():
+    return config_path() or (Path.home() / ".agentdeck" / "config.json")
+
+
+def save_personality(name):
+    path = personality_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = settings() if path.exists() else {}
+    data["personality"] = name
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def create_personality(name):
+    if not name or Path(name).name != name or Path(name).suffix not in ("", ".md"):
+        raise SystemExit("personality names must be a simple name")
+    if Path(name).suffix == ".md":
+        name = Path(name).stem
+    destination = USER_PERSONALITIES / (name + ".md")
+    if destination.exists():
+        raise SystemExit("personality already exists: %s" % destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text("""# Custom AgentDeck personality
+
+Describe the head agent's tone, conversational habits, and boundaries here.
+Keep exact facts, approvals, blockers, and verification results plain.
+""")
+    return destination
+
+
+def install_personality(source):
+    source = Path(os.path.expanduser(source))
+    if not source.is_file() or source.suffix.lower() != ".md":
+        raise SystemExit("personality source must be an existing .md file")
+    if source.stat().st_size > 100_000:
+        raise SystemExit("personality source is too large (maximum 100 KB)")
+    destination = USER_PERSONALITIES / source.name
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(source.read_text())
+    return destination
+
+
 def profiles_home():
     """Directory containing client profiles, state, and connector settings."""
     return Path(os.path.expanduser(os.environ.get("AGENTDECK_HOME") or
@@ -160,7 +242,7 @@ def role_prompt(client):
             out.append(Path(os.path.expanduser(line[1:].strip())).read_text())
         else:
             out.append(line)
-    return "\n".join(out) + "\n"
+    return "\n".join(out) + "\n\n## Active personality\n\n" + personality_text() + "\n"
 
 
 def profile_hooks(client):
@@ -902,6 +984,7 @@ def agents_json(client):
     """Build one Claude agent definition per group from its AGENT.md and GUIDE.md."""
     d = Path(__file__).resolve().parent / "sub_agents"
     rules = (d / "RULES.md").read_text()
+    personality = personality_text()
     teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
                       for role, (t, names, att) in TEAMS.items())
     out = {}
@@ -916,7 +999,8 @@ def agents_json(client):
                 k, _, v = ln.partition(":")
                 meta[k.strip()] = v.strip()
         agent = {"description": meta["description"],
-                 "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
+                 "prompt": body.strip() + "\n\n## Active personality\n\n" + personality + "\n\n"
+                 + guide.strip() + "\n\n"
                  + rules.strip() + "\n\n## The groups\n\n" + teams + "\n"}
         if meta.get("model"):
             agent["model"] = meta["model"]
@@ -1989,6 +2073,27 @@ def main(argv):
     if cmd == "agents-json":
         print(agents_json(argv[2]))
         return 0
+    if cmd == "personality":
+        action = argv[2] if len(argv) > 2 else "list"
+        if action == "list":
+            active = personality_name()
+            for name in available_personalities():
+                print("%s%s" % (name, " *" if name == active else ""))
+            return 0
+        if action == "use" and len(argv) > 3:
+            personality_path(argv[3])
+            save_personality(argv[3])
+            print("using personality %s" % argv[3])
+            return 0
+        if action == "create" and len(argv) > 3:
+            print(create_personality(argv[3]))
+            return 0
+        if action == "install" and len(argv) > 3:
+            destination = install_personality(argv[3])
+            print("installed personality %s" % destination.stem)
+            return 0
+        print("usage: agentdeck.py personality [list|use <name>|create <name>|install <file.md>]")
+        return 1
     client = argv[2]
     if cmd == "hook":
         raw = sys.stdin.read()

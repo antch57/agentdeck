@@ -397,7 +397,19 @@ class NewClientTest(Base):
         text = agentdeck.role_prompt("foobar")
         self.assertIn("AgentDeck: foobar", text)
         self.assertIn("You are a dispatcher", text)
+        self.assertIn("calm, capable, lightly playful", text)
         self.assertNotIn("@/", text)
+
+    def test_personality_can_be_selected_from_a_custom_file(self):
+        personality = self.root / "custom.md"
+        personality.write_text("Be curious, relaxed, and concise.")
+        os.environ["AGENTDECK_PERSONALITY"] = str(personality)
+        try:
+            self.assertEqual(agentdeck.personality_text(), "Be curious, relaxed, and concise.")
+            agents = json.loads(agentdeck.agents_json("acme"))
+            self.assertIn("Be curious, relaxed, and concise.", agents["research"]["prompt"])
+        finally:
+            os.environ.pop("AGENTDECK_PERSONALITY", None)
 
     def test_init_never_overwrites(self):
         agentdeck.init_client("foobar")

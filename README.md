@@ -81,6 +81,7 @@ checkout and workspaces in `~/da_lab/clients/`.
 | --- | --- | --- |
 | `home` | Directory containing client profiles and state | `<checkout>/clients` |
 | `workspaces` | Directory containing client workspaces | `~/da_lab/clients` |
+| `personality` | Built-in name or path to a Markdown personality file | `default` |
 
 Paths may use `~`. Environment variables take precedence:
 
@@ -88,6 +89,40 @@ Paths may use `~`. Environment variables take precedence:
 AGENTDECK_HOME=/another/profile/root
 AGENTDECK_WORKSPACES=/another/workspace/root
 ```
+
+## Choose a personality
+
+The default personality is normal, chill, and lightly playful. It keeps facts,
+approvals, blockers, and verification precise while making day-to-day work
+feel less stiff.
+
+Use a built-in preset:
+
+```sh
+agentdeck personality list
+agentdeck personality use default
+agentdeck personality use focused
+agentdeck personality use playful
+```
+
+Create your own Markdown personality:
+
+```sh
+agentdeck personality create my-style
+$EDITOR ~/.agentdeck/personalities/my-style.md
+agentdeck personality use my-style
+```
+
+Install a community or shared preset from a local Markdown file:
+
+```sh
+agentdeck personality install ~/Downloads/team-style.md
+agentdeck personality use team-style
+```
+
+Personality files control tone and communication habits only. They must not
+override safety rules, approval requirements, group responsibilities, or
+evidence-based reporting.
 
 ## Start AgentDeck
 
