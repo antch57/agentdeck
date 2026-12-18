@@ -392,7 +392,7 @@ names stay in the panes as identifiers. Banners are prefixed "AgentDeck:".
 
 A running subagent member with no activity (its own or its helpers') for
 `quiet_minutes` (agentdeck.json, default 10) gets one Fix card per quiet
-stretch, "gone quiet: no activity for 12m", with a banner; replies are
+stretch, "gone quiet: no activity for 12m", without a banner or notification; replies are
 retry, stop or wait. The board pane checks every second. The card clears
 itself when the subagent member moves again or stops. The Sub-agent pane shows
 "(quiet 6m)" in yellow from 5 minutes and red at the limit. Nothing is
@@ -401,7 +401,7 @@ stopped automatically.
 ## Update 2026-12-17: desktop notifications
 
 Every banner (only cards make one: finished build tasks, failures,
-questions, blocked actions, quiet subagent, and AgentDeck's own items) is also
+questions, blocked actions, and AgentDeck's own items) is also
 posted as a macOS notification via `osascript`, titled "AgentDeck:
 <client>", so it reaches the user in another app. Turn off with
 "desktop_notifications": false in agentdeck.json. Routine progress posts
@@ -640,3 +640,13 @@ prompts in auto mode (docs) and beats a matching allow rule (tested
 with claude -p: the write was refused, not allowed).
 Also fixed: the push block only matched "git push"; "git -C <repo>
 push" and other forms slipped past for subagent too.
+
+## Update 2026-12-18: Copilot role profiles stay out of repositories
+
+Copilot role profiles are generated from the canonical `sub_agents/` rules at
+launch time into the client's ignored `state/copilot-home/agents/` directory.
+AgentDeck sets `COPILOT_HOME` for that Copilot process and installs the
+client-routing hook in the same home. This uses Copilot's supported user-level
+custom-agent discovery while keeping generated `.github/agents/*.agent.md`
+files out of tracked repositories. The tradeoff is that client-specific roles
+are available when launched by AgentDeck, not when Copilot is started manually.
