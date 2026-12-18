@@ -11,7 +11,7 @@ AgentDeck has two supported installation modes:
 
 | Mode | Install with | Includes |
 | --- | --- | --- |
-| Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, Team Learning, notifications, hooks, and harness integration |
+| Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, Lessons & Feedback, notifications, hooks, and harness integration |
 | Harness plugin | Install through Copilot or Claude's plugin system | Head agent, groups, skills, personality, and harness hooks without the tmux dashboard |
 
 ### Full package installation
@@ -209,7 +209,7 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 
    The first launch creates the client profile. The tmux dashboard shows the
    head-agent chat on the left, **Sub-agents** at upper right, **Board** below
-   it, and **Team Learning** (the Feedback Book) on the far right.
+   it, and **Lessons & Feedback** on the far right.
 
 3. **Run Claude and Copilot concurrently.** Use separate clients and set each
    client's `harness` in its `agentdeck.json`:

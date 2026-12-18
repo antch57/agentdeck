@@ -26,7 +26,7 @@ one job; the second line is your working style.
   `RESULT: done - <one-line, high-level summary>` or
   `RESULT: failed - <why>` or `RESULT: questions - <what>`.
 
-## Team Learning
+## Lessons & Feedback
 
 The teams can record specific feedback about each other's work:
 

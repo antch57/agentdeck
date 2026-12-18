@@ -250,6 +250,12 @@ def role_prompt(client):
             out.append(Path(os.path.expanduser(line[1:].strip())).read_text())
         else:
             out.append(line)
+    rules = (Path(__file__).resolve().parent / "sub_agents" / "RULES.md").read_text()
+    start = rules.index("## Lessons & Feedback")
+    feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Copilot sub-agent feedback instructions", 1)
+    feedback = feedback.replace("{client}", client).replace(
+        "{agentdeck}", str(Path(__file__).resolve()))
+    out.append("\n\n" + feedback)
     return "\n".join(out) + "\n\n## Active personality\n\n" + personality_text() + "\n"
 
 
@@ -1078,10 +1084,17 @@ def fold(client):
                     # Identifier-less Copilot callbacks use a global FIFO queue.
                     lab = pop_queued()
                 else:
-                    # A known lifecycle ID preserves Claude's helper-vs-head queue behavior.
-                    queues = [q for q in (launches, sublaunches) if q]
-                    q = max(queues, key=lambda q: q[-1]["ts"]) if queues else None
-                    lab = q.pop(0) if q else {}
+                    # Prefer a helper launch whose parent is still running. Stale
+                    # helper launches are ignored; otherwise they hide a new worker
+                    # row beneath a finished parent in the pane.
+                    lab = {}
+                    for index, queued in enumerate(sublaunches):
+                        parent = subagent.get(queued.get("parent") or "")
+                        if parent and parent.get("status") == "running":
+                            lab = sublaunches.pop(index)
+                            break
+                    if not lab and launches:
+                        lab = launches.pop(0)
             boss = subagent.get(lab.get("parent") or "")
             if boss:
                 name = helper_name(subagent, boss)
@@ -1183,6 +1196,12 @@ def fold(client):
             items.append(it)
         elif t == "lost":
             # The agentdeck window was closed while these subagent were out: they stopped with it.
+            # Launches that were waiting for a start belong to that dead session too;
+            # retaining them mislabels the next session's workers and can hide them
+            # under an old parent in the Sub-agents pane.
+            launches.clear()
+            sublaunches.clear()
+            early.clear()
             for c in subagent.values():
                 if c["status"] != "running":
                     continue
@@ -1452,7 +1471,7 @@ def ledger_context(client, now=None):
             "Check the board too (`python3 %s board %s --once`)." % (agentdeck, client, agentdeck, client, agentdeck, client) + fill)
 
 
-# ---------- Team Learning ----------
+# ---------- Lessons & Feedback ----------
 
 
 def feedback_file(client):
@@ -1560,14 +1579,14 @@ def review_session_due(client, now=None):
 
 
 def render_book(client, width, now=None):
-    """Team Learning pane, a running tally: open feedback_items first, then settled ones, newest first,
+    """Lessons & Feedback pane, a running tally: open feedback_items first, then settled ones, newest first,
     wrapped to the pane. The pane's loop scrolls it."""
     import textwrap
     from collections import Counter
     feedback_items = load_feedback_items(client)[::-1]
     open_ = [b for b in feedback_items if not b["settled"]]
     sat = [b for b in feedback_items if b["settled"]]
-    out = [FEEDBACK + BOLD + " TEAM LEARNING  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
+    out = [FEEDBACK + BOLD + " LESSONS & FEEDBACK  %d open" % len(open_) + (", %d settled" % len(sat) if sat else "") + RESET]
     if not feedback_items:
         return "\n".join(out + [fit(MUTED + " no feedback recorded. the team is ready.", width)])
     filed = Counter(b["from"] for b in feedback_items).most_common()

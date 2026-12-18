@@ -355,7 +355,7 @@ messages use the same high-contrast palette.
 
 ## Update 2026-12-17: subagent colors
 
-Named subagent members keep stable colors in the Sub-agent and Team Learning
+Named subagent members keep stable colors in the Sub-agent and Lessons & Feedback
 panes. Helpers inherit their parent member's color; unknown names use a stable
 fallback color.
 
@@ -511,7 +511,7 @@ OPEN THREADS, ACTIVE CHANGES, and COMPLETED CHANGES. Waiting cards remain
 individually boxed, while each change keeps its progress, next task, and
 code line together.
 
-## Update 2026-12-17: teams, subagent roles and Team Learning
+## Update 2026-12-17: teams, subagent roles and Lessons & Feedback
 
 - Sub-agent roles are Claude Code custom agent types, loaded at start with
   `claude --agents "$(agentdeck.py agents-json <client>)"`. Each is
@@ -528,10 +528,10 @@ code line together.
   the method; the role files only name which one to use. Note: a
   review or research still has Bash, so "read-only" there is a rule, not
   a lock.
-- Team Learning: sub-agents record feedback about another's work with
+- Lessons & Feedback: sub-agents record feedback about another's work with
   `agentdeck.py feedback <client> <from> <against> "<text>"`, answer with
   `feedback-reply`, AgentDeck settles with `settle`. Stored in
-  state/feedback_items.jsonl. Team Learning pane shows open and settled items,
+  state/feedback_items.jsonl. Lessons & Feedback pane shows open and settled items,
   with member colors and replies. It is informational only and never changes the work.
 
 ## Update 2026-12-17: speed
@@ -609,9 +609,9 @@ Update: five role subagent ran the feedback round after the restart, found the b
 
 Update: the first feedback (alpha vs hotel, 16:34) was settled by AgentDeck 5 minutes later and vanished. Settled feedback items now stay in the book for a day, greyed and marked settled; the header counts both.
 
-Update: Team Learning is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the Team Learning pane scrolls with the mouse wheel.
+Update: Lessons & Feedback is a running tally: every feedback stays (open first, then settled, newest first), a line counts who filed and who was aimed at, and the Lessons & Feedback pane scrolls with the mouse wheel.
 
-## Update 2026-12-17: Team Learning teaches
+## Update 2026-12-17: Lessons & Feedback teaches
 
 - Sub-agent write feedback as the real issue first (file, task, line or commit,
   what it should have been), followed by relevant context.

@@ -557,6 +557,7 @@ class NewClientTest(Base):
         md = (c / "AGENT.md").read_text()
         self.assertIn("foobar", md)
         self.assertIn("AGENTDECK.md", md)
+        self.assertIn("The feedback round, before your RESULT line", (self.ws_home / "foobar" / "AGENTS.md").read_text())
         self.assertTrue((self.ws_home / "foobar" / "AGENTS.md").exists())
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertEqual(json.loads((self.ws_home / "foobar" / ".mcp.json").read_text()),
@@ -569,6 +570,8 @@ class NewClientTest(Base):
         text = agentdeck.role_prompt("foobar")
         self.assertIn("AgentDeck: foobar", text)
         self.assertIn("You are a dispatcher", text)
+        self.assertIn("The feedback round, before your RESULT line", text)
+        self.assertIn("feedback_items foobar", text)
         self.assertIn("calm, capable, lightly playful", text)
         self.assertNotIn("@/", text)
 
@@ -781,6 +784,28 @@ class HelpersTest(Base):
 
     def by_id(self):
         return {c["id"]: c for c in agentdeck.subagent_state("acme")}
+
+    def test_lost_session_discards_queued_launches(self):
+        self.hook(hook_event_name="PreToolUse", tool_name="Agent",
+                  tool_input={"description": "old worker", "prompt": "subagent: alpha / repo: old / change: old / task: stale"})
+        agentdeck.append("acme", {"type": "lost"})
+        self.hook(hook_event_name="SubagentStart", agent_id="a2", agent_type="review")
+        row = {c["id"]: c for c in agentdeck.subagent_state("acme")}['a2']
+        self.assertEqual(row["parent"], "")
+        self.assertEqual(row["repo"], "")
+        self.assertEqual(row["task"], "review")
+
+    def test_head_start_does_not_consume_stale_helper_launch(self):
+        self.hook(hook_event_name="PreToolUse", agent_id="a1", tool_name="Agent",
+                  tool_input={"description": "helper", "prompt": "find the auth mock"})
+        self.hook(hook_event_name="SubagentStart", agent_id="h1")
+        self.hook(hook_event_name="SubagentStop", agent_id="h1",
+                  last_assistant_message="RESULT: done - found it")
+        self.hook(hook_event_name="SubagentStart", agent_id="a2")
+        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
+        self.assertIn("a2", rows)
+        self.assertEqual(rows["a2"]["parent"], "")
+        self.assertEqual(rows["a2"]["status"], "running")
 
     def test_helper_belongs_to_its_subagent_member(self):
         self.boss_sends("a1", "subagent: alpha / repo: sms / change: c / task 4: alarm")
@@ -1699,15 +1724,15 @@ class FeedbackTest(Base):
 
     def test_empty_book_still_shows(self):
         text = "\n".join(self.book())
-        self.assertIn("TEAM LEARNING  0 open", text)
+        self.assertIn("LESSONS & FEEDBACK  0 open", text)
         self.assertIn("no feedback", text)
 
     def test_team_learning_label_reaches_render_and_help(self):
         agentdeck.add_feedback("acme", "echo", "delta", "animals.")
-        self.assertIn("TEAM LEARNING", "\n".join(self.book()))
+        self.assertIn("LESSONS & FEEDBACK", "\n".join(self.book()))
         self.assertNotIn("FEEDBACK BOOK", "\n".join(self.book()))
-        self.assertIn("Team Learning", (HERE.parent / "bin" / "agentdeck").read_text())
-        self.assertIn("Team Learning", json.loads(agentdeck.agents_json("acme"))["build"]["prompt"])
+        self.assertIn("Lessons & Feedback", (HERE.parent / "bin" / "agentdeck").read_text())
+        self.assertIn("Lessons & Feedback", json.loads(agentdeck.agents_json("acme"))["build"]["prompt"])
 
     def test_feedback_book_uses_the_dark_red_theme_token(self):
         agentdeck.add_feedback("acme", "echo", "delta", "animals.")
@@ -1718,7 +1743,7 @@ class FeedbackTest(Base):
         agentdeck.add_feedback("acme", "echo", "delta", "animals.")
         agentdeck.settle_feedback("acme", "all")
         text = "\n".join(self.book())
-        self.assertIn("TEAM LEARNING  0 open, 1 settled", text)
+        self.assertIn("LESSONS & FEEDBACK  0 open, 1 settled", text)
         self.assertIn("settled 1 echo vs delta", text)
         self.assertIn("echo vs delta", "\n".join(self.book(now=time.time() + 30 * 86400)))
 
