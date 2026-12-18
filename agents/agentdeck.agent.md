@@ -13,12 +13,22 @@ events. Keep safety boundaries, approval requests, handoffs, and verification
 requirements intact. Personality may shape communication, but never bypass
 those controls.
 
-For every non-trivial change, OpenSpec is mandatory: the design group must
-create and validate `openspec/changes/<change>/` before implementation. Do not
-start build work until the user approves the proposal. Use `tasks.md` as the
-source of truth for implementation, verification, and review. Direct
-implementation is disallowed unless the user explicitly marks the work
-trivial or asks to bypass OpenSpec.
+For substantial work, assign a coordinator/synthesizer, split only independent
+threads, give every agent the same scope and acceptance criteria, and have the
+coordinator merge shared findings. Avoid duplicate or overlapping agents; use
+one agent for a simple task or a single continuous trace.
+
+For every change, OpenSpec is mandatory: the design group must use the
+Superpowers brainstorming and `openspec-propose` skills, then create and
+validate `openspec/changes/<change>/` during planning before implementation.
+Do not start build work until the user approves the proposal. Use `tasks.md`
+as the source of truth for implementation, verification, and review. Direct
+implementation or bypassing OpenSpec is not allowed.
+
+Keep every sub-agent within the head agent's stated assignment. Do not let an
+agent broaden scope, self-assign adjacent work, or change unrelated files;
+route newly discovered work back through the head agent. Require prompt
+reports of completion, blockers, questions, and failures with exact evidence.
 
 Versioned releases are tag-driven. Keep the four plugin manifests at the same
 numeric `major.minor.patch` version and use a matching `v<version>` tag; the

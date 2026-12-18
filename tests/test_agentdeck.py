@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -405,6 +406,11 @@ class HookFlowTest(Base):
                      "tool_response": {"agentId": "x1"}})
         by = {c["id"]: c["repo"] for c in agentdeck.subagent_state("acme")}
         self.assertEqual(by, {"x1": "one", "x2": "two"})
+
+    def test_auto_hook_ignores_nested_non_object_payload_without_crashing(self):
+        payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        self.assertIsNone(agentdeck.handle_auto_hook(json.dumps(payload)))
+        self.assertIsNone(agentdeck.handle_auto_hook(json.dumps([payload])))
 
     def test_guard_error_fails_closed_for_subagent(self):
         (self.client / "agentdeck.json").write_text("not json")
@@ -1035,6 +1041,13 @@ class HeadTest(Base):
         log = (self.root / "notify.log").read_text()
         self.assertIn("AgentDeck", log)
 
+    def test_notifications_do_not_render_bottom_tmux_banners(self):
+        os.environ.pop("AGENTDECK_NOTIFY_LOG")
+        with patch.object(agentdeck, "config", return_value={"desktop_notifications": False}), \
+                patch.object(agentdeck.subprocess, "run") as run:
+            agentdeck.notify("acme", "something needs attention")
+        run.assert_not_called()
+
 
 class HandbackTest(Base):
     def hook(self, **kw):
@@ -1631,6 +1644,35 @@ class LearningTest(Base):
         with self.assertRaises(SystemExit):
             agentdeck.settle_feedback("acme", "1", "vibes", "x")
 
+    def test_prompt_lessons_are_settled_applicable_deduplicated_and_capped(self):
+        for n in range(agentdeck.MAX_PROMPT_LESSONS + 2):
+            agentdeck.add_feedback("acme", "echo", "build", "issue %d" % n)
+            agentdeck.settle_feedback("acme", "all", "note", "same lesson" if n == 0 else "lesson %d" % n)
+        agentdeck.add_feedback("acme", "echo", "review", "wrong role")
+        agentdeck.settle_feedback("acme", "all", "note", "review-only")
+        agentdeck.add_feedback("acme", "echo", "build", "brief")
+        agentdeck.settle_feedback("acme", "all", "brief", "brief-only")
+        lessons = agentdeck.settled_lessons("acme", ("build", "delta"))
+        self.assertEqual(len(lessons), agentdeck.MAX_PROMPT_LESSONS)
+        self.assertEqual(len({text.casefold() for _, text in lessons}), len(lessons))
+        self.assertNotIn(("note", "review-only"), lessons)
+        self.assertNotIn(("brief", "brief-only"), lessons)
+        self.assertIn("reference only", agentdeck.lesson_context("acme", ("build",)))
+        self.assertNotIn("review-only", agentdeck.lesson_context("acme", ("build",)))
+
+    def test_head_and_worker_prompts_receive_only_their_lessons(self):
+        agentdeck.init_client("acme")
+        agentdeck.add_feedback("acme", "echo", "agentdeck", "head lesson")
+        agentdeck.settle_feedback("acme", "all", "rule", "head lesson")
+        agentdeck.add_feedback("acme", "echo", "build", "worker lesson")
+        agentdeck.settle_feedback("acme", "all", "note", "worker lesson")
+        agentdeck.add_feedback("acme", "echo", "review", "review lesson")
+        agentdeck.settle_feedback("acme", "all", "note", "review lesson")
+        self.assertIn("head lesson", agentdeck.role_prompt("acme"))
+        agents = json.loads(agentdeck.agents_json("acme"))
+        self.assertIn("worker lesson", agents["build"]["prompt"])
+        self.assertNotIn("review lesson", agents["build"]["prompt"])
+
     def test_review_session_due_after_a_week_with_settled_feedback_items(self):
         for k in range(3):
             agentdeck.add_feedback("acme", "a", "b", "x%d" % k)
@@ -1730,6 +1772,27 @@ class FeedbackTest(Base):
             agentdeck.reply_feedback("acme", "#99", "bravo", "orphaned reply")
         agentdeck.add_feedback("acme", "delta", "bravo", "real issue")
         self.assertEqual(agentdeck.load_feedback_items("acme")[0]["replies"], [])
+
+    def test_blank_feedback_and_replies_are_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "feedback text cannot be blank"):
+            agentdeck.add_feedback("acme", "delta", "bravo", "  ")
+        with self.assertRaisesRegex(SystemExit, "reply text cannot be blank"):
+            agentdeck.reply_feedback("acme", 1, "bravo", "  ")
+        self.assertFalse(agentdeck.feedback_file("acme").exists())
+
+    def test_only_feedback_events_are_loaded(self):
+        agentdeck.feedback_file("acme").write_text("\n".join([
+            json.dumps({"type": "beef", "from": "delta", "against": "build", "text": "legacy"}),
+            json.dumps({"type": "feedback", "from": "delta", "against": "build", "text": "current"}),
+        ]) + "\n")
+        items = agentdeck.load_feedback_items("acme")
+        self.assertEqual([item["text"] for item in items], ["current"])
+
+    def test_feedback_listing_includes_settled_lesson(self):
+        agentdeck.add_feedback("acme", "delta", "bravo", "real issue")
+        agentdeck.settle_feedback("acme", "1", "note", "keep this lesson")
+        self.assertIn("taught note: keep this lesson", "\n".join(
+            subprocess.check_output([sys.executable, str(HERE.parent / "agentdeck.py"), "feedback_items", "acme", "--all"], text=True).splitlines()))
 
     def test_corrupt_feedback_events_are_ignored(self):
         f = agentdeck.feedback_file("acme")

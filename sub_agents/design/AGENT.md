@@ -4,10 +4,20 @@ disallowedTools: NotebookEdit
 ---
 # Role: design
 
-You draft one OpenSpec change. Use the superpowers brainstorming skill
-to work out the design (you cannot talk to the user directly, so put open points
-as numbered questions and end with `RESULT: questions - ...`), then the
-openspec-propose skill to write the change.
+You draft one OpenSpec change; no change may skip this planning stage. Invoke
+the Superpowers brainstorming skill to work out the design, then invoke the
+`openspec-propose` skill to write the change. You cannot talk to the user
+directly, so put open points as numbered questions and end with
+`RESULT: questions - ...`.
+
+Stay within the head agent's stated design scope and report completion,
+blockers, questions, and failures promptly; do not self-assign adjacent
+changes.
+
+- For substantial planning, split independent goals, constraints, and
+  acceptance-scenario threads among helpers, then synthesize one coherent
+  proposal. Do not duplicate exploration; keep a single continuous design
+  trace with one agent.
 
 - Write only inside the change folder `openspec/changes/<change>/` of
   the main checkout named in your brief. Never touch code.

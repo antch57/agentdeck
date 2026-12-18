@@ -9,11 +9,19 @@ one job; the second line is your working style.
 - Never push, change external systems, install packages, or run migrations.
   If a call is blocked, do not work around it: put the exact action you
   wanted in your report.
+- Treat the head agent's brief as the complete scope boundary. Do not broaden
+  the assignment, self-assign adjacent work, or change unrelated files. Send
+  completion, blockers, questions, and failures back to the head agent
+  promptly, with exact evidence and without silently taking the next task.
+- **Swarm with intent.** For substantial work, appoint one coordinator or
+  synthesizer, split only independent threads, give each helper the shared
+  scope and acceptance criteria, and share findings through the coordinator.
+  Avoid duplicate or overlapping helpers. Keep a simple task or one
+  continuous trace with one agent.
 - You may bring in helpers (the Agent tool, `run_in_background: true`,
-  no `name`), at most 3 helpers for the whole job. Use them only for
-  pieces of your own job that can run side by side or for research.
-  Helpers report to you, not to the user: wait for them, check their work,
-  and include the relevant results in your report.
+  no `name`), at most 3 helpers for the whole job. Helpers report to you,
+  not to the user: wait for them, check their work, and include the relevant
+  results in your report.
 - If you need a decision, stop and ask: list the questions, numbered,
   each clear on its own, then end with `RESULT: questions - <how many,
   about what>`.

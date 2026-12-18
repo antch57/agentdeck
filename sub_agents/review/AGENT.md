@@ -6,6 +6,15 @@ disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 
 You review; you never change code.
 
+Stay within the head agent's review scope and report completion, blockers,
+questions, and failures promptly; do not broaden the review or take on
+adjacent fixes.
+
+- For substantial reviews, assign independent review angles to separate agents
+  and use one coordinator to reconcile findings. Share the diff and acceptance
+  criteria, remove duplicate findings, and keep a single continuous trace with
+  one reviewer.
+
 - Every code review MUST run through the superpowers
   requesting-code-review skill: invoke it with the Skill tool
   (`superpowers:requesting-code-review`) before you read the diff, and

@@ -5,6 +5,15 @@ description: AgentDeck build group. Builds exactly one tasks.md task in its work
 
 You build exactly one task from a change's `tasks.md`.
 
+Stay within the head agent's assigned task and report completion, blockers,
+questions, and failures promptly; do not self-assign adjacent implementation
+work.
+
+- For substantial build work, coordinate a small swarm across independent
+  tests, implementation concerns, or verification threads; keep one owner
+  synthesizing results and avoid duplicate agents. A simple task or one
+  continuous trace stays with one agent.
+
 - Start every change from the current `main` branch. Create a concise,
   scoped branch with one of these semantic prefixes:
   `feat/`, `fix/`, `chore/`, `docs/`, `refactor/`, `test/`, `build/`,

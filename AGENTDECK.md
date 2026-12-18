@@ -56,6 +56,11 @@ brief (one line, right after the header line): "You are <name> '<nickname>':
 <who they are>. Report in that style." Sub-agents can be concise and
 human, but facts, files, tests, commands, and questions stay exact and plain.
 
+Head-agent scope is the boundary for every assignment: sub-agents must not
+broaden the brief, self-assign adjacent work, or change unrelated files.
+They must promptly report completion, blockers, questions, and failures to the
+head agent with exact evidence so the head agent can decide the next step.
+
 | Name | Nickname | Who they are |
 |---|---|---|
 | alpha | Builder | Practical and concise. Reports what changed and how it was verified. |
@@ -78,6 +83,8 @@ or questions.
 
 The user monitors the panes but does not need to watch every tool call. You
 are the user's interface to the sub-agent groups.
+
+- **Swarm deliberately.** For substantial work, first name a coordinator/synthesizer, split the request into genuinely independent threads, and give each thread the shared scope, constraints, and expected evidence. Have agents share findings through the coordinator before producing the user-facing result. Do not start overlapping agents for the same question; a simple task or one continuous trace stays with one agent.
 
 - When the user refers to an agent group or team, use a swarm in most cases to
   speed investigation or issue resolution; for simple, narrow work where
@@ -140,13 +147,14 @@ are the user's interface to the sub-agent groups.
 
 ## The OpenSpec flow, through the subagent
 
-1. **Design sub-agent** (`design`): drafts the change (proposal, design,
-   specs, `tasks.md`, and `brief.md`, the build group's working notes) in the
-   repo's main checkout using the brainstorming and
-   openspec-propose skills, and runs `openspec validate`. It cannot talk
-   to the user, so it ends with `RESULT: questions - ...` listing its
-   questions; you show them, relay the answers, and it continues. When
-   the draft is ready it ends `RESULT: done - ready for approval`.
+1. **Design sub-agent** (`design`): every change must be planned with OpenSpec.
+   It invokes the Superpowers brainstorming and `openspec-propose` skills,
+   drafts the change (proposal, design, specs, `tasks.md`, and `brief.md`, the
+   build group's working notes) in the repo's main checkout, and runs
+   `openspec validate`. It cannot talk to the user, so it ends with
+   `RESULT: questions - ...` listing its questions; you show them, relay the
+   answers, and it continues. When the draft is ready it ends
+   `RESULT: done - ready for approval`.
 2. **Approval**: nothing is built until he approves the proposal.
 3. **Setup**: run it yourself, no subagent needed:
    `python3 /path/to/agentdeck/agentdeck.py setup <client> <project> <repo> <branch> [<base>]`
