@@ -24,7 +24,7 @@ jobs:
   version:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      !contains(github.event.head_commit.message, 'chore/release-v')
+      !startsWith(github.event.head_commit.message, 'chore(release): v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

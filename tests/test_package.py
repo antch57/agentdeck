@@ -146,6 +146,13 @@ class PackageTest(unittest.TestCase):
         self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
         self.assertIn('python3 scripts/package.py --tag "v$VERSION"', workflow)
 
+    def test_semantic_version_workflow_skips_release_merge_commits(self):
+        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
+        self.assertIn(
+            "!startsWith(github.event.head_commit.message, 'chore(release): v')",
+            workflow,
+        )
+
     def test_semantic_version_workflow_fails_remote_branch_query(self):
         workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
         self.assertIn('if ! branch_ref=$(git ls-remote --heads origin "$branch"); then', workflow)
