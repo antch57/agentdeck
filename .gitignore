@@ -2,6 +2,8 @@ clients/*/state/
 clients/*/agentdeck.json
 clients/*/AGENT.md
 clients/*/.mcp.json
+AGENTS.md
+.mcp.json
 __pycache__/
 .last-update
 update.log
