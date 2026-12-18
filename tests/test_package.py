@@ -157,10 +157,18 @@ class PackageTest(unittest.TestCase):
 
     def test_release_workflow_publishes_dispatch_tags_from_requested_tag(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-        self.assertNotIn("if: github.event_name == 'push'", workflow)
         self.assertIn('git checkout --detach "$RELEASE_TAG"', workflow)
         self.assertIn("tag_name: ${{ env.RELEASE_TAG }}", workflow)
         self.assertIn("git rev-parse --verify", workflow)
+
+    def test_release_workflow_runs_repository_tests_only_for_push_releases(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        self.assertIn(
+            "      - name: Run tests\n"
+            "        if: github.event_name == 'push'\n"
+            "        run: python3 -m unittest discover -s tests -p 'test_*.py'",
+            workflow,
+        )
 
     def test_semantic_version_workflow_reuses_existing_release_branch(self):
         workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()

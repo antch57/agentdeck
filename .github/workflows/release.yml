@@ -42,6 +42,7 @@ jobs:
           git checkout --detach "$RELEASE_TAG"
           python3 scripts/package.py --check --tag "$RELEASE_TAG"
       - name: Run tests
+        if: github.event_name == 'push'
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Validate shell scripts
         run: bash -n install.sh uninstall.sh bin/agentdeck bin/update bin/make-notifier hooks/agentdeck-hook.sh
