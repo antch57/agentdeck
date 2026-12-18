@@ -122,6 +122,8 @@ class PackageTest(unittest.TestCase):
         )
         self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
         self.assertIn('gh release view "$RELEASE_TAG"', workflow)
+        self.assertIn('| .id', workflow)
+        self.assertIn('asset_endpoint="/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"', workflow)
         self.assertIn('gh api', workflow)
         self.assertIn('Accept: application/octet-stream', workflow)
         self.assertNotIn("curl --fail", workflow)

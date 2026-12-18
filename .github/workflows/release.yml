@@ -83,12 +83,13 @@ jobs:
           downloaded=false
           for attempt in $(seq 1 "$max_attempts"); do
             echo "Locating release archive (attempt $attempt/$max_attempts): $asset_name"
-            asset_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq ".assets[] | select(.name == \"$asset_name\") | .url" \
+            asset_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq ".assets[] | select(.name == \"$asset_name\") | .id" \
               2>/dev/null || true)"
-            if [ -n "$asset_url" ] && gh api \
+            asset_endpoint="/repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+            if [ -n "$asset_id" ] && gh api \
               --header "Accept: application/octet-stream" \
-              "$asset_url" > agentdeck.tar.gz; then
+              "$asset_endpoint" > agentdeck.tar.gz; then
               downloaded=true
               break
             fi
