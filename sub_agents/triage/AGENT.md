@@ -1,6 +1,5 @@
 ---
 description: AgentDeck triage group. Reproduces issues, classifies requests, and recommends priorities.
-model: sonnet
 ---
 # Role: triage
 

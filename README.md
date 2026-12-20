@@ -391,20 +391,26 @@ Create or edit it after the client has been initialized:
     "mcp__slack__"
   ],
   "models": {
-    "orchestrator": "sonnet",
-    "subagents": "sonnet",
-    "design": "opus",
-    "build": "opus",
-    "review": "opus",
+    "build": "sonnet",
     "research": "haiku"
   },
   "plugins": {
-    "superpowers@claude-plugins-official": true
+    "code-review@claude-plugins-official": true
   },
   "skills": {
     "pdf": "off"
   }
 }
+```
+
+A client's `agentdeck.json` holds only what that client changes. Everything
+it leaves out comes from the shipped [`defaults.json`](defaults.json), so an
+improved default reaches every client that has not chosen otherwise. Personal
+keys (`personality`, `harness`, `harness_command`) may also come from the
+global config, between the two. See every value and where it comes from:
+
+```sh
+python3 agentdeck.py config <client>
 ```
 
 | Key | Purpose | Default |
@@ -418,25 +424,23 @@ Create or edit it after the client has been initialized:
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
 | `personality` | This client's personality (voice only), over the global one | global `personality` |
 | `style` | This client's technical style; its `STYLE.md` adds to it | `conventional` |
-| `models` | Model per role (Claude harness): `orchestrator` (the head agent), `subagents` (built-in agent types such as general-purpose), or any group name | each group's `model:` in `sub_agents/<group>/AGENT.md` |
-| `plugins` | Claude plugins on (`true`) or off (`false`) for this client only | superpowers on |
+| `models` | Model per role (Claude harness): `orchestrator` (the head agent), `subagents` (built-in agent types such as general-purpose), or any group name | see below |
+| `plugins` | Claude plugins on (`true`) or off (`false`) for this client only; `"*"` covers every installed plugin not named | superpowers on, the rest off |
 | `skills` | Skills for this client only: `on`, `name-only`, `user-invocable-only` or `off` | all on |
 
-`models` takes an alias (`opus`, `sonnet`, `haiku`) or a full model id;
-`"default"` leaves the choice to Claude, even over a group's frontmatter. A
-role left out keeps its group default. See what each role runs on, and where
-that comes from, with:
-
-```sh
-python3 agentdeck.py models <client>
-```
+Default models: **opus** where judgment is the job (design, build, review,
+security); **sonnet** for the orchestrator, which mostly coordinates, for
+built-in subagents, and for research, qa, integrations, triage,
+documentation and release. `models` takes an alias (`opus`, `sonnet`,
+`haiku`) or a full model id; `"default"` leaves the choice to Claude.
+`python3 agentdeck.py models <client>` shows just the models.
 
 At launch AgentDeck writes `state/claude-settings.json`: the client's
 `.claude/settings.json` with `plugins`, `skills` and the `subagents` model
 layered on top, and passes it with `--settings`. It applies to that session
-only; `~/.claude/settings.json` is never edited. New Claude clients get every
-role, their installed plugins and an empty `skills` written out, ready to edit.
-Copilot clients ignore these three keys for now.
+only; `~/.claude/settings.json` is never edited. New Claude clients start with
+empty `models`, `plugins` and `skills`, ready for overrides. Copilot clients
+ignore these three keys for now.
 
 The generated client directory contains the generic `AGENT.md` profile.
 For Copilot, the workspace receives `.mcp.json`, and AgentDeck's lifecycle

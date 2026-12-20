@@ -1632,7 +1632,7 @@ class SetupTest(Base):
     def test_every_group_runs_on_its_expected_model(self):
         expected = {"design": "opus", "review": "opus", "security": "opus",
                     "build": "opus", "qa": "sonnet", "integrations": "sonnet",
-                    "triage": "sonnet", "research": "haiku",
+                    "triage": "sonnet", "research": "sonnet",
                     "documentation": "sonnet", "release": "sonnet"}
         self.assertEqual(set(expected), set(agentdeck.TEAMS))
         agents = json.loads(agentdeck.agents_json("acme"))
@@ -2753,12 +2753,7 @@ class UsageAggregateTest(UsageBase):
         self.assertEqual(meta, {"name": "x", "model": "opus"})
         self.assertEqual(body, "# Body\n")
         self.assertEqual(agentdeck.read_frontmatter("no header"), ({}, "no header"))
-        d = self.root / "sub_agents"
-        (d / "review").mkdir(parents=True)
-        (d / "review" / "AGENT.md").write_text("---\ndescription: r\nmodel: opus\n---\nbody\n")
-        (d / "triage").mkdir()
-        (d / "triage" / "AGENT.md").write_text("---\ndescription: t\n---\nbody\n")
-        models = agentdeck.group_models(d)
+        models = agentdeck.group_models({"review": "opus", "triage": "default"})
         self.assertEqual(list(models), list(agentdeck.TEAMS))
         self.assertEqual((models["review"], models["triage"], models["build"]), ("opus", "inherit", "inherit"))
 
@@ -2766,12 +2761,7 @@ class UsageAggregateTest(UsageBase):
 
 class UsageDashboardTest(UsageBase):
     def models(self, **configured):
-        d = self.root / "sub_agents"
-        for role in agentdeck.TEAMS:
-            (d / role).mkdir(parents=True, exist_ok=True)
-            model = ("model: %s\n" % configured[role]) if role in configured else ""
-            (d / role / "AGENT.md").write_text("---\ndescription: x\n%s---\nbody\n" % model)
-        return agentdeck.group_models(d)
+        return agentdeck.group_models(configured)
 
     def render(self, width=100, models=None, **kw):
         text = agentdeck.render_usage("acme", width, now=self.now, models=models or self.models(), **kw)
@@ -3369,11 +3359,13 @@ class ClientConfigTest(Base):
         prompt.write_text("head prompt")
         return agentdeck.harness_command("acme", prompt, fresh=True)
 
-    def test_without_models_groups_keep_their_frontmatter_model(self):
+    def test_without_overrides_roles_use_the_repo_defaults(self):
         agents = json.loads(agentdeck.agents_json("acme"))
-        self.assertEqual(agents["design"]["model"], "opus")
-        self.assertEqual(agents["research"]["model"], "haiku")
-        self.assertNotIn("--model", self.claude_command())
+        defaults = agentdeck.repo_defaults()["models"]
+        for role in agentdeck.TEAMS:
+            self.assertEqual(agents[role]["model"], defaults[role])
+        command = self.claude_command()
+        self.assertEqual(command[command.index("--model") + 1], defaults["orchestrator"])
 
     def test_client_models_override_groups(self):
         self.set_profile(models={"build": "sonnet", "research": "claude-haiku-5-5"})
@@ -3395,7 +3387,8 @@ class ClientConfigTest(Base):
 
     def test_global_config_cannot_set_models(self):
         self.global_config.write_text(json.dumps({"models": {"orchestrator": "opus", "build": "haiku"}}))
-        self.assertNotIn("--model", self.claude_command())
+        command = self.claude_command()
+        self.assertEqual(command[command.index("--model") + 1], "sonnet")
         self.assertEqual(json.loads(agentdeck.agents_json("acme"))["build"]["model"], "opus")
 
     def test_unknown_role_or_bad_value_is_a_clear_error(self):
@@ -3414,38 +3407,70 @@ class ClientConfigTest(Base):
         (self.client / ".claude" / "settings.json").write_text(json.dumps({
             "env": {"KEEP": "1"}, "enabledPlugins": {"a@m": True, "superpowers@m": True},
             "hooks": {"SessionStart": []}}))
-        self.set_profile(models={"subagents": "sonnet"},
+        self.set_profile(models={"subagents": "haiku"},
                          plugins={"superpowers@m": False}, skills={"pdf": "off"})
-        command = self.claude_command()
+        with patch.object(agentdeck, "installed_plugins", return_value={"a@m", "superpowers@m", "other@m"}):
+            command = self.claude_command()
         path = Path(command[command.index("--settings") + 1])
         self.assertEqual(path, self.client / "state" / "claude-settings.json")
         data = json.loads(path.read_text())
-        self.assertEqual(data["env"], {"KEEP": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"})
-        self.assertEqual(data["enabledPlugins"], {"a@m": True, "superpowers@m": False})
+        self.assertEqual(data["env"], {"KEEP": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"})
+        # "*": false turns off what nobody named; settings.json, then the client, then decide.
+        self.assertEqual(data["enabledPlugins"], {"a@m": True, "other@m": False, "superpowers@m": False,
+                                                  "superpowers@claude-plugins-official": True})
         self.assertEqual(data["skillOverrides"], {"pdf": "off"})
         self.assertEqual(data["hooks"], {"SessionStart": []})
 
     def test_launch_settings_work_without_a_claude_settings_file(self):
-        self.assertEqual(json.loads(agentdeck.launch_settings("acme").read_text()), {})
+        with patch.object(agentdeck, "installed_plugins", return_value=set()):
+            data = json.loads(agentdeck.launch_settings("acme").read_text())
+        self.assertEqual(data, {"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"},
+                                "enabledPlugins": {"superpowers@claude-plugins-official": True}})
 
-    def test_new_claude_client_lists_every_choice(self):
+    def test_client_can_keep_all_its_installed_plugins(self):
+        self.set_profile(plugins={"*": True})
+        with patch.object(agentdeck, "installed_plugins", return_value={"a@m"}):
+            data = json.loads(agentdeck.launch_settings("acme").read_text())
+        self.assertEqual(data["enabledPlugins"], {"a@m": True, "superpowers@claude-plugins-official": True})
+
+    def test_new_claude_client_holds_only_empty_overrides(self):
         agentdeck.init_client("fresh")
         profile = agentdeck.config("fresh")
-        self.assertEqual(set(profile["models"]), set(agentdeck.MODEL_ROLES) | set(agentdeck.TEAMS))
-        self.assertEqual(profile["models"]["orchestrator"], "sonnet")
-        self.assertEqual(profile["models"]["build"], "opus")
-        self.assertTrue(profile["plugins"]["superpowers@claude-plugins-official"])
-        self.assertEqual(profile["skills"], {})
+        self.assertEqual((profile["models"], profile["plugins"], profile["skills"]), ({}, {}, {}))
+        for key in ("style", "quiet_minutes", "personality"):
+            self.assertNotIn(key, profile)
+        self.assertEqual(agentdeck.client_model("fresh", "orchestrator"), "sonnet")
+        self.assertEqual(agentdeck.setting("fresh", "style"), "conventional")
         settings = json.loads((self.root / "clients" / "fresh" / ".claude" / "settings.json").read_text())
         self.assertNotIn("enabledPlugins", settings)
 
-    def test_effective_models_say_where_each_comes_from(self):
-        self.set_profile(models={"orchestrator": "sonnet", "build": "sonnet"})
+    def test_a_better_default_reaches_existing_clients(self):
+        better = dict(agentdeck.repo_defaults(), quiet_minutes=3)
+        better["models"] = dict(better["models"], build="sonnet")
+        with patch.object(agentdeck, "repo_defaults", return_value=better):
+            self.assertEqual(agentdeck.quiet_limit("acme"), 180)
+            self.assertEqual(agentdeck.client_model("acme", "build"), "sonnet")
+
+    def test_repo_defaults_are_complete_and_valid(self):
+        d = agentdeck.repo_defaults()
+        self.assertEqual(set(d["models"]), set(agentdeck.MODEL_ROLES) | set(agentdeck.TEAMS))
+        self.assertTrue(all(v in ("opus", "sonnet", "haiku") for v in d["models"].values()))
+        self.assertTrue(d["plugins"]["superpowers@claude-plugins-official"])
+        agentdeck.style_path(d["style"])
+        agentdeck.personality_path(d["personality"])
+
+    def test_effective_config_says_where_each_comes_from(self):
+        self.global_config.write_text(json.dumps({"personality": "focused", "style": "nope"}))
+        self.set_profile(models={"orchestrator": "opus", "review": "default"})
         models = agentdeck.effective_models("acme")
-        self.assertEqual(models["orchestrator"], ("sonnet", "agentdeck.json"))
-        self.assertEqual(models["build"], ("sonnet", "agentdeck.json"))
-        self.assertEqual(models["design"], ("opus", "sub_agents/design/AGENT.md"))
-        self.assertEqual(models["subagents"], ("Claude default", ""))
+        self.assertEqual(models["orchestrator"], ("opus", "agentdeck.json"))
+        self.assertEqual(models["review"], ("Claude default", "agentdeck.json"))
+        self.assertEqual(models["design"], ("opus", "defaults.json"))
+        rows = {k: (v, src) for k, v, src in agentdeck.effective_config("acme")}
+        self.assertEqual(rows["personality"], ("focused", "global config"))
+        # style is not a personal key: the global config cannot set it.
+        self.assertEqual(rows["style"], ("conventional", "defaults.json"))
+        self.assertEqual(rows["plugins.superpowers@claude-plugins-official"], (True, "defaults.json"))
 
     def test_usage_pane_shows_the_clients_models(self):
         self.set_profile(models={"build": "sonnet", "review": "default"})
@@ -3514,7 +3539,7 @@ class StyleSplitTest(Base):
     def test_empty_style_md_adds_nothing(self):
         agentdeck.init_client("fresh")
         self.assertTrue((agentdeck.client_dir("fresh") / "STYLE.md").exists())
-        self.assertEqual(agentdeck.config("fresh")["style"], "conventional")
+        self.assertEqual(agentdeck.setting("fresh", "style"), "conventional")
         self.assertNotIn("conventions (these win", agentdeck.style_text("fresh"))
 
     def test_unknown_style_is_a_clear_error(self):

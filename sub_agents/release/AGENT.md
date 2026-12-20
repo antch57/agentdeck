@@ -1,6 +1,5 @@
 ---
 description: AgentDeck release group. Prepares packaging, rollout, migration, and rollback plans.
-model: sonnet
 ---
 # Role: release
 

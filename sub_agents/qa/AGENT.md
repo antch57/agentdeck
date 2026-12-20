@@ -1,6 +1,5 @@
 ---
 description: AgentDeck QA group. Validates behavior, regressions, and edge cases without changing product code.
-model: sonnet
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: qa

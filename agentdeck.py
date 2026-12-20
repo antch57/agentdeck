@@ -20,6 +20,7 @@ Internal commands:
   agentdeck.py thread <client> save|list|close
                                       Durable open-thread workflow
                                       note/ledger/close remain compatibility aliases
+  agentdeck.py config <client>          Every setting's value, and where it comes from
   agentdeck.py models <client>          Model each role runs on, and where it is set
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Board pane
@@ -121,9 +122,7 @@ USER_PERSONALITIES = Path.home() / ".agentdeck" / "personalities"
 
 def personality_name(client=None):
     """Personalization: env, then the client's own choice, then the global one."""
-    own = config(client).get("personality") if client else None
-    return (os.environ.get("AGENTDECK_PERSONALITY") or own
-            or settings().get("personality") or "default")
+    return os.environ.get("AGENTDECK_PERSONALITY") or setting(client, "personality") or "default"
 
 
 def personality_path(name=None):
@@ -159,7 +158,6 @@ def personality_text(client=None):
 
 BUILTIN_STYLES = Path(__file__).resolve().parent / "styles"
 USER_STYLES = Path.home() / ".agentdeck" / "styles"
-DEFAULT_STYLE = "conventional"
 # The co-author trailer a harness requires on every commit, if any.
 HARNESS_TRAILERS = {"copilot": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"}
 STYLE_PLACEHOLDER = "<!-- AgentDeck: add this client's conventions below. -->"
@@ -181,7 +179,7 @@ def style_path(name):
 
 def style_text(client):
     """The client's technical style: its chosen style file plus its own STYLE.md."""
-    text = style_path(config(client).get("style") or DEFAULT_STYLE).read_text().strip()
+    text = style_path(setting(client, "style")).read_text().strip()
     trailer = HARNESS_TRAILERS.get(harness_name(client))
     text = text.replace("{coauthor}", "- Keep the `%s` trailer on every commit." % trailer if trailer
                         else "- Keep any co-author trailer the harness adds.")
@@ -260,6 +258,29 @@ def state_dir(client):
 def config(client):
     f = client_dir(client) / "agentdeck.json"
     return json.loads(f.read_text()) if f.exists() else {}
+
+
+def repo_defaults():
+    """The shipped defaults (defaults.json). A client's agentdeck.json holds only
+    its overrides, so a better default here reaches every client that has not
+    chosen otherwise."""
+    return json.loads((Path(__file__).resolve().parent / "defaults.json").read_text())
+
+
+# Personal choices may also come from the global config, between the client
+# and the shipped default. Everything else is the client's or the repo's.
+PERSONAL_KEYS = ("personality", "harness", "harness_command")
+
+
+def setting(client, key):
+    """One value: the client's agentdeck.json, then (personal keys only) the
+    global config, then defaults.json."""
+    own = config(client).get(key) if client else None
+    if own is not None:
+        return own
+    if key in PERSONAL_KEYS and settings().get(key) is not None:
+        return settings()[key]
+    return repo_defaults().get(key)
 
 
 def workspaces_home():
@@ -374,7 +395,7 @@ def role_prompt(client):
 
 def harness_name(client):
     """Return the configured AI harness name for this client."""
-    return config(client).get("harness") or settings().get("harness") or "claude"
+    return setting(client, "harness") or "claude"
 
 
 # ---------- per-client harness config (models, plugins, skills) ----------
@@ -389,71 +410,100 @@ MODEL_ROLES = ("orchestrator", "subagents")
 SKILL_STATES = ("on", "name-only", "user-invocable-only", "off")
 
 
-def client_section(client, key, value_ok, what):
-    data = config(client).get(key) or {}
-    if not isinstance(data, dict):
-        raise RuntimeError("%s in %s/agentdeck.json must be an object" % (key, client))
-    bad = sorted(k for k, v in data.items() if not value_ok(v))
-    if bad:
-        raise RuntimeError("%s in %s/agentdeck.json: %s must be %s" % (key, client, ", ".join(bad), what))
-    return data
+def merged_section(client, key, value_ok, what):
+    """defaults.json's object for key, with the client's entries on top.
+    Returns (merged, set of keys the client set)."""
+    parts = []
+    for where, data in (("defaults.json", repo_defaults().get(key)),
+                        ("%s/agentdeck.json" % client, config(client).get(key))):
+        data = data or {}
+        if not isinstance(data, dict):
+            raise RuntimeError("%s in %s must be an object" % (key, where))
+        bad = sorted(k for k, v in data.items() if not value_ok(v))
+        if bad:
+            raise RuntimeError("%s in %s: %s must be %s" % (key, where, ", ".join(bad), what))
+        parts.append(data)
+    return dict(parts[0], **parts[1]), set(parts[1])
 
 
 def client_models(client):
-    """This client's model per role. "default" means Claude's own choice, even
-    over a group's frontmatter; a missing role keeps the frontmatter model."""
-    data = client_section(client, "models", lambda v: isinstance(v, str) and v.strip(), "a model name")
+    """Model per role: defaults.json, then the client's overrides. "default"
+    means Claude's own choice."""
+    data, own = merged_section(client, "models", lambda v: isinstance(v, str) and v.strip(), "a model name")
     unknown = sorted(set(data) - set(TEAMS) - set(MODEL_ROLES))
     if unknown:
-        raise RuntimeError("unknown role(s) in %s/agentdeck.json models: %s (known: %s)"
-                           % (client, ", ".join(unknown), ", ".join(MODEL_ROLES + tuple(TEAMS))))
+        raise RuntimeError("unknown role(s) in models: %s (known: %s)"
+                           % (", ".join(unknown), ", ".join(MODEL_ROLES + tuple(TEAMS))))
     return {k: v.strip() for k, v in data.items()}
 
 
 def client_model(client, role):
-    """The model to request for a role from this client's config, or None."""
+    """The model to request for a role, or None for Claude's own choice."""
     model = client_models(client).get(role)
-    return None if model == "default" else model
+    return None if model in (None, "default") else model
 
 
 def client_plugins(client):
-    return client_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")
+    """Plugin on/off. "*" sets every installed plugin not named."""
+    return merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")[0]
 
 
 def client_skills(client):
-    return client_section(client, "skills", lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))
+    return merged_section(client, "skills", lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))[0]
 
 
 def launch_settings(client):
     """Write the Claude settings this client launches with: its .claude/settings.json
-    plus the models, plugins and skills from its agentdeck.json. Passed with
-    --settings, so it outranks ~/.claude/settings.json for this session only."""
+    with the models, plugins and skills layered on top. Passed with --settings,
+    so it outranks ~/.claude/settings.json for this session only."""
     base = client_dir(client) / ".claude" / "settings.json"
     data = json.loads(base.read_text()) if base.exists() else {}
     subagents = client_model(client, "subagents")
     if subagents:
         data["env"] = dict(data.get("env") or {}, CLAUDE_CODE_SUBAGENT_MODEL=subagents)
-    if client_plugins(client):
-        data["enabledPlugins"] = dict(data.get("enabledPlugins") or {}, **client_plugins(client))
-    if client_skills(client):
-        data["skillOverrides"] = dict(data.get("skillOverrides") or {}, **client_skills(client))
+    plugins = client_plugins(client)
+    star = plugins.pop("*", None)
+    enabled = {k: star for k in installed_plugins()} if star is not None else {}
+    enabled.update(data.get("enabledPlugins") or {})
+    enabled.update(plugins)
+    if enabled:
+        data["enabledPlugins"] = dict(sorted(enabled.items()))
+    skills = client_skills(client)
+    if skills:
+        data["skillOverrides"] = dict(data.get("skillOverrides") or {}, **skills)
     out = state_dir(client) / "claude-settings.json"
     out.write_text(json.dumps(data, indent=2) + "\n")
     return out
 
 
+def effective_config(client):
+    """[(key, value, source)] for every setting, for `agentdeck.py config <client>`."""
+    own = config(client)
+    rows = []
+    for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications"):
+        if key in own:
+            source = "agentdeck.json"
+        elif key in PERSONAL_KEYS and key in settings():
+            source = "global config"
+        else:
+            source = "defaults.json"
+        if key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
+            source = "AGENTDECK_PERSONALITY"
+        rows.append((key, personality_name(client) if key == "personality" else setting(client, key), source))
+    for key, merged in (("models", client_models(client)), ("plugins", client_plugins(client)),
+                        ("skills", client_skills(client))):
+        mine = own.get(key) or {}
+        for name, value in merged.items():
+            if key == "models" and value == "default":
+                value = "Claude default"
+            rows.append(("%s.%s" % (key, name), value, "agentdeck.json" if name in mine else "defaults.json"))
+    return rows
+
+
 def effective_models(client):
     """Role -> (model, where it came from), for `agentdeck.py models <client>`."""
-    chosen = client_models(client)
-    out = {}
-    for role in MODEL_ROLES + tuple(TEAMS):
-        if role in chosen:
-            out[role] = ("Claude default" if chosen[role] == "default" else chosen[role], "agentdeck.json")
-        elif role in TEAMS and group_meta(role).get("model"):
-            out[role] = (group_meta(role)["model"], "sub_agents/%s/AGENT.md" % role)
-        else:
-            out[role] = ("Claude default", "")
-    return out
+    rows = {k[len("models."):]: (v, src) for k, v, src in effective_config(client) if k.startswith("models.")}
+    return {role: rows.get(role, ("Claude default", "")) for role in MODEL_ROLES + tuple(TEAMS)}
 
 
 def harness_command(client, prompt_file, fresh=False):
@@ -775,16 +825,11 @@ def init_client(client):
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
     harness = settings().get("harness") or "claude"
-    profile = {"harness": harness, "quiet_minutes": 10, "style": DEFAULT_STYLE,
-               "connectors": [], "allowed_mcp_prefixes": []}
+    # Only overrides live here; defaults.json supplies the rest, so improved
+    # defaults still reach this client. `agentdeck.py config <client>` shows all.
+    profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
     if harness == "claude":
-        # Written out in full so every choice is visible and editable per client.
-        profile["models"] = dict({"orchestrator": "sonnet", "subagents": "sonnet"},
-                                 **{r: group_meta(r).get("model") or "default" for r in TEAMS})
-        plugins = {k: k.startswith("superpowers@") for k in installed_plugins()}
-        plugins.setdefault("superpowers@claude-plugins-official", True)
-        profile["plugins"] = dict(sorted(plugins.items()))
-        profile["skills"] = {}
+        profile.update(models={}, plugins={}, skills={})
     files = {
         "agentdeck.json": profile,
         ".mcp.json": {"mcpServers": {}},
@@ -1216,7 +1261,7 @@ def applescript_str(text):
 def desktop(client, text):
     """A macOS notification, so a card reaches the user even in another app. Off with
     "desktop_notifications": false in agentdeck.json."""
-    if config(client).get("desktop_notifications", True) is False:
+    if setting(client, "desktop_notifications") is False:
         return
     title = "AgentDeck: " + client
     log = os.environ.get("AGENTDECK_DESKTOP_LOG")
@@ -1748,7 +1793,7 @@ def touch(subagent, c, ts):
 
 
 def quiet_limit(client):
-    return float(config(client).get("quiet_minutes", 10)) * 60
+    return float(setting(client, "quiet_minutes")) * 60
 
 
 def quiet_color(seconds, limit):
@@ -2035,17 +2080,11 @@ def read_frontmatter(text):
     return meta, body
 
 
-def group_models(directory=None):
-    """{group: configured model} from each sub_agents/<group>/AGENT.md; "inherit" when unset."""
-    d = Path(directory) if directory else Path(__file__).resolve().parent / "sub_agents"
-    out = {}
-    for role in TEAMS:
-        try:
-            meta, _ = read_frontmatter((d / role / "AGENT.md").read_text())
-        except OSError:
-            meta = {}
-        out[role] = meta.get("model") or "inherit"
-    return out
+def group_models(models=None):
+    """{group: model} for the usage pane; "inherit" for Claude's own choice."""
+    models = repo_defaults().get("models", {}) if models is None else models
+    return {role: ("inherit" if models.get(role, "default") == "default" else models[role])
+            for role in TEAMS}
 
 
 def group_meta(role, with_body=False):
@@ -2056,12 +2095,8 @@ def group_meta(role, with_body=False):
 
 
 def client_group_models(client):
-    """group_models() with this client's agentdeck.json overrides applied."""
-    out = group_models()
-    for role, model in client_models(client).items():
-        if role in out:
-            out[role] = "inherit" if model == "default" else model
-    return out
+    """group_models() for this client: defaults.json plus its overrides."""
+    return group_models(client_models(client))
 
 
 def agents_json(client):
@@ -2072,7 +2107,6 @@ def agents_json(client):
     style = style_text(client)
     teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
                       for role, (t, names, att) in TEAMS.items())
-    chosen = client_models(client)
     out = {}
     for role in TEAMS:
         guide = (d / role / "GUIDE.md").read_text()
@@ -2082,8 +2116,8 @@ def agents_json(client):
                  + rules.strip() + "\n\n## The groups\n\n" + teams
                  + "\n\n## Technical style\n\n" + style
                  + "\n\n## Active personality\n\n" + personality + "\n"}
-        model = chosen[role] if role in chosen else meta.get("model")
-        if model and model != "default":
+        model = client_model(client, role)
+        if model:
             agent["model"] = model
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
@@ -3211,6 +3245,13 @@ def main(argv):
         return
     if cmd == "workspace-home":
         print(workspaces_home())
+        return 0
+    if cmd == "config":
+        if len(argv) < 3:
+            print("usage: agentdeck.py config <client>")
+            return 1
+        for key, value, source in effective_config(argv[2]):
+            print("%-44s %-16s %s" % (key, json.dumps(value) if not isinstance(value, str) else value, source))
         return 0
     if cmd == "models":
         if len(argv) < 3:

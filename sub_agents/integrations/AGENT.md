@@ -1,6 +1,5 @@
 ---
 description: AgentDeck integrations group. Handles APIs, connectors, schemas, and external-system boundaries.
-model: sonnet
 ---
 # Role: integrations
 

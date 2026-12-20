@@ -545,12 +545,20 @@ code line together.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- Each group's default model is the `model:` frontmatter in
-  sub_agents/<group>/AGENT.md: opus for design, build, review, security;
-  haiku for research; sonnet for qa, integrations, triage, documentation,
-  release. A client overrides any of them, plus `orchestrator` (head agent,
-  `claude --model`) and `subagents` (built-in agent types, via
-  CLAUDE_CODE_SUBAGENT_MODEL), in its agentdeck.json `models`.
+- defaults.json is the one place for shipped defaults: harness, personality,
+  style, quiet_minutes, desktop_notifications, models per role, plugins,
+  skills. A client's agentdeck.json holds only overrides, never a copy, so
+  better defaults reach existing clients. Personal keys (personality,
+  harness, harness_command) may also come from the global config between
+  the two (`setting()`). `agentdeck.py config <client>` shows each value and
+  its source.
+- Default models: opus for design, build, review, security; sonnet for the
+  orchestrator (`claude --model`), built-in subagents
+  (CLAUDE_CODE_SUBAGENT_MODEL), research, qa, integrations, triage,
+  documentation, release. Research was haiku; it feeds design decisions, so
+  wrong facts cost more than the tokens saved.
+- Plugins default to superpowers on and every other installed plugin off
+  (`"*": false`), so a client session carries only what the workflow uses.
 - Personality vs technical style: personalities/*.md are voice only. Branch,
   commit, trailer, lint and PR conventions live in styles/<name>.md, picked
   per client (`style` in agentdeck.json, default conventional) plus the
