@@ -525,6 +525,22 @@ bash uninstall.sh                   # remove the launcher link
 bin/make-notifier                   # build the optional desktop notifier
 ```
 
+To see how much each group is using, print the usage dashboard once:
+
+```sh
+python3 agentdeck.py usage <client> --once            # last 30 days
+python3 agentdeck.py usage <client> --once --days 0   # all recorded runs
+```
+
+Every row starts with the group name, then its configured model (with
+`(ran <family>)` when its runs mostly used another model), its share of the
+window's tokens with a bar, the token total (`n/a` when no transcript was
+found) and its run count, for example
+`build · sonnet · 34% ###....... · 1.2M tokens · 5 runs`. Tokens are read from
+Claude Code subagent transcripts and include cache reads and writes. The
+window defaults to 30 days, standing in for the monthly token reset; drop
+`--once` to keep it refreshing like the board.
+
 The launcher and updater can also be run directly:
 
 ```sh

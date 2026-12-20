@@ -2163,7 +2163,7 @@ class UsageCollectTest(Base):
         self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
 
 
-class UsageAggregateTest(Base):
+class UsageBase(Base):
     DAY = 86400
 
     def setUp(self):
@@ -2201,6 +2201,8 @@ class UsageAggregateTest(Base):
     def agg(self, **kw):
         return agentdeck.aggregate_usage("acme", now=self.now, **kw)
 
+
+class UsageAggregateTest(UsageBase):
     def test_helper_usage_rolls_up_to_the_members_group(self):
         d1 = self.run_agent("d1", "design", tokens=1000)
         h1 = self.run_agent("h1", tokens=500, parent="d1")
@@ -2275,6 +2277,107 @@ class UsageAggregateTest(Base):
         models = agentdeck.group_models(d)
         self.assertEqual(list(models), list(agentdeck.TEAMS))
         self.assertEqual((models["review"], models["triage"], models["build"]), ("opus", "inherit", "inherit"))
+
+
+
+class UsageDashboardTest(UsageBase):
+    def models(self, **configured):
+        d = self.root / "sub_agents"
+        for role in agentdeck.TEAMS:
+            (d / role).mkdir(parents=True, exist_ok=True)
+            model = ("model: %s\n" % configured[role]) if role in configured else ""
+            (d / role / "AGENT.md").write_text("---\ndescription: x\n%s---\nbody\n" % model)
+        return agentdeck.group_models(d)
+
+    def render(self, width=100, models=None, **kw):
+        text = agentdeck.render_usage("acme", width, now=self.now, models=models or self.models(), **kw)
+        return agentdeck.strip_ansi(text).splitlines()
+
+    def row(self, lines, group):
+        return next(ln for ln in lines if ln.startswith(group + " \u00b7 "))
+
+    def cli(self, *args):
+        env = dict(os.environ, AGENTDECK_ROOT=str(self.root), COLUMNS="100")
+        return subprocess.run([sys.executable, str(AGENTDECK), "usage", "acme"] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def test_row_format(self):
+        b = self.run_agent("b0", "build", tokens=1200000)
+        self.stop("b0", b)
+        for i in range(1, 5):
+            self.run_agent("b%d" % i, "build")
+        self.stop("r1", self.run_agent("r1", "review", tokens=2329412))
+        lines = self.render(models=self.models(build="sonnet"))
+        row = self.row(lines, "build")
+        self.assertTrue(row.startswith("build \u00b7 sonnet \u00b7 34% ###....... \u00b7 "), row)
+        self.assertIn("1.2M tokens", row)
+        self.assertIn("5 runs", row)
+        self.assertTrue(lines[0].startswith("GROUP USAGE \u00b7 last 30 days \u00b7 3.5M tokens"), lines[0])
+
+    def test_one_row_per_team_in_order_other_only_with_runs(self):
+        lines = self.render()
+        rows = lines[1:]
+        self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS))
+        self.assertTrue(self.row(lines, "triage").endswith("\u00b7 no runs"))
+        self.stop("g1", self.run_agent("g1", "general-purpose", tokens=3))
+        rows = self.render()[1:]
+        self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS) + ["other"])
+
+    def test_unknown_tokens(self):
+        self.run_agent("copilot-1", "qa")
+        self.run_agent("q2", "qa")
+        row = self.row(self.render(), "qa")
+        self.assertTrue(row.startswith("qa \u00b7 "))
+        self.assertIn("\u00b7 n/a \u00b7", row)
+        self.assertIn("2 runs", row)
+
+    def test_narrow_pane(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=735000))
+        self.run_agent("q1", "qa")
+        lines = self.render(width=40, models=self.models(review="opus"))
+        self.assertEqual(len(lines), 1 + len(agentdeck.TEAMS))
+        for ln in lines:
+            self.assertLessEqual(len(ln), 40, ln)
+        for ln, group in zip(lines[1:], agentdeck.TEAMS):
+            self.assertTrue(ln.startswith(group + " \u00b7"), ln)
+
+    def test_configured_and_actual_model_differ(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=100, model="claude-sonnet-4-5"))
+        self.stop("b1", self.run_agent("b1", "build", tokens=100, model="claude-sonnet-4-5"))
+        lines = self.render(models=self.models(review="opus", build="sonnet"))
+        self.assertTrue(self.row(lines, "review").startswith("review \u00b7 opus (ran sonnet) \u00b7"))
+        self.assertTrue(self.row(lines, "build").startswith("build \u00b7 sonnet \u00b7"))
+
+    def test_group_with_no_model_configured(self):
+        lines = self.render(models=self.models(review="opus"))
+        self.assertTrue(self.row(lines, "triage").startswith("triage \u00b7 inherit \u00b7"))
+
+    def test_compact_numbers(self):
+        cases = {0: "0", 999: "999", 1000: "1.0K", 9949: "9.9K", 12345: "12K", 735000: "735K",
+                 999999: "1.0M", 1200000: "1.2M", 25000000: "25M"}
+        for n, want in cases.items():
+            self.assertEqual(agentdeck.compact(n), want, n)
+
+    def test_cli_once_and_days_window(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=40), ts=self.now - 40 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        p = self.cli("--once")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = agentdeck.strip_ansi(p.stdout)
+        self.assertIn("last 30 days", out)
+        self.assertIn("\u00b7 1 run", self.row(out.splitlines(), "build"))
+        out = agentdeck.strip_ansi(self.cli("--once", "--days", "0").stdout)
+        self.assertIn("all time", out.splitlines()[0])
+        self.assertIn("2 runs", self.row(out.splitlines(), "build"))
+
+    def test_bad_days_is_rejected(self):
+        for bad in (["--days", "soon"], ["--days", "-3"], ["--days"]):
+            p = self.cli("--once", *bad)
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("usage: agentdeck.py usage <client> [--once] [--days N]", p.stdout + p.stderr)
+
+    def test_help_lists_usage(self):
+        self.assertIn("agentdeck.py usage <client> [--once] [--days N]", agentdeck.__doc__)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ Internal commands:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Board pane
+  agentdeck.py usage <client> [--once] [--days N]
+                                      Token usage per group (default 30 days, 0 = all)
   agentdeck.py status <client>          tmux status bar text
   agentdeck.py refresh-mcp <client>     Refresh connector status cache
   agentdeck.py wait <client> <text>     Add a "Waiting on you" item
@@ -2452,6 +2454,43 @@ def bar(done, total, n=10):
     return SUCCESS + "#" * k + MUTED + "." * (n - k) + RESET
 
 
+def compact(n):
+    """999, 1.0K, 12K, 735K, 1.2M, 25M: one decimal below 10, none above."""
+    n = int(n)
+    if n < 1000:
+        return str(n)
+    for div, unit in ((1e3, "K"), (1e6, "M"), (1e9, "B")):
+        v = n / div
+        text = ("%.1f" % v) if v < 9.95 else ("%d" % round(v))
+        if float(text) < 1000 or unit == "B":
+            return text + unit
+    return str(n)
+
+
+USAGE_HELP = "usage: agentdeck.py usage <client> [--once] [--days N]"
+
+
+def render_usage(client, width, days=USAGE_DAYS, now=None, models=None):
+    """One row per group, each starting with the group name: model, share, bar, tokens, runs."""
+    data = aggregate_usage(client, days=days, now=now)
+    models = group_models() if models is None else models
+    sep = MUTED + " \u00b7 " + RESET
+    window = "last %d days" % days if days else "all time"
+    lines = [BOLD + HEADING + "GROUP USAGE" + RESET + sep + window + sep + compact(data["total"]) + " tokens"]
+    for group, row in data["groups"].items():
+        model = models.get(group, "inherit" if group in TEAMS else "-")
+        if row["family"] and row["family"] != model_family(model):
+            model += MUTED + " (ran %s)" % row["family"] + RESET
+        parts = [BOLD + group + RESET, model, "%d%% %s" % (row["share"], bar(row["share"], 100))]
+        if row["runs"]:
+            parts.append("n/a" if row["tokens"] is None else compact(row["tokens"]) + " tokens")
+            parts.append("%d run%s" % (row["runs"], "" if row["runs"] == 1 else "s"))
+        else:
+            parts.append(MUTED + "no runs" + RESET)
+        lines.append(sep.join(parts))
+    return "\n".join(fit(ln, width) for ln in lines)
+
+
 GROUPS = [("answer", "ANSWER"), ("approve", "APPROVE"), ("allow", "ALLOW"), ("fix", "FIX")]
 
 
@@ -2862,6 +2901,15 @@ def main(argv):
         add_wait(client, " ".join(argv[3:]))
     elif cmd == "book":
         loop(render_book, client, "--once" in argv)
+    elif cmd == "usage":
+        days = USAGE_DAYS
+        if "--days" in argv:
+            value = argv[argv.index("--days") + 1] if argv.index("--days") + 1 < len(argv) else ""
+            if not value.isdigit():
+                print(USAGE_HELP)
+                return 1
+            days = int(value)
+        loop(lambda cl, w: render_usage(cl, w, days=days), client, "--once" in argv)
     elif cmd == "out":
         print("\n".join(subagent_out(client)))
     elif cmd == "exit-prompt":
