@@ -361,15 +361,24 @@ def launch_head(client, prompt_file, fresh=False):
 
 
 def profile_hooks(client):
-    """Return Copilot-compatible repository hooks for this client."""
+    """Return this client's AgentDeck hooks in Claude Code's settings format.
+
+    Each event maps to a list of matcher groups, each with a ``hooks`` array of
+    command entries. Copilot hooks are built by install_copilot_hooks().
+    """
     command = "python3 %s hook %s" % (Path(__file__).resolve(), client)
+
+    def group(matcher=None):
+        entry = {"type": "command", "command": command, "timeout": 10}
+        return [{**({"matcher": matcher} if matcher else {}), "hooks": [entry]}]
+
     return {
-        "PreToolUse": [{"type": "command", "command": command, "matcher": ".*", "timeoutSec": 10}],
-        "PostToolUse": [{"type": "command", "command": command, "matcher": "Agent|Task", "timeoutSec": 10}],
-        "SubagentStart": [{"type": "command", "command": command, "timeoutSec": 10}],
-        "SubagentStop": [{"type": "command", "command": command, "timeoutSec": 10}],
-        "SessionStart": [{"type": "command", "command": command, "timeoutSec": 10}],
-        "UserPromptSubmit": [{"type": "command", "command": command, "timeoutSec": 10}],
+        "PreToolUse": group(".*"),
+        "PostToolUse": group("Agent|Task"),
+        "SubagentStart": group(),
+        "SubagentStop": group(),
+        "SessionStart": group(),
+        "UserPromptSubmit": group(),
     }
 
 
@@ -458,9 +467,8 @@ def init_client(client):
                 "enableAllProjectMcpServers": True,
                 "enabledPlugins": dict(sorted(plugins.items())),
                 "permissions": {
-                    "allow": ["Edit(%s/projects/*/worktrees/**)" % ws, "Write(%s/projects/*/worktrees/**)" % ws,
+                    "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
                               "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
-                              "Write(%s/projects/*/repos/*/openspec/**)" % ws,
                               "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
                               "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
                               "Bash(python3 %s *)" % agentdeck],

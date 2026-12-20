@@ -754,6 +754,34 @@ class NewClientTest(Base):
         self.assertIn("--append-system-prompt", command)
         self.assertEqual(command[-1], "head prompt")
 
+    def test_new_claude_profile_writes_nested_hooks(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        agentdeck.init_client("foobar")
+        data = json.loads((self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text())
+        self.assertEqual(data["hooks"], agentdeck.profile_hooks("foobar"))
+
+    def test_new_claude_profile_omits_write_rules(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        agentdeck.init_client("foobar")
+        data = json.loads((self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text())
+        allow = data["permissions"]["allow"]
+        ws = agentdeck.workspace("foobar")
+        self.assertFalse([rule for rule in allow if rule.startswith("Write(")])
+        self.assertIn("Edit(%s/projects/*/worktrees/**)" % ws, allow)
+        self.assertIn("Edit(%s/projects/*/repos/*/openspec/**)" % ws, allow)
+
+    def test_copilot_hook_file_keeps_the_flat_format(self):
+        home = self.root / "copilot-home"
+        data = json.loads(agentdeck.install_copilot_hooks(home).read_text())
+        self.assertEqual(data["version"], 1)
+        self.assertTrue(data["hooks"])
+        for event, entries in data["hooks"].items():
+            for entry in entries:
+                self.assertEqual(entry["type"], "command", event)
+                self.assertIn("command", entry)
+                self.assertEqual(entry["timeoutSec"], 10)
+                self.assertNotIn("hooks", entry)
+
     def test_init_never_overwrites(self):
         agentdeck.init_client("foobar")
         md = self.root / "clients" / "foobar" / "AGENT.md"
@@ -1631,8 +1659,25 @@ class LedgerTest(Base):
 
     def test_profile_registers_session_and_prompt_hooks(self):
         hooks = agentdeck.profile_hooks("acme")
-        self.assertIn("SessionStart", hooks)
-        self.assertIn("UserPromptSubmit", hooks)
+        self.assertEqual(set(hooks), {"PreToolUse", "PostToolUse", "SubagentStart",
+                                      "SubagentStop", "SessionStart", "UserPromptSubmit"})
+        command = "python3 %s hook acme" % Path(agentdeck.__file__).resolve()
+        for event, groups in hooks.items():
+            self.assertTrue(groups, event)
+            for group in groups:
+                self.assertNotIn("command", group)
+                self.assertNotIn("timeoutSec", group)
+                self.assertTrue(group["hooks"])
+                for entry in group["hooks"]:
+                    self.assertEqual(entry, {"type": "command", "command": command, "timeout": 10})
+
+    def test_profile_hooks_keep_matchers_on_the_group(self):
+        hooks = agentdeck.profile_hooks("acme")
+        self.assertEqual([g["matcher"] for g in hooks["PreToolUse"]], [".*"])
+        self.assertEqual([g["matcher"] for g in hooks["PostToolUse"]], ["Agent|Task"])
+        for event in ("SubagentStart", "SubagentStop", "SessionStart", "UserPromptSubmit"):
+            for group in hooks[event]:
+                self.assertNotIn("matcher", group)
 
 
 class RoleRequiredTest(Base):
