@@ -223,7 +223,7 @@ python3 agentdeck.py config <client>
 | `desktop_notifications` | Desktop notifications for waiting cards | `true` |
 | `models` | Model per role: `orchestrator`, `subagents` (built-in agent types such as general-purpose), or a group name | see below |
 | `plugins` | Claude plugins on or off for the session; `"*"` covers every installed plugin not named | `{"*": false}` |
-| `subagent_plugins` | Plugins whose skills the groups read from disk instead of the session loading them | `["superpowers@claude-plugins-official"]` |
+| `subagent_plugins` | Plugins (by name) whose skills the groups read from disk instead of the session loading them | `["superpowers"]` |
 | `skills` | Skills: `on`, `name-only`, `user-invocable-only` or `off` | all on |
 
 Default models: **opus** where judgment is the job (design, build, review,
@@ -237,7 +237,13 @@ superpowers off (no startup hook, no skill listing). Each group's prompt
 instead names the exact `SKILL.md` to read and follow (test-driven
 development and verification for build, brainstorming for design,
 requesting-code-review for review), and the session may read those files
-without a permission prompt. Put a plugin in `plugins` with `true` to load it
+without a permission prompt. This works under either harness: AgentDeck finds
+the plugin in the client harness's own plugin folder first
+(`~/.claude/plugins` or `~/.copilot/installed-plugins`), and allows the reads
+with `Read(...)` rules for Claude or `--add-dir` for Copilot. OpenSpec works
+the same way: run `openspec init --tools claude` or
+`--tools github-copilot` in each repo so `openspec-propose` is there for the
+design group. Put a plugin in `plugins` with `true` to load it
 in the head agent's session after all.
 
 ### Global-only keys

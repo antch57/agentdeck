@@ -9,7 +9,7 @@ the design with {skill:superpowers:brainstorming}, then invoke the
 `openspec-propose` skill to write the change. Where brainstorming says to
 invoke `superpowers:writing-plans` (or any other superpowers skill), use
 `openspec-propose` instead: superpowers skills are read from disk here, never
-through the Skill tool. Its "human partner" is AgentDeck: put what you
+loaded as skills. Its "human partner" is AgentDeck: put what you
 would ask them in your `RESULT: questions` list. You cannot talk to the user
 directly, so put open points as numbered questions and end with
 `RESULT: questions - ...`.

@@ -568,6 +568,11 @@ code line together.
   `{skill:superpowers:<name>}` refs that render as "read <install>/skills/
   <name>/SKILL.md and follow it". The launch settings allow Read on those
   skill folders, since background groups cannot answer a prompt.
+  Harness-agnostic: subagent_plugins name plugins, not marketplace keys;
+  plugin_install_path() searches the client harness's home first
+  (~/.claude/plugins or ~/.copilot/installed-plugins, the user's real one
+  even while COPILOT_HOME points at the client runtime home). Copilot gets
+  `--add-dir <plugin>/skills` instead of Read rules.
 - Personality vs technical style: personalities/*.md are voice only. Branch,
   commit, trailer, lint and PR conventions live in styles/<name>.md, picked
   per client (`style` in the settings, default conventional) plus the

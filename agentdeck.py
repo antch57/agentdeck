@@ -287,7 +287,8 @@ BUILTIN_DEFAULTS = {
     # skills from disk (see render_skill_refs), so the orchestrator never
     # carries them.
     "plugins": {"*": False},
-    "subagent_plugins": ["superpowers@claude-plugins-official"],
+    # By plugin name, so it resolves under Claude or Copilot alike.
+    "subagent_plugins": ["superpowers"],
     "skills": {},
 }
 
@@ -525,7 +526,7 @@ def is_agentdeck_hook_group(group):
 def subagent_plugins(client):
     value = setting(client, "subagent_plugins") or []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise RuntimeError("subagent_plugins must be a list of plugin@marketplace names")
+        raise RuntimeError("subagent_plugins must be a list of plugin names")
     return value
 
 
@@ -555,13 +556,14 @@ def launch_settings(client):
     enabled.update(data.get("enabledPlugins") or {})
     # Subagent plugins stay out of the session (the groups read their skills
     # from disk) unless a settings file names one in plugins.
-    enabled.update({k: False for k in subagent_plugins(client)})
+    names = {p.partition("@")[0] for p in subagent_plugins(client)}
+    enabled.update({k: False for k in installed_plugins() | set(enabled) if k.partition("@")[0] in names})
     enabled.update({k: v for k, v in plugins.items() if sources.get(k) != "built-in"})
     if enabled:
         data["enabledPlugins"] = dict(sorted(enabled.items()))
     # Background groups cannot answer a permission prompt, so let them read the
     # subagent plugins' skill files without one.
-    reads = ["Read(%s/skills/**)" % root for root in map(plugin_install_path, subagent_plugins(client)) if root]
+    reads = ["Read(%s/skills/**)" % root for root in subagent_plugin_roots(client)]
     if reads:
         data["permissions"]["allow"] += [r for r in reads if r not in data["permissions"]["allow"]]
     skills = client_skills(client)
@@ -615,14 +617,16 @@ def harness_command(client, prompt_file, fresh=False):
                  "--mcp-config", str(client_dir(client) / ".mcp.json"),
                  "--append-system-prompt", Path(prompt_file).read_text()]
         return args
-    if name == "copilot" and not (config(client).get("harness_command") or
-                                  settings().get("harness_command")):
+    command = setting(client, "harness_command")
+    if name == "copilot" and not command:
         args = ["copilot", "--autopilot"]
         if not fresh:
             args.append("--continue")
         args += ["--add-dir", workspace(client)]
+        # Copilot's way to let background groups read the skill files without a prompt.
+        for root in subagent_plugin_roots(client):
+            args += ["--add-dir", str(root / "skills")]
         return args
-    command = config(client).get("harness_command") or settings().get("harness_command")
     if not command:
         raise RuntimeError("harness %r needs a harness_command in AgentDeck config" % name)
     import shlex
@@ -2006,19 +2010,44 @@ def group_models(models=None):
             for role in TEAMS}
 
 
-def plugin_install_path(key):
-    """Where an installed plugin (name@marketplace) lives, or None."""
-    home = Path(os.path.expanduser("~/.claude/plugins"))
-    try:
-        entries = json.loads((home / "installed_plugins.json").read_text()).get("plugins", {}).get(key) or []
-        for entry in entries:
-            if entry.get("installPath") and Path(entry["installPath"]).is_dir():
-                return Path(entry["installPath"])
-    except (OSError, ValueError, AttributeError):
-        pass
-    name, _, market = key.partition("@")
-    versions = sorted((home / "cache" / market / name).glob("*/")) if market else []
-    return versions[-1] if versions else None
+def plugin_install_path(plugin, harness="claude"):
+    """Where an installed plugin lives, or None. `plugin` is a name ("superpowers")
+    or name@marketplace. The client's harness home is searched first, then the
+    other one, so a Copilot client finds Copilot's copy."""
+    name, _, market = plugin.partition("@")
+    claude = Path(os.path.expanduser("~/.claude/plugins"))
+    # The user's own Copilot home holds the installed plugins; an AgentDeck launch
+    # points COPILOT_HOME at the client's runtime home, so look in both.
+    copilot_homes = list(dict.fromkeys([Path(os.path.expanduser("~/.copilot")), copilot_home()]))
+
+    def in_claude():
+        try:
+            entries = json.loads((claude / "installed_plugins.json").read_text()).get("plugins", {})
+        except (OSError, ValueError, AttributeError):
+            entries = {}
+        for key, versions in sorted(entries.items()):
+            if key.partition("@")[0] == name and (not market or key.partition("@")[2] == market):
+                for entry in versions or []:
+                    if entry.get("installPath") and Path(entry["installPath"]).is_dir():
+                        return Path(entry["installPath"])
+        found = sorted(claude.glob("cache/%s/%s/*/" % (market or "*", name)))
+        return found[-1] if found else None
+
+    def in_copilot():
+        found = sorted(d for home in copilot_homes
+                       for d in (home / "installed-plugins").glob("%s/%s" % (market or "*", name)) if d.is_dir())
+        return found[0] if found else None
+
+    for look in ((in_copilot, in_claude) if harness == "copilot" else (in_claude, in_copilot)):
+        root = look()
+        if root:
+            return root
+    return None
+
+
+def subagent_plugin_roots(client):
+    roots = (plugin_install_path(p, harness_name(client)) for p in subagent_plugins(client))
+    return [r for r in roots if r and (r / "skills").is_dir()]
 
 
 SKILL_REF = re.compile(r"\{skill:([\w.-]+):([\w.-]+)\}")
@@ -2032,10 +2061,10 @@ def render_skill_refs(client, text):
 
     def one(match):
         plugin, skill = match.groups()
-        root = plugin_install_path(keys[plugin]) if plugin in keys else None
+        root = plugin_install_path(keys[plugin], harness_name(client)) if plugin in keys else None
         path = root / "skills" / skill / "SKILL.md" if root else None
         if path and path.is_file():
-            return ("the %s `%s` skill: read `%s` with the Read tool and follow it "
+            return ("the %s `%s` skill: read `%s` and follow it "
                     "(files it mentions sit next to it)" % (plugin, skill, path))
         return ("the %s `%s` skill (not available here: say so in your report and "
                 "follow the rest of this brief)" % (plugin, skill))
