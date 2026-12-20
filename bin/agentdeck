@@ -51,8 +51,8 @@ confirm_close() {
 }
 case "${1:-}" in
   stop) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null && echo "agentdeck $client stopped" || echo "agentdeck $client was not running"; exit 0 ;;
-  restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift ;;
-  fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null; shift; fresh=1 ;;
+  restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null || true; shift ;;
+  fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null || true; shift; fresh=1 ;;
 esac
 if [ $# -gt 0 ]; then exec $AGENTDECK "$1" "$client" "${@:2}"; fi
 

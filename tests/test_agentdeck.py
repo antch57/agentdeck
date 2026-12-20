@@ -2868,5 +2868,65 @@ class UsagePaneTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class LauncherNoSessionTest(Base):
+    """bin/agentdeck fresh/restart must start the session when no tmux session or server exists."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_dir = self.root / "stub-bin"
+        self.stub_dir.mkdir()
+        self.tmux_log = self.root / "tmux.log"
+        stub = self.stub_dir / "tmux"
+        # A stub tmux: logs every call, fails has-session and kill-session (nothing running).
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            'printf "%s\\n" "$*" >> "$TMUX_STUB_LOG"\n'
+            'for a in "$@"; do case "$a" in has-session|kill-session) exit 1 ;; esac; done\n'
+            "exit 0\n")
+        stub.chmod(0o755)
+        (self.root / "ws").mkdir(exist_ok=True)
+        (self.client / "CLAUDE.md").write_text("# AgentDeck: acme\n")  # read by `agentdeck.py prompt`
+        stamp = self.root / "update-stamp"
+        stamp.write_text("fresh\n")
+        self.env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+        self.env.update({
+            "PATH": "%s:%s" % (self.stub_dir, os.environ.get("PATH", "")),
+            "TMUX_STUB_LOG": str(self.tmux_log),
+            "AGENTDECK_ROOT": str(self.root),
+            "AGENTDECK_HOME": str(self.root / "clients"),
+            "AGENTDECK_WORKSPACES": str(self.root / "ws-home"),
+            "AGENTDECK_CONFIG": str(self.global_config),
+            "AGENTDECK_UPDATE_STAMP": str(stamp),
+            "COPILOT_HOME": str(self.root / "copilot-home"),
+            "TERM": "dumb",
+        })
+
+    def run_launcher(self, *args):
+        launcher = HERE.parent / "bin" / "agentdeck"
+        return subprocess.run([str(launcher), "acme", *args], capture_output=True, text=True,
+                              env=self.env, stdin=subprocess.DEVNULL, timeout=60, check=False)
+
+    def new_session_lines(self):
+        log = self.tmux_log.read_text() if self.tmux_log.exists() else ""
+        return [line for line in log.splitlines() if " new-session " in " %s " % line]
+
+    def test_fresh_starts_session_when_nothing_is_running(self):
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.new_session_lines()
+        self.assertEqual(len(lines), 1, self.tmux_log.read_text() if self.tmux_log.exists() else "")
+        self.assertIn("launch-head acme", lines[0])
+        self.assertTrue(lines[0].rstrip().endswith("--fresh"), lines[0])
+        self.assertIn("-L agentdeck", lines[0])
+
+    def test_restart_starts_session_when_nothing_is_running(self):
+        p = self.run_launcher("restart")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = self.new_session_lines()
+        self.assertEqual(len(lines), 1, self.tmux_log.read_text() if self.tmux_log.exists() else "")
+        self.assertIn("launch-head acme", lines[0])
+        self.assertNotIn("--fresh", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()
