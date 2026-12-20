@@ -1873,6 +1873,7 @@ class ClaudeRepairWiringTest(Base):
         self.prompt = self.root / "prompt.md"
         self.prompt.write_text("head prompt")
         self.saved_copilot_home = os.environ.get("COPILOT_HOME")
+        os.environ["COPILOT_HOME"] = str(self.root / "copilot-unused")  # never the real ~/.copilot
 
     def tearDown(self):
         if self.saved_copilot_home is None:
@@ -2002,6 +2003,69 @@ class ClaudeRepairWiringTest(Base):
             self.init()
         repair.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
+
+
+    def stale_copilot_home(self):
+        prefix, script = StablePathTest.fake_brew(self)
+        stable = agentdeck.agentdeck_script(script)
+        home = self.root / "copilot-global"
+        dest = agentdeck.install_copilot_hooks(home)
+        data = json.loads(dest.read_text())
+        for entries in data["hooks"].values():
+            for entry in entries:
+                entry["command"] = "python3 %s hook-auto" % StaleScriptRepairTest.STALE
+        dest.write_text(json.dumps(data, indent=2) + "\n")
+        return home, dest, data, stable
+
+    def test_copilot_launch_repairs_global_hook_file(self):
+        home, dest, before, stable = self.stale_copilot_home()
+        os.environ["COPILOT_HOME"] = str(home)
+        self.set_harness("copilot")
+        seen = {}
+
+        def execvp(file, args):
+            seen["home"] = os.environ.get("COPILOT_HOME")
+
+        with patch("agentdeck.agentdeck_script", return_value=stable):
+            ex = self.launch(execvp)
+        ex.assert_called_once()
+        self.assertEqual(ex.call_args[0][0], "copilot")
+        self.assertEqual(seen["home"], str(agentdeck.copilot_runtime_home("acme")))
+        data = json.loads(dest.read_text())
+        self.assertEqual(data["version"], before["version"])
+        self.assertEqual(list(data["hooks"]), list(before["hooks"]))
+        for event, entries in data["hooks"].items():
+            for new, old in zip(entries, before["hooks"][event]):
+                self.assertEqual(new["command"], "python3 %s hook-auto" % stable)
+                self.assertEqual(new["timeoutSec"], old["timeoutSec"])
+                self.assertEqual(new.get("matcher"), old.get("matcher"))
+
+    def test_copilot_launch_uses_home_copilot_by_default(self):
+        home, dest, before, stable = self.stale_copilot_home()
+        fake_home = self.root / "userhome"
+        fake_home.mkdir()
+        shutil.move(str(home), str(fake_home / ".copilot"))
+        dest = fake_home / ".copilot" / "hooks" / "agentdeck.json"
+        os.environ.pop("COPILOT_HOME", None)
+        self.set_harness("copilot")
+        with patch.dict(os.environ, {"HOME": str(fake_home)}), \
+                patch("agentdeck.agentdeck_script", return_value=stable):
+            self.launch(None)
+        self.assertIn("python3 %s hook-auto" % stable, dest.read_text())
+
+    def test_copilot_hook_repair_failure_never_blocks_launch(self):
+        self.set_harness("copilot")
+        os.environ["COPILOT_HOME"] = str(self.root / "copilot-global")
+        with patch("agentdeck.repair_copilot_hook_file", side_effect=RuntimeError("boom")) as rep:
+            ex = self.launch(None)
+        rep.assert_called_once()
+        self.assertEqual(ex.call_args[0][0], "copilot")
+
+    def test_claude_launch_does_not_touch_copilot_hook_file(self):
+        self.write_settings({"hooks": self.flat_hooks()})
+        with patch("agentdeck.repair_copilot_hook_file") as rep:
+            self.launch(None)
+        rep.assert_not_called()
 
 
 class RoleRequiredTest(Base):
@@ -3006,6 +3070,175 @@ class StablePathTest(Base):
             self.assertFalse(agentdeck.edits_agentdeck(
                 "Bash", {"command": "python3 %s/agentdeck.py board acme" % root}))
             self.assertTrue(agentdeck.edits_agentdeck("Edit", {"file_path": "%s/agentdeck.py" % root}))
+
+
+class StaleScriptRepairTest(Base):
+    """Stale versioned Cellar paths are rewritten to the stable script path."""
+
+    STALE = "/opt/homebrew/Cellar/agentdeck/0.2.1/libexec/agentdeck.py"
+    settings_file = ClaudeRepairTest.settings_file
+    write_settings = ClaudeRepairTest.write_settings
+    repair = ClaudeRepairTest.repair
+    fake_brew = StablePathTest.fake_brew
+
+    def setUp(self):
+        super().setUp()
+        prefix, script = self.fake_brew()
+        self.stable = agentdeck.agentdeck_script(script)
+        self.assertEqual(self.stable, prefix / "opt" / "agentdeck" / "libexec" / "agentdeck.py")
+        patcher = patch("agentdeck.agentdeck_script", return_value=self.stable)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def nested(self, path):
+        entry = {"type": "command", "command": "python3 %s hook acme" % path, "timeout": 10}
+        return {"PreToolUse": [{"matcher": ".*", "hooks": [dict(entry)]}],
+                "SessionStart": [{"hooks": [dict(entry)]}]}
+
+    def settings(self, path):
+        return {"permissions": {"allow": ["Bash(python3 %s *)" % path, "Bash(make *)"],
+                                "deny": ["Bash(rm -rf %s)" % path]},
+                "env": {"FOO": "1"}, "hooks": self.nested(path), "model": "opus"}
+
+    def test_helper_replaces_only_versioned_cellar_paths(self):
+        text, changed = agentdeck.replace_stale_script("python3 %s hook acme" % self.STALE)
+        self.assertTrue(changed)
+        self.assertEqual(text, "python3 %s hook acme" % self.stable)
+        for same in ("python3 /x/agentdeck.py hook acme", "python3 %s hook acme" % self.stable,
+                     "Bash(make *)", "/opt/homebrew/Cellar/other/1.0/libexec/agentdeck.py"):
+            self.assertEqual(agentdeck.replace_stale_script(same), (same, False))
+
+    def test_helper_keeps_text_around_the_path(self):
+        text, changed = agentdeck.replace_stale_script("Bash(%s *)" % self.STALE)
+        self.assertTrue(changed)
+        self.assertEqual(text, "Bash(%s *)" % self.stable)
+
+    def test_helper_skips_when_stable_path_is_the_same(self):
+        with patch("agentdeck.agentdeck_script", return_value=Path(self.STALE)):
+            self.assertEqual(agentdeck.replace_stale_script(self.STALE), (self.STALE, False))
+
+    def test_stale_claude_hook_and_permission_paths_rewritten(self):
+        original = self.settings(self.STALE)
+        path = self.write_settings(original)
+        before = path.read_bytes()
+        result, err = self.repair()
+        self.assertTrue(result)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["hooks"], self.nested(self.stable))
+        self.assertEqual(data["permissions"]["allow"],
+                         ["Bash(python3 %s *)" % self.stable, "Bash(make *)"])
+        self.assertEqual(data["permissions"]["deny"], original["permissions"]["deny"])
+        for key in ("env", "model"):
+            self.assertEqual(data[key], original[key])
+        self.assertEqual(list(data), list(original))
+        self.assertEqual(path.with_name("settings.json.bak").read_bytes(), before)
+        self.assertIn("repaired", err)
+
+    def test_flat_hooks_with_stale_paths_converted_and_rewritten(self):
+        flat = {"SessionStart": [{"type": "command", "command": "python3 %s hook acme" % self.STALE,
+                                  "timeoutSec": 10}]}
+        path = self.write_settings({"hooks": flat})
+        result, _ = self.repair()
+        self.assertTrue(result)
+        self.assertEqual(json.loads(path.read_text())["hooks"], {"SessionStart": [{"hooks": [
+            {"type": "command", "command": "python3 %s hook acme" % self.stable, "timeout": 10}]}]})
+
+    def test_stale_permission_only_is_rewritten(self):
+        path = self.write_settings({"permissions": {"allow": ["Bash(python3 %s *)" % self.STALE]}})
+        result, _ = self.repair()
+        self.assertTrue(result)
+        self.assertEqual(json.loads(path.read_text())["permissions"]["allow"],
+                         ["Bash(python3 %s *)" % self.stable])
+
+    def test_current_paths_are_left_alone(self):
+        path = self.write_settings(self.settings(self.stable))
+        before = path.read_bytes()
+        mtime = path.stat().st_mtime_ns
+        result, err = self.repair()
+        self.assertFalse(result)
+        self.assertEqual(err, "")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(path.stat().st_mtime_ns, mtime)
+        self.assertFalse(path.with_name("settings.json.bak").exists())
+
+    def test_odd_permissions_are_left_alone(self):
+        path = self.write_settings({"permissions": {"allow": "not a list"}, "hooks": {"A": "x"}})
+        before = path.read_bytes()
+        result, _ = self.repair()
+        self.assertFalse(result)
+        self.assertEqual(path.read_bytes(), before)
+
+    # repair_copilot_hook_file()
+
+    def copilot_file(self, command_path, home=None):
+        home = home or self.root / "copilot-global"
+        dest = agentdeck.install_copilot_hooks(home)
+        data = json.loads(dest.read_text())
+        for entries in data["hooks"].values():
+            for entry in entries:
+                entry["command"] = "python3 %s hook-auto" % command_path
+        dest.write_text(json.dumps(data, indent=2) + "\n")
+        return dest
+
+    def repair_copilot(self, path):
+        from io import StringIO
+        err = StringIO()
+        with patch("sys.stderr", err):
+            result = agentdeck.repair_copilot_hook_file(path)
+        return result, err.getvalue()
+
+    def test_copilot_hook_file_repaired(self):
+        dest = self.copilot_file(self.STALE)
+        before = json.loads(dest.read_text())
+        result, _ = self.repair_copilot(dest)
+        self.assertTrue(result)
+        data = json.loads(dest.read_text())
+        self.assertEqual(data["version"], before["version"])
+        self.assertEqual(list(data["hooks"]), list(before["hooks"]))
+        for event, entries in data["hooks"].items():
+            for new, old in zip(entries, before["hooks"][event]):
+                self.assertEqual(new["command"], "python3 %s hook-auto" % self.stable)
+                self.assertEqual({k: v for k, v in new.items() if k != "command"},
+                                 {k: v for k, v in old.items() if k != "command"})
+                self.assertEqual(new["timeoutSec"], 10)
+        self.assertEqual(json.loads(dest.with_name("agentdeck.json.bak").read_text()), before)
+
+    def test_copilot_current_file_left_alone(self):
+        dest = self.copilot_file(self.stable)
+        before = dest.read_bytes()
+        mtime = dest.stat().st_mtime_ns
+        result, err = self.repair_copilot(dest)
+        self.assertFalse(result)
+        self.assertEqual(err, "")
+        self.assertEqual(dest.read_bytes(), before)
+        self.assertEqual(dest.stat().st_mtime_ns, mtime)
+
+    def test_copilot_missing_file_is_ignored(self):
+        result, err = self.repair_copilot(self.root / "nope" / "hooks" / "agentdeck.json")
+        self.assertFalse(result)
+        self.assertEqual(err, "")
+        self.assertFalse((self.root / "nope").exists())
+
+    def test_copilot_malformed_file_warns_and_is_left_alone(self):
+        dest = self.root / "copilot-global" / "hooks" / "agentdeck.json"
+        dest.parent.mkdir(parents=True)
+        for raw in ("{not json", "[1, 2]", '{"hooks": "x"}'):
+            dest.write_text(raw)
+            result, err = self.repair_copilot(dest)
+            self.assertFalse(result)
+            self.assertIn("left unchanged", err)
+            self.assertEqual(dest.read_text(), raw)
+
+    def test_copilot_repair_never_raises(self):
+        dest = self.copilot_file(self.STALE)
+        before = dest.read_bytes()
+        with patch("agentdeck.os.replace", side_effect=OSError("disk full")):
+            result, err = self.repair_copilot(dest)
+        self.assertFalse(result)
+        self.assertIn("could not repair", err)
+        self.assertEqual(dest.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in dest.parent.iterdir()),
+                         ["agentdeck.json", "agentdeck.json.bak"])
 
 
 if __name__ == "__main__":

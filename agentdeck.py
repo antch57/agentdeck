@@ -377,6 +377,10 @@ def ensure_copilot_agents(client):
 def launch_head(client, prompt_file, fresh=False):
     harness = harness_name(client)
     if harness == "copilot":
+        try:  # before COPILOT_HOME is pointed at the client runtime home
+            repair_copilot_hook_file(copilot_home() / "hooks" / "agentdeck.json")
+        except Exception as exc:  # the repair must never block a launch
+            print("agentdeck: Copilot hook repair failed: %s" % exc, file=sys.stderr)
         os.environ["COPILOT_HOME"] = str(ensure_copilot_agents(client))
     elif harness == "claude":
         try:
@@ -440,15 +444,69 @@ def claude_hooks_from_flat(hooks):
     return new_hooks, changed
 
 
-def repair_claude_settings(client):
-    """Repair flat hooks in a client's Claude settings file in place.
+STALE_SCRIPT = re.compile(r"/(?:[^/\s()\"']+/)*Cellar/agentdeck/[^/\s]+/libexec/agentdeck\.py")
 
-    Only the ``hooks`` value changes; the original is kept as
-    ``settings.json.bak`` and the file is replaced atomically. Returns True if
-    the file was rewritten. Never raises: problems are a stderr warning.
+
+def replace_stale_script(text):
+    """Point versioned Homebrew Cellar paths in text at agentdeck_script().
+
+    Returns ``(text, changed)``. Only the path text changes; a path that already
+    equals the current script is left alone.
+    """
+    current = str(agentdeck_script())
+    new = STALE_SCRIPT.sub(lambda m: current, text)
+    return new, new != text
+
+
+def replace_stale_commands(hooks):
+    """Apply replace_stale_script() to every hook ``command`` (flat or nested), in place."""
+    changed = False
+
+    def fix(entry):
+        nonlocal changed
+        if isinstance(entry, dict) and isinstance(entry.get("command"), str):
+            entry["command"], did = replace_stale_script(entry["command"])
+            changed = changed or did
+
+    for entries in hooks.values():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            fix(entry)
+            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
+                for inner in entry["hooks"]:
+                    fix(inner)
+    return changed
+
+
+def replace_json_file(path, original, data):
+    """Back up path's original bytes to ``<name>.bak``, then atomically write data."""
+    backup = path.with_name(path.name + ".bak")
+    backup.write_bytes(original)
+    tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
+    try:
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return backup
+
+
+def repair_claude_settings(client):
+    """Repair a client's Claude settings file in place.
+
+    Flat hooks become Claude Code's nested format, and stale versioned Cellar
+    script paths in hook commands and ``permissions.allow`` are pointed at the
+    current script. No rule is added or removed and nothing else changes; the
+    original is kept as ``settings.json.bak`` and the file is replaced
+    atomically. Returns True if the file was rewritten. Never raises: problems
+    are a stderr warning.
     """
     path = client_dir(client) / ".claude" / "settings.json"
-    tmp = None
     try:
         if not path.is_file():
             return False
@@ -461,29 +519,55 @@ def repair_claude_settings(client):
             print("agentdeck: %s is not a settings object with a hooks object; left unchanged" % path,
                   file=sys.stderr)
             return False
-        if "hooks" not in data:
-            return False
-        hooks, changed = claude_hooks_from_flat(data["hooks"])
+        changed = False
+        if "hooks" in data:
+            data["hooks"], changed = claude_hooks_from_flat(data["hooks"])
+            changed = replace_stale_commands(data["hooks"]) or changed
+        allow = data.get("permissions", {}).get("allow") if isinstance(data.get("permissions"), dict) else None
+        if isinstance(allow, list):
+            for i, rule in enumerate(allow):
+                if isinstance(rule, str):
+                    allow[i], did = replace_stale_script(rule)
+                    changed = changed or did
         if not changed:
             return False
-        data["hooks"] = hooks
-        backup = path.with_name(path.name + ".bak")
-        backup.write_bytes(original)
-        tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, path)
-        tmp = None
-        print("agentdeck: repaired Claude hooks in %s (backup: %s)" % (path, backup), file=sys.stderr)
+        backup = replace_json_file(path, original, data)
+        print("agentdeck: repaired Claude settings in %s (backup: %s)" % (path, backup), file=sys.stderr)
         return True
     except Exception as exc:  # a launch must never fail because of the repair
         print("agentdeck: could not repair %s: %s" % (path, exc), file=sys.stderr)
         return False
-    finally:
-        if tmp is not None:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+
+
+def repair_copilot_hook_file(path):
+    """Point stale versioned Cellar paths in a Copilot hook file at the current script.
+
+    Only hook ``command`` text changes; a missing file is ignored and a
+    malformed one is left alone with a warning. Same backup and atomic write as
+    repair_claude_settings(). Returns True if the file was rewritten. Never
+    raises.
+    """
+    path = Path(path)
+    try:
+        if not path.is_file():
+            return False
+        original = path.read_bytes()
+        try:
+            data = json.loads(original.decode("utf-8"))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
+            print("agentdeck: %s is not a hook file with a hooks object; left unchanged" % path,
+                  file=sys.stderr)
+            return False
+        if not replace_stale_commands(data["hooks"]):
+            return False
+        backup = replace_json_file(path, original, data)
+        print("agentdeck: repaired Copilot hook paths in %s (backup: %s)" % (path, backup), file=sys.stderr)
+        return True
+    except Exception as exc:  # a launch must never fail because of the repair
+        print("agentdeck: could not repair %s: %s" % (path, exc), file=sys.stderr)
+        return False
 
 
 def copilot_home():
