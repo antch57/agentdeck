@@ -2,7 +2,7 @@
   "name": "agentdeck",
   "metadata": {
     "description": "AgentDeck orchestration for Copilot CLI and compatible agent clients.",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "owner": {
     "name": "antch57"
