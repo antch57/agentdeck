@@ -585,6 +585,82 @@ class ClaudeSessionTest(Base):
             "acme", agentdeck.normalize_hook_payload("acme", claude))))
 
 
+class RowKeepsResultAndNameTest(Base):
+    """fold(): a stopped row keeps its result, and a bind's subagent tag names its row."""
+
+    def setUp(self):
+        super().setUp()
+        self.ts = 1000.0
+
+    def ev(self, **e):
+        self.ts += 1
+        agentdeck.append("acme", dict(e, ts=self.ts))
+
+    def launch(self, header, description):
+        self.ev(type="launch", description=description, **agentdeck.parse_label(description, header))
+
+    def bind(self, aid, header, description):
+        self.ev(type="bind", agent=aid, parent="", description=description,
+                **agentdeck.parse_label(description, header))
+
+    def rows(self):
+        return {c["id"]: c for c in agentdeck.fold("acme")[0]}
+
+    def test_tool_event_after_stop_does_not_overwrite_the_result(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="stop", agent="x1", ok=True, kind="done", inferred=False,
+                result="task 1 committed", detail=[])
+        self.ev(type="tool", agent="x1", now="sending a helper: task 2")
+        c = self.rows()["x1"]
+        self.assertEqual((c["status"], c["now"]), ("done", "task 1 committed"))
+        self.assertEqual(c["feed"], [])
+
+    def test_bind_corrects_a_guessed_name(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")  # x2 starts first: gets delta's launch
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.bind("x1", one, "task 1")
+        self.bind("x2", two, "task 2")
+        rows = self.rows()
+        self.assertEqual((rows["x1"]["name"], rows["x1"]["task"]), ("delta", "task 1: a"))
+        self.assertEqual((rows["x2"]["name"], rows["x2"]["task"]), ("foxtrot", "task 2: b"))
+
+    def test_bind_renames_the_rows_cards(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="quiet", agent="x1", since=self.ts)
+        self.bind("x1", one, "task 1")
+        self.bind("x2", two, "task 2")
+        cards = [it for it in agentdeck.fold("acme")[1] if it.get("agent") == "x1"]
+        self.assertEqual([it["id"] for it in cards], ["delta"])
+
+    def test_bind_does_not_steal_a_running_name(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.launch("subagent: alpha / repo: api / change: c / task 2: b", "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")
+        self.bind("x2", "subagent: delta / repo: api / change: c / task 2: b", "task 2")
+        rows = self.rows()
+        self.assertEqual((rows["x1"]["name"], rows["x2"]["name"]), ("delta", "alpha"))
+
+    def test_bind_leaves_helper_names_alone(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="sublaunch", parent="x1", description="h", task="help")
+        self.ev(type="start", agent="h1", agent_type="")
+        self.ev(type="bind", agent="h1", parent="x1", description="h",
+                **agentdeck.parse_label("h", "subagent: foxtrot / repo: api / change: c / task: help"))
+        self.assertEqual(self.rows()["h1"]["name"], "delta II")
+
+
 class DispatcherTest(Base):
     def start(self, aid, header):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",

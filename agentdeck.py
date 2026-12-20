@@ -1674,6 +1674,37 @@ def fold(client):
         queue.remove(chosen)
         return chosen
 
+    def rename(c, name):
+        """A top-level row takes a new name; its helpers' names and its cards follow."""
+        old, c["name"] = c["name"], name
+        for x in subagent.values():
+            if x is not c and x.get("parent") and x["name"].startswith(old + " "):
+                top = x
+                while top.get("parent") in subagent:
+                    top = subagent[top["parent"]]
+                if top is c:
+                    x["name"] = name + x["name"][len(old):]
+        for it in items:
+            if it.get("agent") == c["id"]:
+                it["id"] = name
+
+    def claim(c):
+        """Give a top-level row the name its bind carried, unless another running row holds it.
+        A holder whose own bind asked for a different name was mislabelled (starts can arrive
+        out of launch order), so the two swap."""
+        want = c.get("want")
+        if not want or c["name"] == want:
+            return
+        holder = next((x for x in subagent.values() if x is not c and not x.get("parent")
+                       and x["status"] == "running" and x["name"] == want), None)
+        if holder is None:
+            rename(c, want)
+        elif holder.get("want") and holder["want"] != want:
+            mine = c["name"]
+            rename(c, want)
+            rename(holder, mine)
+            claim(holder)  # terminates: every swap satisfies one more row's bind
+
     for e in read_events(client):
         t = e.get("type")
         if t == "launch":
@@ -1722,6 +1753,8 @@ def fold(client):
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or agent_type,
                  "parent": boss["id"] if boss else "", "last": e["ts"]}
+            if lab.get("type") == "bind" and not boss and lab.get("subagent"):
+                c["want"] = lab["subagent"]  # an early bind already said who this is
             subagent[e["agent"]] = c
             touch(subagent, c, e["ts"])
             order.append(e["agent"])
@@ -1750,8 +1783,13 @@ def fold(client):
                 for it in items:
                     if it.get("agent") == c["id"]:
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
+                if not c.get("parent") and not e.get("parent") and e.get("subagent"):
+                    c["want"] = e["subagent"]  # the head's name for this row; helpers keep theirs
+                    claim(c)
         elif t == "tool" and e.get("agent") in subagent:
             c = subagent[e["agent"]]
+            if c["status"] != "running":
+                continue  # a late call must not overwrite a stopped row's result
             touch(subagent, c, e["ts"])
             c["now"] = e["now"]
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
