@@ -2928,5 +2928,85 @@ class LauncherNoSessionTest(Base):
         self.assertNotIn("--fresh", lines[0])
 
 
+class StablePathTest(Base):
+    """Generated script paths survive a Homebrew upgrade (Cellar -> opt)."""
+
+    def fake_brew(self, link=True):
+        prefix = self.root / "brew"
+        libexec = prefix / "Cellar" / "agentdeck" / "9.9.9" / "libexec"
+        libexec.mkdir(parents=True)
+        script = libexec / "agentdeck.py"
+        script.write_text("# fake\n")
+        if link:
+            (prefix / "opt").mkdir()
+            (prefix / "opt" / "agentdeck").symlink_to(Path("..") / "Cellar" / "agentdeck" / "9.9.9")
+        return prefix.resolve(), script.resolve()
+
+    def test_cellar_path_maps_to_opt(self):
+        prefix, script = self.fake_brew()
+        self.assertEqual(agentdeck.agentdeck_script(script),
+                         prefix / "opt" / "agentdeck" / "libexec" / "agentdeck.py")
+
+    def test_cellar_path_without_opt_link_is_unchanged(self):
+        prefix, script = self.fake_brew(link=False)
+        self.assertEqual(agentdeck.agentdeck_script(script), script)
+
+    def test_opt_link_to_other_version_is_unchanged(self):
+        prefix, script = self.fake_brew(link=False)
+        other = prefix / "Cellar" / "agentdeck" / "1.0.0" / "libexec"
+        other.mkdir(parents=True)
+        (other / "agentdeck.py").write_text("# other\n")
+        (prefix / "opt").mkdir()
+        (prefix / "opt" / "agentdeck").symlink_to(Path("..") / "Cellar" / "agentdeck" / "1.0.0")
+        self.assertEqual(agentdeck.agentdeck_script(script), script)
+
+    def test_checkout_path_is_unchanged(self):
+        checkout = self.root / "agentdeck"
+        checkout.mkdir()
+        script = checkout / "agentdeck.py"
+        script.write_text("# checkout\n")
+        self.assertEqual(agentdeck.agentdeck_script(script), script.resolve())
+
+    def test_default_is_this_checkout(self):
+        self.assertEqual(agentdeck.agentdeck_script(), AGENTDECK.resolve())
+
+    STABLE = Path("/stable-test-prefix/opt/agentdeck/libexec/agentdeck.py")
+
+    def assert_stable(self, text):
+        self.assertIn(str(self.STABLE), text)
+        self.assertNotIn(str(AGENTDECK.resolve()), text)
+
+    def test_hooks_permission_and_prompts_use_the_stable_path(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        ws_home = self.root / "workspaces"
+        os.environ["AGENTDECK_WORKSPACES"] = str(ws_home)
+        with patch.object(agentdeck, "agentdeck_script", return_value=self.STABLE):
+            self.assert_stable(json.dumps(agentdeck.profile_hooks("acme")))
+            home = self.root / "copilot-home"
+            self.assert_stable(agentdeck.install_copilot_hooks(home).read_text())
+            agentdeck.init_client("fresh")
+            settings = json.loads((agentdeck.client_dir("fresh") / ".claude" / "settings.json").read_text())
+            self.assertIn("Bash(python3 %s *)" % self.STABLE, settings["permissions"]["allow"])
+            self.assert_stable(json.dumps(settings))
+            self.assert_stable(agentdeck.role_prompt("fresh"))
+            for agent in json.loads(agentdeck.agents_json("fresh")).values():
+                self.assert_stable(agent["prompt"])
+            with patch.object(agentdeck, "review_session_due", return_value=True):
+                self.assert_stable(agentdeck.ledger_context("fresh"))
+
+    def test_self_edit_detection_sees_both_roots(self):
+        with patch.object(agentdeck, "agentdeck_script", return_value=self.STABLE):
+            self.assertFalse(agentdeck.edits_agentdeck(
+                "Bash", {"command": "python3 %s board acme" % self.STABLE}))
+            self.assertTrue(agentdeck.edits_agentdeck(
+                "Edit", {"file_path": "%s/agentdeck.py" % self.STABLE.parent}))
+            self.assertTrue(agentdeck.edits_agentdeck(
+                "Bash", {"command": "rm %s/AGENTDECK.md" % self.STABLE.parent}))
+            root = AGENTDECK.resolve().parent
+            self.assertFalse(agentdeck.edits_agentdeck(
+                "Bash", {"command": "python3 %s/agentdeck.py board acme" % root}))
+            self.assertTrue(agentdeck.edits_agentdeck("Edit", {"file_path": "%s/agentdeck.py" % root}))
+
+
 if __name__ == "__main__":
     unittest.main()

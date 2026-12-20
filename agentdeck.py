@@ -63,6 +63,28 @@ def root():
     return Path(os.environ.get("AGENTDECK_ROOT") or Path(__file__).resolve().parent)
 
 
+def agentdeck_script(path=None):
+    """The agentdeck.py path to write into hooks, permissions and prompts.
+
+    A Homebrew install runs from ``<prefix>/Cellar/agentdeck/<version>/...``,
+    which disappears on upgrade. When ``<prefix>/opt/agentdeck/...`` (Homebrew's
+    stable link) resolves to the same file, return that path instead. Any other
+    install path is returned resolved and unchanged.
+    """
+    resolved = Path(path or __file__).resolve()
+    parts = resolved.parts
+    for i in range(len(parts) - 3):
+        if parts[i] == "Cellar" and parts[i + 1] == "agentdeck":
+            stable = Path(*parts[:i]) / "opt" / "agentdeck" / Path(*parts[i + 3:])
+            try:
+                if stable.resolve() == resolved and stable.exists():
+                    return stable
+            except OSError:
+                pass
+            break
+    return resolved
+
+
 def config_path():
     """Find the optional global or checkout-local AgentDeck config."""
     explicit = os.environ.get("AGENTDECK_CONFIG")
@@ -281,7 +303,7 @@ def role_prompt(client):
     start = rules.index("## Lessons & Feedback")
     feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Copilot sub-agent feedback instructions", 1)
     feedback = feedback.replace("{client}", client).replace(
-        "{agentdeck}", str(Path(__file__).resolve()))
+        "{agentdeck}", str(agentdeck_script()))
     out.append("\n\n" + feedback)
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     if lessons:
@@ -372,7 +394,7 @@ def profile_hooks(client):
     Each event maps to a list of matcher groups, each with a ``hooks`` array of
     command entries. Copilot hooks are built by install_copilot_hooks().
     """
-    command = "python3 %s hook %s" % (Path(__file__).resolve(), client)
+    command = "python3 %s hook %s" % (agentdeck_script(), client)
 
     def group(matcher=None):
         entry = {"type": "command", "command": command, "timeout": 10}
@@ -477,7 +499,7 @@ def install_copilot_hooks(home=None):
     """Install the AgentDeck hook in the selected Copilot home."""
     destination = (home or copilot_home()) / "hooks" / "agentdeck.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    command = "python3 %s hook-auto" % str(Path(__file__).resolve())
+    command = "python3 %s hook-auto" % str(agentdeck_script())
     hooks = {event: [{"type": "command", "command": command,
                       **({"matcher": ".*"} if event == "PreToolUse" else {}),
                       "timeoutSec": 10}]
@@ -523,7 +545,7 @@ def init_client(client):
     """
     c = client_dir(client)
     c.mkdir(parents=True, exist_ok=True)
-    agentdeck = str(Path(__file__).resolve())
+    agentdeck = str(agentdeck_script())
     ws = workspace(client)
     harness = settings().get("harness") or "claude"
     files = {
@@ -1129,12 +1151,15 @@ def consume_head_authorization(client, tool, inp):
 
 def edits_agentdeck(tool, inp):
     """Is the head about to change AgentDeck's own files (anything beyond running agentdeck.py)?"""
-    root = str(Path(__file__).resolve().parent)
+    roots = {str(Path(__file__).resolve().parent), str(agentdeck_script().parent)}
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        return (inp.get("file_path") or inp.get("notebook_path") or "").startswith(root + "/")
+        target = inp.get("file_path") or inp.get("notebook_path") or ""
+        return any(target.startswith(r + "/") for r in roots)
     if tool == "Bash":
-        cmd = re.sub(r"python3\s+" + re.escape(root) + r"/agentdeck\.py\b", "", inp.get("command", ""))
-        return root in cmd
+        cmd = inp.get("command", "")
+        for r in roots:
+            cmd = re.sub(r"python3\s+" + re.escape(r) + r"/agentdeck\.py\b", "", cmd)
+        return any(r in cmd for r in roots)
     return False
 
 
@@ -1809,7 +1834,7 @@ def agents_json(client):
             agent["model"] = meta["model"]
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
-        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{agentdeck}", str(Path(__file__).resolve()))
+        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{agentdeck}", str(agentdeck_script()))
         lessons = lesson_context(client, (role, *TEAMS[role][1]))
         if lessons:
             agent["prompt"] += "\n\n" + lessons + "\n"
@@ -1913,7 +1938,7 @@ VOICE_REMINDER = ("Use a clear, calm, concise, and professional voice in every m
 
 
 def ledger_context(client, now=None):
-    agentdeck = Path(__file__).resolve()
+    agentdeck = agentdeck_script()
     empty = not any(not n["closed"] for n in load_ledger(client))
     fill = (" The ledger is empty: if this chat holds anything paused, waiting or promised, note it now." if empty else "")
     if review_session_due(client, now):
