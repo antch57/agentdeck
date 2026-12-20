@@ -1,6 +1,6 @@
 ---
 description: AgentDeck research group. Research, lookups and read-only checks with the client's connectors, git and the web.
-model: sonnet
+model: haiku
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: research

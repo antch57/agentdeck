@@ -190,6 +190,12 @@ JSON
 `workspaces` contains the client workspaces. A checkout-local
 `.agentdeck/config.json` is also supported.
 
+The global file only says where things live and holds personal defaults
+(personality, the harness for new clients). Everything that shapes how a
+client works (models, plugins, skills, connectors, harness) lives in that
+client's own `agentdeck.json`, so one client's choices never reach another
+client or your own `~/.claude` settings.
+
 Configuration precedence, from strongest to weakest, is:
 
 1. Per-client values in `<home>/<client>/agentdeck.json`.
@@ -209,8 +215,8 @@ The legacy global key `workspaces_dir` is accepted as an alias for
 | --- | --- | --- |
 | `home` | Directory containing client profiles and state | `<checkout>/clients` |
 | `workspaces` | Directory containing client workspaces | `~/da_lab/clients` |
-| `personality` | Built-in name or path to a Markdown personality file | `default` |
-| `harness` | Default harness adapter name | `claude` |
+| `personality` | Built-in name or path to a Markdown personality file (a client may set its own) | `default` |
+| `harness` | Harness adapter written into new clients | `claude` |
 | `harness_command` | Command template for non-Claude harnesses | unset |
 
 Paths may use `~`. These environment variables override the corresponding
@@ -358,7 +364,21 @@ Create or edit it after the client has been initialized:
   "connectors": ["slack"],
   "allowed_mcp_prefixes": [
     "mcp__slack__"
-  ]
+  ],
+  "models": {
+    "orchestrator": "sonnet",
+    "subagents": "sonnet",
+    "design": "opus",
+    "build": "opus",
+    "review": "opus",
+    "research": "haiku"
+  },
+  "plugins": {
+    "superpowers@claude-plugins-official": true
+  },
+  "skills": {
+    "pdf": "off"
+  }
 }
 ```
 
@@ -371,6 +391,26 @@ Create or edit it after the client has been initialized:
 | `desktop_notifications` | Enable desktop notifications for waiting cards | `true` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
+| `personality` | This client's personality, over the global one | global `personality` |
+| `models` | Model per role (Claude harness): `orchestrator` (the head agent), `subagents` (built-in agent types such as general-purpose), or any group name | each group's `model:` in `sub_agents/<group>/AGENT.md` |
+| `plugins` | Claude plugins on (`true`) or off (`false`) for this client only | superpowers on |
+| `skills` | Skills for this client only: `on`, `name-only`, `user-invocable-only` or `off` | all on |
+
+`models` takes an alias (`opus`, `sonnet`, `haiku`) or a full model id;
+`"default"` leaves the choice to Claude, even over a group's frontmatter. A
+role left out keeps its group default. See what each role runs on, and where
+that comes from, with:
+
+```sh
+python3 agentdeck.py models <client>
+```
+
+At launch AgentDeck writes `state/claude-settings.json`: the client's
+`.claude/settings.json` with `plugins`, `skills` and the `subagents` model
+layered on top, and passes it with `--settings`. It applies to that session
+only; `~/.claude/settings.json` is never edited. New Claude clients get every
+role, their installed plugins and an empty `skills` written out, ready to edit.
+Copilot clients ignore these three keys for now.
 
 The generated client directory contains the generic `AGENT.md` profile.
 For Copilot, the workspace receives `.mcp.json`, and AgentDeck's lifecycle
