@@ -1144,8 +1144,11 @@ def handle_hook(client, d):
         else:
             kind, result = "done", (lines[-1].strip() if lines else "finished")
         detail = [ln.strip()[:200] for ln in lines[-6:]]
-        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
-                        "result": result, "detail": detail})
+        stop = {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
+                "result": result, "detail": detail}
+        if isinstance(d.get("agent_transcript_path"), str) and d["agent_transcript_path"]:
+            stop["agent_transcript_path"] = d["agent_transcript_path"]
+        append(client, stop)
         subagent = {c["id"]: c for c in fold(client)[0]}
         c = subagent.get(aid, {})
         if c.get("parent") or (kind == "done" and not (c.get("repo") and c.get("change"))):
@@ -1477,6 +1480,128 @@ def free_names(client, role=None):
     used = {c["name"] for c in subagent if c["status"] == "running"} | {it["id"] for it in items}
     order = TEAMS[role][1] + EXTRAS if role in TEAMS else SUBAGENT_NAMES
     return [n for n in order if n not in used]
+
+
+# ---------- usage ----------
+
+
+USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def claude_config_dir():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def locate_transcript(agent_id, session_id=None):
+    """Find a subagent's transcript under the Claude config dir; None when there is none."""
+    aid = norm_id(agent_id)
+    if not aid or aid.startswith("copilot-") or any(ch in aid for ch in "/*?["):
+        return None
+    sid = str(session_id or "*")
+    if "/" in sid:
+        return None
+    pattern = claude_config_dir() / "projects" / "*" / (glob.escape(sid) if sid != "*" else "*")
+    hits = sorted(glob.glob(str(pattern / "subagents" / ("agent-%s.jsonl" % aid))))
+    return hits[0] if hits else None
+
+
+def read_transcript_usage(path):
+    """Total the four usage fields per model id, counting each message once."""
+    totals, seen = {}, set()
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            msg = row.get("message") if isinstance(row, dict) else None
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            counts = [v for v in (usage.get(k) for k in USAGE_FIELDS)
+                      if isinstance(v, int) and not isinstance(v, bool)]
+            key = msg.get("id") or row.get("requestId") or line.strip()
+            if not counts or key in seen:
+                continue
+            seen.add(key)
+            n = sum(counts)
+            model = str(msg.get("model") or "unknown")
+            totals[model] = totals.get(model, 0) + n
+    return totals
+
+
+def usage_cache_file(client):
+    return state_dir(client) / "usage.json"
+
+
+def load_usage_cache(client):
+    try:
+        data = json.loads(usage_cache_file(client).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_usage_cache(client, data):
+    tmp = usage_cache_file(client).with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(usage_cache_file(client))
+
+
+def transcript_tokens(path, cache):
+    """Tokens by model for one transcript, via the size+mtime cache; None when unreadable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    hit = cache.get(path)
+    if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime \
+            and isinstance(hit.get("tokens_by_model"), dict):
+        return hit["tokens_by_model"]
+    try:
+        tokens = read_transcript_usage(path)
+    except OSError:
+        return None
+    cache[path] = {"size": st.st_size, "mtime": st.st_mtime, "tokens_by_model": tokens}
+    return tokens
+
+
+def collect_usage(client, events=None):
+    """{agent_id: {model: tokens}} for every recorded subagent; None where no transcript is found."""
+    events = read_events(client) if events is None else events
+    sessions, recorded, order = {}, {}, []
+    for e in events:
+        aid = e.get("agent")
+        if e.get("type") not in ("start", "stop") or not aid:
+            continue
+        if aid not in sessions:
+            sessions[aid] = None
+            order.append(aid)
+        if e["type"] == "start" and e.get("session_id"):
+            sessions[aid] = e["session_id"]
+        if e["type"] == "stop" and isinstance(e.get("agent_transcript_path"), str):
+            recorded[aid] = e["agent_transcript_path"]
+    cache = load_usage_cache(client)
+    before = json.dumps(cache, sort_keys=True)
+    located = cache.get("_located") if isinstance(cache.get("_located"), dict) else {}
+    out = {}
+    for aid in order:
+        path = recorded.get(aid)
+        if not path or not os.path.isfile(path):
+            path = located.get(aid)
+            if not path or not os.path.isfile(path):
+                path = locate_transcript(aid, sessions[aid])
+                if path:
+                    located[aid] = path
+        out[aid] = transcript_tokens(path, cache) if path else None
+    if located:
+        cache["_located"] = located
+    if json.dumps(cache, sort_keys=True) != before:
+        try:
+            save_usage_cache(client, cache)
+        except OSError:
+            pass
+    return out
 
 
 # ---------- subagent roles (custom agent types) ----------

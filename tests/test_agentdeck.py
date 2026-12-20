@@ -2047,6 +2047,121 @@ class RenderTest(Base):
         self.assertEqual(agentdeck.parse_mcp_list(out),
                          {"atlassian": "ok", "claude.ai Slack": "auth", "datadog": "down"})
 
+def usage_line(mid, model="claude-sonnet-4-5", inp=0, cw=0, cr=0, out=0, **extra):
+    msg = {"id": mid, "model": model, "role": "assistant",
+           "usage": {"input_tokens": inp, "cache_creation_input_tokens": cw,
+                     "cache_read_input_tokens": cr, "output_tokens": out}}
+    if mid is None:
+        del msg["id"]
+    return json.dumps(dict({"type": "assistant", "message": msg}, **extra))
+
+
+class UsageCollectTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.claude = self.root / "claude"
+        self.claude.mkdir()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude)
+
+    def tearDown(self):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        super().tearDown()
+
+    def transcript(self, name, lines):
+        p = self.root / name
+        p.write_text("\n".join(lines) + "\n")
+        return p
+
+    def test_stop_event_keeps_harness_transcript_path(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "build"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "agent_transcript_path": "/tmp/t/agent-a1.jsonl",
+                             "last_assistant_message": "RESULT: done - ok"})
+        stops = [e for e in agentdeck.read_events("acme") if e["type"] == "stop" and e["agent"] == "a1"]
+        self.assertEqual(stops[-1]["agent_transcript_path"], "/tmp/t/agent-a1.jsonl")
+
+    def test_stop_event_without_path_has_no_path_field(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "last_assistant_message": "RESULT: done - ok"})
+        stop = [e for e in agentdeck.read_events("acme") if e["type"] == "stop"][-1]
+        self.assertNotIn("agent_transcript_path", stop)
+
+    def test_transcript_found_by_session_id_when_no_path_recorded(self):
+        d = self.claude / "projects" / "x" / "s9" / "subagents"
+        d.mkdir(parents=True)
+        (d / "agent-a2.jsonl").write_text(usage_line("m1", inp=5, out=7) + "\n")
+        agentdeck.append("acme", {"type": "start", "agent": "a2", "agent_type": "build", "session_id": "s9"})
+        self.assertEqual(agentdeck.locate_transcript("a2", "s9"), str(d / "agent-a2.jsonl"))
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a2": {"claude-sonnet-4-5": 12}})
+
+    def test_recorded_path_wins_over_located(self):
+        d = self.claude / "projects" / "x" / "s9" / "subagents"
+        d.mkdir(parents=True)
+        (d / "agent-a3.jsonl").write_text(usage_line("m1", out=1) + "\n")
+        rec = self.transcript("rec.jsonl", [usage_line("m1", model="claude-opus-4-1", out=9)])
+        agentdeck.append("acme", {"type": "start", "agent": "a3", "session_id": "s9"})
+        agentdeck.append("acme", {"type": "stop", "agent": "a3", "agent_transcript_path": str(rec)})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a3": {"claude-opus-4-1": 9}})
+
+    def test_repeated_message_lines_count_once(self):
+        m1 = usage_line("m1", inp=2, cw=100, cr=50, out=10)
+        t = self.transcript("t.jsonl", [m1, m1, m1, usage_line("m2", inp=1, out=5),
+                                        json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}})])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 168})
+
+    def test_tokens_split_per_model(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10),
+                                        usage_line("m2", model="claude-haiku-4-5", inp=3)])
+        self.assertEqual(agentdeck.read_transcript_usage(t),
+                         {"claude-sonnet-4-5": 10, "claude-haiku-4-5": 3})
+
+    def test_id_fallbacks_request_id_then_line(self):
+        t = self.transcript("t.jsonl", [usage_line(None, out=4, requestId="r1"),
+                                        usage_line(None, out=4, requestId="r1"),
+                                        usage_line(None, out=6), usage_line(None, out=7)])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 17})
+
+    def test_malformed_lines_are_skipped(self):
+        t = self.transcript("t.jsonl", ["{not json", "[1, 2]", json.dumps({"message": "x"}),
+                                        json.dumps({"message": {"id": "z", "usage": {"input_tokens": "lots"}}}),
+                                        usage_line("m1", inp=5, out=15)])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 20})
+
+    def test_missing_transcript_means_unknown_usage(self):
+        agentdeck.append("acme", {"type": "start", "agent": "copilot-1", "agent_type": "qa"})
+        agentdeck.append("acme", {"type": "start", "agent": "a4", "agent_type": "qa", "session_id": "s1"})
+        agentdeck.append("acme", {"type": "stop", "agent": "a5", "agent_transcript_path": str(self.root / "gone")})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"copilot-1": None, "a4": None, "a5": None})
+
+    def test_unchanged_transcript_is_not_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        first = agentdeck.collect_usage("acme")
+        self.assertTrue((self.client / "state" / "usage.json").exists())
+        with patch.object(agentdeck, "read_transcript_usage", wraps=agentdeck.read_transcript_usage) as rd:
+            again = agentdeck.collect_usage("acme")
+        rd.assert_not_called()
+        self.assertEqual(first, again)
+        self.assertEqual(again, {"a1": {"claude-sonnet-4-5": 10}})
+
+    def test_grown_transcript_is_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        agentdeck.collect_usage("acme")
+        with open(t, "a") as f:
+            f.write(usage_line("m2", inp=5) + "\n")
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 15}})
+
+    def test_corrupt_or_deleted_cache_costs_only_a_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        cache = self.client / "state" / "usage.json"
+        cache.write_text("{broken")
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        cache.unlink()
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+
 
 if __name__ == "__main__":
     unittest.main()
