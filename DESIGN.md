@@ -547,8 +547,8 @@ code line together.
   makes the branch and worktree himself instead of sending subagent.
 - Each group sets its model with the `model:` frontmatter in
   sub_agents/<group>/AGENT.md. Opus only for heavy-logic groups: opus for
-  design, review, security; sonnet for build, qa, integrations, triage,
-  research; haiku for documentation, release.
+  design, review, security; sonnet for everyone else (build, qa,
+  integrations, triage, research, documentation, release).
 - Copilot agent files (`ensure_copilot_agents()`) don't carry the model yet:
   the Copilot model ids aren't verified.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
