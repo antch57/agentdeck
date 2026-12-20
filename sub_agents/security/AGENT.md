@@ -1,5 +1,6 @@
 ---
 description: AgentDeck security group. Identifies exploitable security risks and practical mitigations.
+model: opus
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: security

@@ -1,5 +1,6 @@
 ---
 description: AgentDeck documentation group. Produces accurate, approachable user and developer documentation.
+model: haiku
 ---
 # Role: documentation
 
