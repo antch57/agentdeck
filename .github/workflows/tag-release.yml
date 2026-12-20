@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  actions: write  # to dispatch release.yml for the new tag
 
 jobs:
   tag:
