@@ -507,6 +507,71 @@ class HookFlowTest(Base):
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
 
+class ClaudeSessionTest(Base):
+    """Claude sends session_id and transcript_path on every hook, head and sub-agent alike."""
+
+    SESSION = "S"
+
+    def claude(self, payload):
+        return run_hook(self.root, dict(payload, session_id=self.SESSION,
+                                        transcript_path="/tmp/claude/%s.jsonl" % self.SESSION))
+
+    def launch(self, header, description="task"):
+        return self.claude({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                            "tool_input": {"description": description, "prompt": header + "\n..."}})
+
+    def start(self, aid):
+        self.claude({"hook_event_name": "SubagentStart", "agent_id": aid, "agent_type": "build"})
+
+    def events(self):
+        return agentdeck.read_events("acme")
+
+    def test_head_launch_after_subagent_started_is_a_launch(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.start("x1")
+        before = len(self.events())
+        self.launch("subagent: foxtrot / repo: api / change: c / task 2: b", "task 2")
+        new = self.events()[before:]
+        self.assertEqual([e["type"] for e in new if e["type"] in ("launch", "sublaunch")], ["launch"])
+        self.assertEqual([e for e in new if e["type"] == "tool" and e.get("agent") == "x1"], [])
+
+    def test_head_call_before_any_subagent_gets_no_synthetic_id(self):
+        self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                     "tool_input": {"command": "ls"}})
+        synthetic = [e for e in self.events()
+                     if str(e.get("agent", "")).startswith("copilot-")]
+        self.assertEqual(synthetic, [])
+
+    def test_head_outside_action_asks_instead_of_being_blocked(self):
+        self.start("x1")
+        push = "git" + " push"
+        out = self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": push + " origin main"}})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual([e for e in self.events() if e["type"] == "blocked"], [])
+
+    def test_head_launches_do_not_count_toward_subagent_helper_limit(self):
+        self.start("x1")
+        for n in range(1, 5):
+            out = self.claude({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                               "tool_input": {"description": "task %d" % n, "subagent_type": "build",
+                                              "prompt": "subagent: delta / repo: api / change: c / "
+                                                        "task %d: t%d\n..." % (n, n)}})
+            decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else ""
+            self.assertNotEqual(decision, "deny", "launch %d was denied" % n)
+        self.assertEqual(len([e for e in self.events() if e["type"] == "launch"]), 4)
+
+    def test_subagent_tool_calls_still_reach_their_row(self):
+        self.start("x1")
+        self.start("x2")
+        self.claude({"hook_event_name": "PreToolUse", "agent_id": "x2", "tool_name": "Bash",
+                     "tool_input": {"command": "pytest"}})
+        tools = [e for e in self.events() if e["type"] == "tool"]
+        self.assertEqual([e["agent"] for e in tools], ["x2"])
+        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
+        self.assertIn("pytest", rows["x2"]["now"])
+
+
 class DispatcherTest(Base):
     def start(self, aid, header):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
