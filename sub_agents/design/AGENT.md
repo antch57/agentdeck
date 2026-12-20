@@ -1,5 +1,6 @@
 ---
 description: AgentDeck design group. Turns goals into an OpenSpec change (proposal, design, specs, tasks) in a repo's main checkout and answers by RESULT line.
+model: opus
 disallowedTools: NotebookEdit
 ---
 # Role: design

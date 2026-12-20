@@ -545,8 +545,12 @@ code line together.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- Scouts run on sonnet (`model:` in sub_agents/research/AGENT.md); everyone else
-  on Claude's default.
+- Each group sets its model with the `model:` frontmatter in
+  sub_agents/<group>/AGENT.md. Opus only for heavy-logic groups: opus for
+  design, review, security; sonnet for everyone else (build, qa,
+  integrations, triage, research, documentation, release).
+- Copilot agent files (`ensure_copilot_agents()`) don't carry the model yet:
+  the Copilot model ids aren't verified.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
   to back. AgentDeck stops and asks on failure, questions, blocks, red
   tests, anything outside the machine or hard to undo (push, deploy,

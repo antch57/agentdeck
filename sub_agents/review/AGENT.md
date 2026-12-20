@@ -1,5 +1,6 @@
 ---
 description: AgentDeck review group. Reviews code or a branch, read-only, and reports findings ranked by severity.
+model: opus
 disallowedTools: Edit, Write, NotebookEdit, MultiEdit
 ---
 # Role: review

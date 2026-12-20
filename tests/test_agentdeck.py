@@ -1571,12 +1571,17 @@ class SetupTest(Base):
         self.assertIn("feat/x-thing", g("branch", "--list").stdout)
         self.assertEqual(agentdeck.setup_worktree("acme", "p1", "api", "feat/x-thing", "main"), str(wt))
 
-    def test_scouts_run_on_a_faster_model_and_spec_writes_a_brief(self):
+    def test_every_group_runs_on_its_expected_model(self):
+        expected = {"design": "opus", "review": "opus", "security": "opus",
+                    "build": "sonnet", "qa": "sonnet", "integrations": "sonnet",
+                    "triage": "sonnet", "research": "sonnet",
+                    "documentation": "sonnet", "release": "sonnet"}
+        self.assertEqual(set(expected), set(agentdeck.TEAMS))
         agents = json.loads(agentdeck.agents_json("acme"))
-        self.assertEqual(agents["research"]["model"], "sonnet")
-        self.assertNotIn("model", agents["build"])
-        self.assertNotIn("model", agents["review"])
-        self.assertNotIn("model", agents["security"])
+        self.assertEqual({role: agent.get("model") for role, agent in agents.items()}, expected)
+
+    def test_spec_writes_a_brief(self):
+        agents = json.loads(agentdeck.agents_json("acme"))
         self.assertIn("brief.md", agents["design"]["prompt"])
         self.assertIn("brief.md", agents["build"]["prompt"])
         self.assertIn("at most 3 helpers", agents["build"]["prompt"])

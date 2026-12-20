@@ -1,5 +1,6 @@
 ---
 description: AgentDeck build group. Builds exactly one tasks.md task in its worktree, test first, and makes one commit.
+model: sonnet
 ---
 # Role: build
 
