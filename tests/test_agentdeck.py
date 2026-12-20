@@ -680,7 +680,8 @@ class NewClientTest(Base):
         self.assertIn("You are a dispatcher", text)
         self.assertIn("The feedback round, before your RESULT line", text)
         self.assertIn("feedback_items foobar", text)
-        self.assertIn("calm, capable, lightly playful", text)
+        self.assertIn("Relaxed, sharp, and lightly playful", text)
+        self.assertIn("## Technical style", text)
         self.assertNotIn("@/", text)
 
     def test_personality_can_be_selected_from_a_custom_file(self):
@@ -3463,6 +3464,70 @@ class ClientConfigTest(Base):
             self.assertEqual(agentdeck.personality_name("acme"), "default")
         finally:
             os.environ.pop("AGENTDECK_PERSONALITY")
+
+
+class StyleSplitTest(Base):
+    """Technical style (git, lint, PR conventions) is per client and separate from personality."""
+
+    def set_profile(self, **extra):
+        data = json.loads((self.client / "agentdeck.json").read_text())
+        data.update(extra)
+        (self.client / "agentdeck.json").write_text(json.dumps(data))
+
+    def build_prompt(self):
+        return json.loads(agentdeck.agents_json("acme"))["build"]["prompt"]
+
+    def test_groups_get_the_conventional_style_by_default(self):
+        prompt = self.build_prompt()
+        self.assertIn("## Technical style", prompt)
+        self.assertIn("Conventional Commit titles", prompt)
+        self.assertLess(prompt.index("## Technical style"), prompt.index("## Active personality"))
+
+    def test_commit_rules_live_only_in_the_style(self):
+        root = Path(agentdeck.__file__).resolve().parent
+        for f in ("sub_agents/build/AGENT.md", "sub_agents/build/GUIDE.md", "sub_agents/review/GUIDE.md"):
+            text = (root / f).read_text()
+            self.assertNotIn("Allowed types", text, f)
+            self.assertNotIn("Co-authored-by", text, f)
+
+    def test_copilot_trailer_only_for_copilot(self):
+        self.set_profile(harness="claude")
+        self.assertNotIn("Co-authored-by: Copilot", self.build_prompt())
+        self.assertIn("co-author trailer the harness adds", self.build_prompt())
+        self.set_profile(harness="copilot")
+        self.assertIn("Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
+                      self.build_prompt())
+
+    def test_client_style_file_and_style_md_are_used(self):
+        own = self.root / "house.md"
+        own.write_text("# House\n\n- Tabs only.\n{coauthor}\n")
+        self.set_profile(style=str(own))
+        (self.client / "STYLE.md").write_text("# acme\n\n%s\n\n- Branches start with ACME-123.\n"
+                                              % agentdeck.STYLE_PLACEHOLDER)
+        text = agentdeck.style_text("acme")
+        self.assertIn("- Tabs only.", text)
+        self.assertNotIn("Conventional Commit", text)
+        self.assertIn("## acme conventions (these win over the above)", text)
+        self.assertIn("ACME-123", text)
+        self.assertNotIn("# acme\n", text)
+
+    def test_empty_style_md_adds_nothing(self):
+        agentdeck.init_client("fresh")
+        self.assertTrue((agentdeck.client_dir("fresh") / "STYLE.md").exists())
+        self.assertEqual(agentdeck.config("fresh")["style"], "conventional")
+        self.assertNotIn("conventions (these win", agentdeck.style_text("fresh"))
+
+    def test_unknown_style_is_a_clear_error(self):
+        self.set_profile(style="nope")
+        with self.assertRaisesRegex(RuntimeError, "style not found: nope.md"):
+            agentdeck.style_text("acme")
+
+    def test_personalities_are_voice_only(self):
+        root = Path(agentdeck.__file__).resolve().parent / "personalities"
+        for f in root.glob("*.md"):
+            text = f.read_text().lower()
+            for word in ("commit", "branch", "lint", "delegate", "verification"):
+                self.assertNotIn(word, text, "%s mentions %s" % (f.name, word))
 
 
 if __name__ == "__main__":

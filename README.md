@@ -231,9 +231,10 @@ AGENTDECK_PERSONALITY=focused
 
 ## Choose a personality
 
-The default personality is normal, chill, and lightly playful. It keeps facts,
-approvals, blockers, and verification precise while making day-to-day work
-feel less stiff.
+A personality is voice and tone only: how AgentDeck talks, not what it does.
+Git, lint and pull-request conventions are the client's
+[technical style](#technical-style), kept separate so a personality never bends
+them. The default personality is relaxed, sharp, and lightly playful.
 
 Use a built-in preset:
 
@@ -247,22 +248,38 @@ agentdeck personality use playful
 Create your own Markdown personality:
 
 ```sh
-agentdeck personality create my-style
-$EDITOR ~/.agentdeck/personalities/my-style.md
-agentdeck personality use my-style
+agentdeck personality create my-voice
+$EDITOR ~/.agentdeck/personalities/my-voice.md
+agentdeck personality use my-voice
 ```
 
 Install a community or shared preset from a local Markdown file:
 
 ```sh
-agentdeck personality install ~/Downloads/team-style.md
-agentdeck personality use team-style
+agentdeck personality install ~/Downloads/team-voice.md
+agentdeck personality use team-voice
 ```
 
 Personality files shape the tone of every interaction, including safety
 boundaries, approval requests, group handoffs, blockers, and evidence reports.
 They can change how those rules are explained, but not whether the rules
 apply or whether facts must be verified.
+
+## Technical style
+
+The technical style holds the conventions every build, review and design
+follows: branch names, commit titles and trailers, linters and formatters,
+pull-request titles and summaries. It is set per client:
+
+- `style` in the client's `agentdeck.json` names the base: a built-in
+  (`conventional`, in `styles/`), a file in `~/.agentdeck/styles/`, or a path.
+- The client's own `STYLE.md` (created with the client) adds its specifics,
+  such as ticket keys in branch names or the lint command, and wins over the
+  base.
+
+Harness trailers are filled in for you: a Copilot client is told to keep the
+`Co-authored-by: Copilot` trailer, other harnesses to keep whatever trailer
+they add.
 
 ## Start AgentDeck
 
@@ -399,7 +416,8 @@ Create or edit it after the client has been initialized:
 | `desktop_notifications` | Enable desktop notifications for waiting cards | `true` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
-| `personality` | This client's personality, over the global one | global `personality` |
+| `personality` | This client's personality (voice only), over the global one | global `personality` |
+| `style` | This client's technical style; its `STYLE.md` adds to it | `conventional` |
 | `models` | Model per role (Claude harness): `orchestrator` (the head agent), `subagents` (built-in agent types such as general-purpose), or any group name | each group's `model:` in `sub_agents/<group>/AGENT.md` |
 | `plugins` | Claude plugins on (`true`) or off (`false`) for this client only | superpowers on |
 | `skills` | Skills for this client only: `on`, `name-only`, `user-invocable-only` or `off` | all on |

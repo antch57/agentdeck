@@ -29,8 +29,9 @@ changes.
   build reads before starting, at most about 40 lines:
   - **Test:** the exact command for the full suite and for one test
     file, and the baseline (tests and assertions passing today).
-  - **House style:** indentation, naming, file layout, the commit
-    format, anything the repo's linters enforce.
+  - **House style:** start from the Technical style section below, then
+    add what this repo enforces: indentation, naming, file layout, the
+    lint and format commands.
   - **Key files:** the files and classes the tasks touch, one line each.
   - **Gotchas:** what will trip a build (setup steps, env vars, mocks,
     slow tests, things not to touch).

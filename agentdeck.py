@@ -151,6 +151,47 @@ def personality_text(client=None):
     return text.strip()
 
 
+# ---------- technical style (per client) ----------
+#
+# Personality is voice only. Conventions for branches, commits, trailers,
+# linters and pull requests are the technical style, chosen per client: its
+# agentdeck.json `style` (a built-in name or a path) plus its own STYLE.md.
+
+BUILTIN_STYLES = Path(__file__).resolve().parent / "styles"
+USER_STYLES = Path.home() / ".agentdeck" / "styles"
+DEFAULT_STYLE = "conventional"
+# The co-author trailer a harness requires on every commit, if any.
+HARNESS_TRAILERS = {"copilot": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"}
+STYLE_PLACEHOLDER = "<!-- AgentDeck: add this client's conventions below. -->"
+
+
+def style_path(name):
+    candidate = Path(os.path.expanduser(name))
+    if candidate.is_file():
+        return candidate
+    if candidate.suffix != ".md":
+        name += ".md"
+    for directory in (USER_STYLES, BUILTIN_STYLES):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError("style not found: %s (built-in: %s)" % (
+        name, ", ".join(sorted(p.stem for p in BUILTIN_STYLES.glob("*.md")))))
+
+
+def style_text(client):
+    """The client's technical style: its chosen style file plus its own STYLE.md."""
+    text = style_path(config(client).get("style") or DEFAULT_STYLE).read_text().strip()
+    trailer = HARNESS_TRAILERS.get(harness_name(client))
+    text = text.replace("{coauthor}", "- Keep the `%s` trailer on every commit." % trailer if trailer
+                        else "- Keep any co-author trailer the harness adds.")
+    own = client_dir(client) / "STYLE.md"
+    extra = own.read_text().split(STYLE_PLACEHOLDER, 1)[-1].strip() if own.exists() else ""
+    if extra:
+        text += "\n\n## %s conventions (these win over the above)\n\n%s" % (client, extra)
+    return text
+
+
 def available_personalities():
     names = set()
     for directory in (BUILTIN_PERSONALITIES, USER_PERSONALITIES):
@@ -289,9 +330,21 @@ specs in progress. Then ask what he wants to work on.
 - Workspace: `{workspace}/`.
 - Connectors: none yet. Add them to this folder's
   `.mcp.json` and `agentdeck.json`.
-- Ticket keys, branch and commit formats: not set yet; ask Anthony.
+- Ticket keys, branch and commit formats, lint commands: in this folder's
+  `STYLE.md` (the Technical style section); ask Anthony for anything missing.
 
 @{agentdeck}/AGENTDECK.md
+"""
+
+
+NEW_CLIENT_STYLE = """# {client} technical style
+
+The client's own conventions, added to the `style` named in agentdeck.json and
+winning over it. Write rules, not tone: tone is the personality's job.
+Examples: ticket keys in branch names, a commit footer, lint and format
+commands, files never to touch.
+
+{placeholder}
 """
 
 
@@ -315,7 +368,8 @@ def role_prompt(client):
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     if lessons:
         out.append("\n\n" + lessons)
-    return "\n".join(out) + "\n\n## Active personality\n\n" + personality_text(client) + "\n"
+    return ("\n".join(out) + "\n\n## Technical style\n\n" + style_text(client)
+            + "\n\n## Active personality\n\n" + personality_text(client) + "\n")
 
 
 def harness_name(client):
@@ -721,7 +775,7 @@ def init_client(client):
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
     harness = settings().get("harness") or "claude"
-    profile = {"harness": harness, "quiet_minutes": 10,
+    profile = {"harness": harness, "quiet_minutes": 10, "style": DEFAULT_STYLE,
                "connectors": [], "allowed_mcp_prefixes": []}
     if harness == "claude":
         # Written out in full so every choice is visible and editable per client.
@@ -762,6 +816,9 @@ def init_client(client):
                     "additionalDirectories": [ws]},
                 "hooks": profile_hooks(client)
             }, indent=2) + "\n")
+    style = c / "STYLE.md"
+    if not style.exists():
+        style.write_text(NEW_CLIENT_STYLE.format(client=client, placeholder=STYLE_PLACEHOLDER))
     md = c / "AGENT.md"
     if not md.exists():
         md.write_text(NEW_CLIENT_MD.format(client=client, workspace=ws, agentdeck=Path(agentdeck).parent))
@@ -2012,6 +2069,7 @@ def agents_json(client):
     d = Path(__file__).resolve().parent / "sub_agents"
     rules = (d / "RULES.md").read_text()
     personality = personality_text(client)
+    style = style_text(client)
     teams = "\n".join("- %s (%s): %s. %s" % (t, role, ", ".join(names), att)
                       for role, (t, names, att) in TEAMS.items())
     chosen = client_models(client)
@@ -2022,6 +2080,7 @@ def agents_json(client):
         agent = {"description": meta["description"],
                  "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
                  + rules.strip() + "\n\n## The groups\n\n" + teams
+                 + "\n\n## Technical style\n\n" + style
                  + "\n\n## Active personality\n\n" + personality + "\n"}
         model = chosen[role] if role in chosen else meta.get("model")
         if model and model != "default":

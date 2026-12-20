@@ -551,6 +551,12 @@ code line together.
   release. A client overrides any of them, plus `orchestrator` (head agent,
   `claude --model`) and `subagents` (built-in agent types, via
   CLAUDE_CODE_SUBAGENT_MODEL), in its agentdeck.json `models`.
+- Personality vs technical style: personalities/*.md are voice only. Branch,
+  commit, trailer, lint and PR conventions live in styles/<name>.md, picked
+  per client (`style` in agentdeck.json, default conventional) plus the
+  client's STYLE.md. Both go into every group prompt and the head prompt,
+  style first. The Copilot co-author trailer is added only for Copilot
+  clients (HARNESS_TRAILERS).
 - Per-client, not global: models, plugins and skills live only in the
   client's agentdeck.json. At launch they are layered over the client's
   .claude/settings.json into state/claude-settings.json and passed with
