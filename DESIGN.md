@@ -545,10 +545,17 @@ code line together.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- Each group sets its model with the `model:` frontmatter in
-  sub_agents/<group>/AGENT.md. Opus only for heavy-logic groups: opus for
-  design, review, security; sonnet for everyone else (build, qa,
-  integrations, triage, research, documentation, release).
+- Each group's default model is the `model:` frontmatter in
+  sub_agents/<group>/AGENT.md: opus for design, build, review, security;
+  haiku for research; sonnet for qa, integrations, triage, documentation,
+  release. A client overrides any of them, plus `orchestrator` (head agent,
+  `claude --model`) and `subagents` (built-in agent types, via
+  CLAUDE_CODE_SUBAGENT_MODEL), in its agentdeck.json `models`.
+- Per-client, not global: models, plugins and skills live only in the
+  client's agentdeck.json. At launch they are layered over the client's
+  .claude/settings.json into state/claude-settings.json and passed with
+  `--settings`, so ~/.claude/settings.json is never touched. The global
+  config keeps paths and personal defaults (personality) only.
 - Copilot agent files (`ensure_copilot_agents()`) don't carry the model yet:
   the Copilot model ids aren't verified.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back
