@@ -571,6 +571,19 @@ class ClaudeSessionTest(Base):
         rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
         self.assertIn("pytest", rows["x2"]["now"])
 
+    def test_shape_detection_survives_double_normalization(self):
+        copilot = {"sessionId": "s1", "agentType": "build"}
+        claude = {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                  "transcript_path": "/tmp/claude/S.jsonl", "tool_name": "Bash",
+                  "tool_input": {"command": "ls"}}
+        for payload, expected in ((copilot, True), (claude, False)):
+            once = agentdeck.normalize_hook_payload("acme", payload)
+            twice = agentdeck.normalize_hook_payload("acme", once)
+            self.assertEqual(agentdeck.is_copilot_payload(once), expected)
+            self.assertEqual(agentdeck.is_copilot_payload(twice), expected)
+        self.assertFalse(agentdeck.lifecycle_id(agentdeck.normalize_hook_payload(
+            "acme", agentdeck.normalize_hook_payload("acme", claude))))
+
 
 class DispatcherTest(Base):
     def start(self, aid, header):

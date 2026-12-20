@@ -984,6 +984,19 @@ def _agent_for_session(client, session_id):
     return ""
 
 
+COPILOT_KEYS = ("toolCalls", "toolName", "toolArgs", "sessionId", "hookEventName",
+                "agentType", "lastAssistantMessage", "_copilot")
+
+
+def is_copilot_payload(d):
+    """True for a Copilot hook envelope; Claude's snake_case payloads never match.
+
+    Normalization keeps the original keys, so the answer is the same after a
+    second pass (main() and handle_hook() both normalize).
+    """
+    return isinstance(d, dict) and any(key in d for key in COPILOT_KEYS)
+
+
 def normalize_hook_payload(client, payload):
     """Translate Copilot hook envelopes into the Claude-shaped hook contract."""
     if not isinstance(payload, dict):
@@ -1047,7 +1060,9 @@ def normalize_hook_payload(client, payload):
             d["hook_event_name"] = "SubagentStop"
         elif d.get("agentType") or d.get("agent_type"):
             d["hook_event_name"] = "SubagentStart"
-    session_id = _session_id(d)
+    # Claude shares one session_id between the head and its sub-agents, so the
+    # session fallback would pin head calls on a sub-agent: Copilot only.
+    session_id = _session_id(d) if is_copilot_payload(d) else ""
     if session_id and not lifecycle_id(d):
         known = _agent_for_session(client, session_id)
         if known:
@@ -1099,7 +1114,7 @@ def correlate_lifecycle_id(client, payload, event):
     found = lifecycle_id(payload)
     if found:
         return found
-    session_id = _session_id(payload)
+    session_id = _session_id(payload) if is_copilot_payload(payload) else ""
     if session_id:
         found = _agent_for_session(client, session_id)
         if found:
@@ -1493,7 +1508,8 @@ def handle_hook(client, d):
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
     if (not aid and ev in ("PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop")
-            and (ev == "SubagentStop" or lifecycle_id(d) or _session_id(d))):
+            and (ev == "SubagentStop" or lifecycle_id(d)
+                 or (is_copilot_payload(d) and _session_id(d)))):
         aid = correlate_lifecycle_id(client, d, "start" if ev == "SubagentStart" else
                                      "stop" if ev == "SubagentStop" else "")
     if ev == "SubagentStop" and not aid:
