@@ -32,14 +32,14 @@ if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
 if [ "$1" = personality ]; then exec $AGENTDECK personality "${@:2}"; fi
 client="$1"; shift
 cdir="$PROFILE_HOME/$client"
-if [ ! -f "$cdir/agentdeck.json" ]; then
+if [ ! -f "$cdir/agentdeck.settings.json" ]; then
   ws="$WORKSPACES_HOME/$client"
   if [ ! -d "$ws" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
   $AGENTDECK init "$client" >/dev/null
   echo "New client '$client': made a default profile (superpowers only, no connectors)."
-  echo "Add connectors in $cdir/.mcp.json and agentdeck.json when you need them."
+  echo "Add connectors in $cdir/.mcp.json and agentdeck.settings.json when you need them."
 fi
 # Closing the window cuts off any sub-agents still out: say who, and ask first.
 confirm_close() {

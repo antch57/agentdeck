@@ -1,5 +1,5 @@
 clients/*/state/
-clients/*/agentdeck.json
+clients/*/agentdeck.settings.json
 clients/*/AGENT.md
 clients/*/.mcp.json
 AGENTS.md

@@ -8,7 +8,7 @@ first for how everything works today.
 - One coordinator per client ("AgentDeck") hands work to sub-agent groups;
   you only talk to it.
 - The active local harness is Copilot CLI. The global selection lives in
-  `~/.agentdeck/config.json`; the current checkout is `antch57/agentdeck`
+  `~/.agentdeck/agentdeck.settings.json`; the current checkout is `antch57/agentdeck`
   on `main`.
 - The full package is installed through `./install.sh`. The launcher is
   `~/bin/agentdeck`, Copilot hooks are registered at
@@ -22,7 +22,7 @@ first for how everything works today.
   build (Build), review (Review), research (Research), QA, security,
   documentation, release, integrations, and triage. Each role's default model is in
   the built-in defaults; any settings file overrides any role (plus `orchestrator` and
-  `subagents`) in its own `agentdeck.json`.
+  `subagents`) in its own `agentdeck.settings.json`.
   Group rules live in `sub_agents/`; the Claude adapter loads them with
   `claude --agents`, while other harnesses receive the shared head prompt
   through their configured command template.
@@ -115,8 +115,7 @@ Homebrew is used for missing command-line tools and the optional
 Copilot is the current local adapter.
 
 Client profiles do not have to live in the checkout. Put `home` and
-`workspaces` in `~/.agentdeck/config.json` (or a checkout-local
-`.agentdeck/config.json`). `AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override
+`workspaces` in `~/.agentdeck/agentdeck.settings.json`. `AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override
 those values for a shell or process. The old `clients/` and
 `~/da_lab/clients/` locations remain the defaults.
 

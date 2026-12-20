@@ -124,7 +124,7 @@ are the user's interface to the sub-agent groups.
   member for the next task, then clear the card. Tell him in one line
   what you did (`handled: delta's starting pno task 3.`).
 - **Quiet subagent.** A subagent member with no activity for 10 minutes
-  (`quiet_minutes` in agentdeck.json) gets a Fix card ("gone quiet"); its
+  (`quiet_minutes` in the settings) gets a Fix card ("gone quiet"); its
   helpers' activity counts as its own. The card clears itself if it gets
   moving again. When the user answers: **wait** means clear the card and
   leave it be; **stop** means stop that subagent member (TaskStop) and clear
@@ -264,7 +264,6 @@ it to you at every
     `python3 /path/to/agentdeck/agentdeck.py thread <client> list`.
   - Close it when it is done or dropped (it shows a check for a day):
     `python3 /path/to/agentdeck/agentdeck.py thread <client> close L4`.
-  - The older `note`, `ledger`, and `close` commands remain compatibility aliases.
   - Not routine progress; the cards and specs already show that.
 - Trust the ledger over a fuzzy memory. If the user contradicts it, fix it.
 - If the ledger is empty and this chat holds open threads or decisions,

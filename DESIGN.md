@@ -545,10 +545,12 @@ code line together.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- Settings layers, strongest first: agentdeck.settings.json in the client's
-  workspace and each folder above it up to home; the client profile's
-  agentdeck.json; the global ~/.agentdeck/agentdeck.settings.json (or
-  AGENTDECK_CONFIG, or legacy config.json); BUILTIN_DEFAULTS in code. Plain
+- One file name everywhere: agentdeck.settings.json. Layers, strongest
+  first: the client's workspace and each folder above it up to home; the
+  client profile folder's own file (workspace, connectors, and any setting);
+  the global ~/.agentdeck/agentdeck.settings.json (or AGENTDECK_CONFIG);
+  BUILTIN_DEFAULTS in code. No compatibility names: one user, so a rename
+  is just a rename. Plain
   values: strongest wins. models/plugins/skills: merged per entry. Merging
   beats "first file wins" because a shared folder or the global file can set
   one role while a workspace overrides another. Files hold only overrides,
@@ -568,15 +570,17 @@ code line together.
   skill folders, since background groups cannot answer a prompt.
 - Personality vs technical style: personalities/*.md are voice only. Branch,
   commit, trailer, lint and PR conventions live in styles/<name>.md, picked
-  per client (`style` in agentdeck.json, default conventional) plus the
+  per client (`style` in the settings, default conventional) plus the
   client's STYLE.md. Both go into every group prompt and the head prompt,
   style first. The Copilot co-author trailer is added only for Copilot
   clients (HARNESS_TRAILERS).
-- Per-client, not global: models, plugins and skills live only in the
-  client's agentdeck.json. At launch they are layered over the client's
-  .claude/settings.json into state/claude-settings.json and passed with
-  `--settings`, so ~/.claude/settings.json is never touched. The global
-  config keeps paths and personal defaults (personality) only.
+- At launch the resolved models, plugins and skills, plus AgentDeck's own
+  hooks and its `Bash(python3 <agentdeck.py> *)` rule, are layered over the
+  client's .claude/settings.json into state/claude-settings.json and passed
+  with `--settings`. The stored settings hold no AgentDeck paths, so a moved
+  checkout or a Homebrew upgrade cannot leave stale hooks (this replaced the
+  old repair-on-launch code). ~/.claude/settings.json is never touched. A
+  Copilot launch rewrites its global hook file the same way.
 - Copilot agent files (`ensure_copilot_agents()`) don't carry the model yet:
   the Copilot model ids aren't verified.
 - Go mode (AGENTDECK.md): after approval, a change's build tasks run back

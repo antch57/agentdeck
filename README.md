@@ -187,9 +187,7 @@ JSON
 ```
 
 `home` contains each client's profile, connector settings, and local state.
-`workspaces` contains the client workspaces. The older names
-`~/.agentdeck/config.json` and a checkout-local `.agentdeck/config.json` are
-still read.
+`workspaces` contains the client workspaces.
 
 ## Settings files
 
@@ -199,7 +197,7 @@ starts a client it collects, from strongest to weakest:
 
 1. `agentdeck.settings.json` in the client's workspace, then in each folder
    above it up to your home folder (nearest first).
-2. The client profile's `agentdeck.json`.
+2. The client profile's own `agentdeck.settings.json`.
 3. The global file: `AGENTDECK_CONFIG`, else
    `~/.agentdeck/agentdeck.settings.json`.
 4. Built-in defaults (in the code; there is no defaults file to edit).
@@ -241,11 +239,6 @@ development and verification for build, brainstorming for design,
 requesting-code-review for review), and the session may read those files
 without a permission prompt. Put a plugin in `plugins` with `true` to load it
 in the head agent's session after all.
-
-The legacy global key `workspaces_dir` is accepted as an alias for
-`workspaces`.
-The legacy global key `workspaces_dir` is accepted as an alias for
-`workspaces`.
 
 ### Global-only keys
 
@@ -306,7 +299,7 @@ The technical style holds the conventions every build, review and design
 follows: branch names, commit titles and trailers, linters and formatters,
 pull-request titles and summaries. It is set per client:
 
-- `style` in the client's `agentdeck.json` names the base: a built-in
+- `style` in the client's settings names the base: a built-in
   (`conventional`, in `styles/`), a file in `~/.agentdeck/styles/`, or a path.
 - The client's own `STYLE.md` (created with the client) adds its specifics,
   such as ticket keys in branch names or the lint command, and wins over the
@@ -356,7 +349,7 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
    it, and **Lessons & Feedback** on the far right.
 
 3. **Run Claude and Copilot concurrently.** Use separate clients and set each
-   client's `harness` in its `agentdeck.json`:
+   client's `harness` in its `agentdeck.settings.json`:
 
    ```json
    { "harness": "claude" }
@@ -395,7 +388,6 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
    python3 agentdeck.py thread acme close L1
    ```
 
-   The legacy `note`, `ledger`, and `close` commands remain compatible aliases.
 
 6. **Recover safely.** If the dashboard is stale, use `restart`; use `stop`
    to close a client cleanly, then launch it again. If the launcher or
@@ -412,15 +404,13 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 
 ### Per-client config
 
-Each client has an `agentdeck.json` inside the configured `home` directory.
-Create or edit it after the client has been initialized:
+Each client has a profile folder inside the configured `home` directory, with
+its own `agentdeck.settings.json` for who the client is and where its work
+lives:
 
 ```json
 {
-  "harness": "claude",
   "workspace": "~/workspaces/special-client",
-  "quiet_minutes": 10,
-  "desktop_notifications": true,
   "connectors": ["slack"],
   "allowed_mcp_prefixes": [
     "mcp__slack__"
@@ -428,10 +418,9 @@ Create or edit it after the client has been initialized:
 }
 ```
 
-The profile says who the client is and where its work lives. Any
-[settings](#settings-files) key may also go here, but the usual place for a
-client's settings is `agentdeck.settings.json` in its workspace, which new
-Claude clients get with empty `models`, `plugins` and `skills`:
+Any [settings](#settings-files) key may also go there, but the usual place
+for a client's settings is `agentdeck.settings.json` in its workspace, which
+new Claude clients get with empty `models`, `plugins` and `skills`:
 
 ```json
 {
@@ -444,8 +433,6 @@ Claude clients get with empty `models`, `plugins` and `skills`:
 | Key | Purpose | Default |
 | --- | --- | --- |
 | `workspace` | Override this client's workspace path | `<workspaces>/<client>` |
-| `harness` | Harness adapter used to launch the head agent | global `harness` |
-| `harness_command` | List or shell-like command template for a custom harness | global `harness_command` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
 

@@ -19,7 +19,6 @@ Internal commands:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
   agentdeck.py thread <client> save|list|close
                                       Durable open-thread workflow
-                                      note/ledger/close remain compatibility aliases
   agentdeck.py config <client>          Every setting's value, and where it comes from
   agentdeck.py models <client>          Model each role runs on, and where it is set
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
@@ -95,12 +94,8 @@ def config_path():
     explicit = os.environ.get("AGENTDECK_CONFIG")
     if explicit:
         return Path(os.path.expanduser(explicit))
-    for candidate in (Path.home() / ".agentdeck" / SETTINGS_FILE,
-                      Path.home() / ".agentdeck" / "config.json",
-                      root() / ".agentdeck" / "config.json"):
-        if candidate.exists():
-            return candidate
-    return None
+    candidate = Path.home() / ".agentdeck" / SETTINGS_FILE
+    return candidate if candidate.exists() else None
 
 
 def settings():
@@ -155,7 +150,7 @@ def personality_text(client=None):
 #
 # Personality is voice only. Conventions for branches, commits, trailers,
 # linters and pull requests are the technical style, chosen per client: its
-# agentdeck.json `style` (a built-in name or a path) plus its own STYLE.md.
+# settings `style` (a built-in name or a path) plus its own STYLE.md.
 
 BUILTIN_STYLES = Path(__file__).resolve().parent / "styles"
 USER_STYLES = Path.home() / ".agentdeck" / "styles"
@@ -257,7 +252,9 @@ def state_dir(client):
 
 
 def config(client):
-    f = client_dir(client) / "agentdeck.json"
+    """The client profile's own agentdeck.settings.json (workspace, connectors,
+    and any setting for this client)."""
+    f = client_dir(client) / SETTINGS_FILE
     return json.loads(f.read_text()) if f.exists() else {}
 
 
@@ -266,7 +263,7 @@ def config(client):
 # An agentdeck.settings.json can sit in any directory: a client's workspace, a
 # folder above it shared by several clients, and so on. The nearest file wins
 # for plain values; objects (models, plugins, skills) merge key by key, nearest
-# winning per key. Then the client profile's agentdeck.json, then the global
+# winning per key. Then the client profile's own file, then the global
 # file (~/.agentdeck/agentdeck.settings.json), then BUILTIN_DEFAULTS.
 
 SETTINGS_FILE = "agentdeck.settings.json"
@@ -328,7 +325,7 @@ def settings_layers(client):
     """[(source, data)] nearest first: directory files, the client profile, global."""
     layers = [(str(f), read_settings_file(f)) for f in settings_files(client)] if client else []
     if client:
-        layers.append(("%s/agentdeck.json" % client, config(client)))
+        layers.append(("%s profile" % client, config(client)))
     if config_path():
         layers.append(("global " + str(config_path()), settings()))
     return layers
@@ -348,7 +345,7 @@ def setting(client, key):
 
 def workspaces_home():
     return expand(os.environ.get("AGENTDECK_WORKSPACES") or
-                  settings().get("workspaces") or settings().get("workspaces_dir") or
+                  settings().get("workspaces") or
                   "~/da_lab/clients")
 
 
@@ -366,7 +363,7 @@ def clients():
     names = set()
     d = profiles_home()
     if d.exists():
-        names |= {p.name for p in d.iterdir() if (p / "agentdeck.json").exists()}
+        names |= {p.name for p in d.iterdir() if (p / SETTINGS_FILE).exists()}
     w = Path(workspaces_home())
     if w.exists():
         names |= {p.name for p in w.iterdir() if p.is_dir() and not p.name.startswith(".")}
@@ -413,7 +410,7 @@ specs in progress. Then ask what he wants to work on.
 
 - Workspace: `{workspace}/`.
 - Connectors: none yet. Add them to this folder's
-  `.mcp.json` and `agentdeck.json`.
+  `.mcp.json` and `agentdeck.settings.json`.
 - Ticket keys, branch and commit formats, lint commands: in this folder's
   `STYLE.md` (the Technical style section); ask Anthony for anything missing.
 
@@ -423,7 +420,7 @@ specs in progress. Then ask what he wants to work on.
 
 NEW_CLIENT_STYLE = """# {client} technical style
 
-The client's own conventions, added to the `style` named in agentdeck.json and
+The client's own conventions, added to the `style` named in its settings and
 winning over it. Write rules, not tone: tone is the personality's job.
 Examples: ticket keys in branch names, a commit footer, lint and format
 commands, files never to touch.
@@ -435,8 +432,6 @@ commands, files never to touch.
 def role_prompt(client):
     """The client's profile prompt with its @imports inlined."""
     profile = client_dir(client) / "AGENT.md"
-    if not profile.exists():
-        profile = client_dir(client) / "CLAUDE.md"
     out = []
     for line in profile.read_text().splitlines():
         if line.startswith("@") and Path(os.path.expanduser(line[1:].strip())).is_file():
@@ -463,9 +458,8 @@ def harness_name(client):
 
 # ---------- per-client harness config (models, plugins, skills) ----------
 #
-# Everything here lives in the client's own agentdeck.json, never in the global
-# config: one client's choices must not leak into another's, or into the
-# user's own ~/.claude settings.
+# Resolved through the settings layers above and applied per launch through
+# --settings, so nothing here ever edits the user's own ~/.claude settings.
 
 # "orchestrator" is the head agent; "subagents" is the fallback for built-in
 # agent types (general-purpose, Explore, Plan) that have no group of their own.
@@ -519,6 +513,15 @@ def client_skills(client):
     return merged_section(client, "skills", lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))[0]
 
 
+AGENTDECK_RULE = re.compile(r"Bash\(python3 \S*agentdeck\.py \*\)$")
+
+
+def is_agentdeck_hook_group(group):
+    return isinstance(group, dict) and any(
+        isinstance(h, dict) and re.search(r"agentdeck\.py hook\b", str(h.get("command", "")))
+        for h in group.get("hooks") or [])
+
+
 def subagent_plugins(client):
     value = setting(client, "subagent_plugins") or []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
@@ -532,6 +535,17 @@ def launch_settings(client):
     so it outranks ~/.claude/settings.json for this session only."""
     base = client_dir(client) / ".claude" / "settings.json"
     data = json.loads(base.read_text()) if base.exists() else {}
+    # AgentDeck's own hooks and its command rule come from this checkout at every
+    # launch, so the stored settings never hold an AgentDeck path that can go stale.
+    hooks = {event: [g for g in groups if not is_agentdeck_hook_group(g)]
+             for event, groups in (data.get("hooks") or {}).items()}
+    for event, groups in profile_hooks(client).items():
+        hooks[event] = hooks.get(event, []) + groups
+    data["hooks"] = {event: groups for event, groups in hooks.items() if groups}
+    perms = dict(data.get("permissions") or {})
+    allow = [r for r in perms.get("allow") or [] if not AGENTDECK_RULE.match(r)]
+    perms["allow"] = allow + ["Bash(python3 %s *)" % agentdeck_script()]
+    data["permissions"] = perms
     subagents = client_model(client, "subagents")
     if subagents:
         data["env"] = dict(data.get("env") or {}, CLAUDE_CODE_SUBAGENT_MODEL=subagents)
@@ -549,9 +563,7 @@ def launch_settings(client):
     # subagent plugins' skill files without one.
     reads = ["Read(%s/skills/**)" % root for root in map(plugin_install_path, subagent_plugins(client)) if root]
     if reads:
-        perms = dict(data.get("permissions") or {})
-        perms["allow"] = list(perms.get("allow") or []) + [r for r in reads if r not in (perms.get("allow") or [])]
-        data["permissions"] = perms
+        data["permissions"]["allow"] += [r for r in reads if r not in data["permissions"]["allow"]]
     skills = client_skills(client)
     if skills:
         data["skillOverrides"] = dict(data.get("skillOverrides") or {}, **skills)
@@ -631,15 +643,6 @@ def ensure_copilot_agents(client):
     home = copilot_runtime_home(client)
     directory = home / "agents"
     directory.mkdir(parents=True, exist_ok=True)
-    legacy = Path(workspace(client)) / ".github" / "agents"
-    if legacy.is_dir():
-        for path in legacy.glob("*.agent.md"):
-            try:
-                generated = COPILOT_AGENT_MARKER in path.read_text()
-            except OSError:
-                generated = False
-            if generated:
-                path.unlink()
     agents = json.loads(agents_json(client))
     for role, definition in agents.items():
         path = directory / (role + ".agent.md")
@@ -650,18 +653,9 @@ def ensure_copilot_agents(client):
 
 
 def launch_head(client, prompt_file, fresh=False):
-    harness = harness_name(client)
-    if harness == "copilot":
-        try:  # before COPILOT_HOME is pointed at the client runtime home
-            repair_copilot_hook_file(copilot_home() / "hooks" / "agentdeck.json")
-        except Exception as exc:  # the repair must never block a launch
-            print("agentdeck: Copilot hook repair failed: %s" % exc, file=sys.stderr)
+    if harness_name(client) == "copilot":
+        install_copilot_hooks()  # rewritten every launch, so its path is never stale
         os.environ["COPILOT_HOME"] = str(ensure_copilot_agents(client))
-    elif harness == "claude":
-        try:
-            repair_claude_settings(client)
-        except Exception as exc:  # the repair must never block a launch
-            print("agentdeck: Claude settings repair failed: %s" % exc, file=sys.stderr)
     command = harness_command(client, prompt_file, fresh=fresh)
     os.chdir(workspace(client))
     os.execvp(command[0], command)
@@ -687,162 +681,6 @@ def profile_hooks(client):
         "SessionStart": group(),
         "UserPromptSubmit": group(),
     }
-
-
-def claude_hooks_from_flat(hooks):
-    """Convert flat (Copilot-style) hook entries to Claude Code's nested format.
-
-    Returns ``(new_hooks, changed)``. Entries that already have a ``hooks``
-    list, and anything that is not a flat command entry, are kept unchanged and
-    in place. The input is not modified.
-    """
-    new_hooks = {}
-    changed = False
-    for event, entries in hooks.items():
-        if not isinstance(entries, list):
-            new_hooks[event] = entries
-            continue
-        converted = []
-        for entry in entries:
-            if isinstance(entry, dict) and "command" in entry and not isinstance(entry.get("hooks"), list):
-                inner = {k: v for k, v in entry.items() if k not in ("matcher", "timeoutSec")}
-                if "timeoutSec" in entry and "timeout" not in entry:
-                    inner["timeout"] = entry["timeoutSec"]
-                inner.setdefault("type", "command")
-                group = {"matcher": entry["matcher"]} if "matcher" in entry else {}
-                group["hooks"] = [inner]
-                converted.append(group)
-                changed = True
-            else:
-                converted.append(entry)
-        new_hooks[event] = converted
-    return new_hooks, changed
-
-
-STALE_SCRIPT = re.compile(r"/(?:[^/\s()\"']+/)*Cellar/agentdeck/[^/\s]+/libexec/agentdeck\.py")
-
-
-def replace_stale_script(text):
-    """Point versioned Homebrew Cellar paths in text at agentdeck_script().
-
-    Returns ``(text, changed)``. Only the path text changes; a path that already
-    equals the current script is left alone.
-    """
-    current = str(agentdeck_script())
-    new = STALE_SCRIPT.sub(lambda m: current, text)
-    return new, new != text
-
-
-def replace_stale_commands(hooks):
-    """Apply replace_stale_script() to every hook ``command`` (flat or nested), in place."""
-    changed = False
-
-    def fix(entry):
-        nonlocal changed
-        if isinstance(entry, dict) and isinstance(entry.get("command"), str):
-            entry["command"], did = replace_stale_script(entry["command"])
-            changed = changed or did
-
-    for entries in hooks.values():
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            fix(entry)
-            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list):
-                for inner in entry["hooks"]:
-                    fix(inner)
-    return changed
-
-
-def replace_json_file(path, original, data):
-    """Back up path's original bytes to ``<name>.bak``, then atomically write data."""
-    backup = path.with_name(path.name + ".bak")
-    backup.write_bytes(original)
-    tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
-    try:
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-    return backup
-
-
-def repair_claude_settings(client):
-    """Repair a client's Claude settings file in place.
-
-    Flat hooks become Claude Code's nested format, and stale versioned Cellar
-    script paths in hook commands and ``permissions.allow`` are pointed at the
-    current script. No rule is added or removed and nothing else changes; the
-    original is kept as ``settings.json.bak`` and the file is replaced
-    atomically. Returns True if the file was rewritten. Never raises: problems
-    are a stderr warning.
-    """
-    path = client_dir(client) / ".claude" / "settings.json"
-    try:
-        if not path.is_file():
-            return False
-        original = path.read_bytes()
-        try:
-            data = json.loads(original.decode("utf-8"))
-        except ValueError:
-            data = None
-        if not isinstance(data, dict) or ("hooks" in data and not isinstance(data["hooks"], dict)):
-            print("agentdeck: %s is not a settings object with a hooks object; left unchanged" % path,
-                  file=sys.stderr)
-            return False
-        changed = False
-        if "hooks" in data:
-            data["hooks"], changed = claude_hooks_from_flat(data["hooks"])
-            changed = replace_stale_commands(data["hooks"]) or changed
-        allow = data.get("permissions", {}).get("allow") if isinstance(data.get("permissions"), dict) else None
-        if isinstance(allow, list):
-            for i, rule in enumerate(allow):
-                if isinstance(rule, str):
-                    allow[i], did = replace_stale_script(rule)
-                    changed = changed or did
-        if not changed:
-            return False
-        backup = replace_json_file(path, original, data)
-        print("agentdeck: repaired Claude settings in %s (backup: %s)" % (path, backup), file=sys.stderr)
-        return True
-    except Exception as exc:  # a launch must never fail because of the repair
-        print("agentdeck: could not repair %s: %s" % (path, exc), file=sys.stderr)
-        return False
-
-
-def repair_copilot_hook_file(path):
-    """Point stale versioned Cellar paths in a Copilot hook file at the current script.
-
-    Only hook ``command`` text changes; a missing file is ignored and a
-    malformed one is left alone with a warning. Same backup and atomic write as
-    repair_claude_settings(). Returns True if the file was rewritten. Never
-    raises.
-    """
-    path = Path(path)
-    try:
-        if not path.is_file():
-            return False
-        original = path.read_bytes()
-        try:
-            data = json.loads(original.decode("utf-8"))
-        except ValueError:
-            data = None
-        if not isinstance(data, dict) or not isinstance(data.get("hooks"), dict):
-            print("agentdeck: %s is not a hook file with a hooks object; left unchanged" % path,
-                  file=sys.stderr)
-            return False
-        if not replace_stale_commands(data["hooks"]):
-            return False
-        backup = replace_json_file(path, original, data)
-        print("agentdeck: repaired Copilot hook paths in %s (backup: %s)" % (path, backup), file=sys.stderr)
-        return True
-    except Exception as exc:  # a launch must never fail because of the repair
-        print("agentdeck: could not repair %s: %s" % (path, exc), file=sys.stderr)
-        return False
 
 
 def copilot_home():
@@ -911,7 +749,7 @@ def init_client(client):
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
     profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
     files = {
-        "agentdeck.json": profile,
+        SETTINGS_FILE: profile,
         ".mcp.json": {"mcpServers": {}},
     }
     for name, data in files.items():
@@ -926,9 +764,7 @@ def init_client(client):
     elif harness == "claude":
         claude_settings = c / ".claude" / "settings.json"
         claude_settings.parent.mkdir(parents=True, exist_ok=True)
-        if claude_settings.exists():
-            repair_claude_settings(client)
-        else:
+        if not claude_settings.exists():
             claude_settings.write_text(json.dumps({
                 "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
                 "enableAllProjectMcpServers": True,
@@ -936,10 +772,8 @@ def init_client(client):
                     "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
                               "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
                               "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
-                              "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)",
-                              "Bash(python3 %s *)" % agentdeck],
+                              "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)"],
                     "additionalDirectories": [ws]},
-                "hooks": profile_hooks(client)
             }, indent=2) + "\n")
     ws_settings = Path(ws) / SETTINGS_FILE
     if harness == "claude" and not ws_settings.exists():
@@ -1345,7 +1179,7 @@ def applescript_str(text):
 
 def desktop(client, text):
     """A macOS notification, so a card reaches the user even in another app. Off with
-    "desktop_notifications": false in agentdeck.json."""
+    "desktop_notifications": false in a settings file."""
     if setting(client, "desktop_notifications") is False:
         return
     title = "AgentDeck: " + client
@@ -3518,12 +3352,6 @@ def main(argv):
         else:
             print("usage: agentdeck.py thread <client> [save <text...>|list|close <id...>]")
             return 1
-    elif cmd == "ledger":
-        print(render_ledger(client))
-    elif cmd == "note":
-        print("on the books as %s" % add_note(client, " ".join(argv[3:])))
-    elif cmd == "close":
-        print("closed %d" % close_note(client, *argv[3:]))
     elif cmd == "feedback":
         n = add_feedback(client, argv[3], argv[4], " ".join(argv[5:]))
         print("feedback #%d is on the books" % n)
