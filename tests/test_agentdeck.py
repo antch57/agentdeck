@@ -1682,6 +1682,9 @@ class LedgerTest(Base):
     def test_handoff_reminds_voice_and_fills_an_empty_ledger(self):
         ctx = agentdeck.ledger_context("acme")
         self.assertIn("clear, calm, concise, and professional", ctx)
+        self.assertIn("thread acme save", ctx)
+        self.assertIn("thread acme list", ctx)
+        self.assertIn("thread acme close", ctx)
         self.assertIn("empty", ctx)
         agentdeck.add_note("acme", "x")
         self.assertNotIn("empty", agentdeck.ledger_context("acme"))
@@ -3268,6 +3271,85 @@ class StaleScriptRepairTest(Base):
         self.assertEqual(dest.read_bytes(), before)
         self.assertEqual(sorted(p.name for p in dest.parent.iterdir()),
                          ["agentdeck.json", "agentdeck.json.bak"])
+
+
+class ThreadCliTest(Base):
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(AGENTDECK), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=dict(os.environ),
+        )
+
+    def test_help_documents_thread_workflow_and_legacy_aliases(self):
+        result = self.run_cli("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("thread <client> save|list|close", result.stdout)
+        self.assertIn("note/ledger/close remain compatibility aliases", result.stdout)
+
+    def test_save_and_list_share_persistent_ledger_across_processes(self):
+        saved = self.run_cli("thread", "acme", "save", "follow up on the API review")
+        self.assertEqual(saved.returncode, 0)
+        self.assertEqual(saved.stdout.strip(), "on the books as L1")
+        self.assertEqual(saved.stderr, "")
+
+        listed = self.run_cli("thread", "acme", "list")
+        self.assertEqual(listed.returncode, 0)
+        self.assertIn("L1", listed.stdout)
+        self.assertIn("follow up on the API review", listed.stdout)
+        events = [json.loads(line) for line in agentdeck.ledger_file("acme").read_text().splitlines()]
+        self.assertEqual([event["type"] for event in events], ["note"])
+
+    def test_close_workflow_removes_thread_from_subsequent_listing(self):
+        self.run_cli("thread", "acme", "save", "finish the API review")
+        closed = self.run_cli("thread", "acme", "close", "1")
+        self.assertEqual(closed.returncode, 0)
+        self.assertEqual(closed.stdout.strip(), "closed 1")
+
+        listed = self.run_cli("thread", "acme", "list")
+        self.assertEqual(listed.returncode, 0)
+        self.assertNotIn("finish the API review", listed.stdout)
+        self.assertIn("Open threads · acme", listed.stdout)
+
+    def test_invalid_thread_commands_do_not_write_ledger_entries(self):
+        missing_text = self.run_cli("thread", "acme", "save")
+        unknown = self.run_cli("thread", "acme", "archive", "L1")
+        for result in (missing_text, unknown):
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("usage: agentdeck.py thread", result.stdout)
+        self.assertFalse(agentdeck.ledger_file("acme").exists())
+
+    def test_legacy_note_ledger_and_close_commands_remain_usable(self):
+        noted = self.run_cli("note", "acme", "legacy", "thread")
+        self.assertEqual(noted.returncode, 0)
+        self.assertEqual(noted.stdout.strip(), "on the books as L1")
+
+        listed = self.run_cli("ledger", "acme")
+        self.assertEqual(listed.returncode, 0)
+        self.assertIn("legacy thread", listed.stdout)
+
+        closed = self.run_cli("close", "acme", "L1")
+        self.assertEqual(closed.returncode, 0)
+        self.assertEqual(closed.stdout.strip(), "closed 1")
+
+    def test_cli_saved_thread_reaches_session_context_and_board(self):
+        self.run_cli("thread", "acme", "save", "carry this into the next session")
+        context = agentdeck.ledger_context("acme")
+        board = agentdeck.strip_ansi(agentdeck.render_board("acme", 100))
+        self.assertIn("carry this into the next session", context)
+        self.assertIn("○ L1 · carry this into the next session", board)
+
+    def test_cli_list_tolerates_malformed_historical_lines(self):
+        ledger = agentdeck.ledger_file("acme")
+        ledger.write_text("not json\n" + json.dumps({
+            "type": "note", "text": "survives malformed history", "ts": time.time(),
+        }) + "\n")
+        listed = self.run_cli("thread", "acme", "list")
+        self.assertEqual(listed.returncode, 0)
+        self.assertIn("L1", listed.stdout)
+        self.assertIn("survives malformed history", listed.stdout)
 
 
 if __name__ == "__main__":
