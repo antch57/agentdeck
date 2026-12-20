@@ -83,7 +83,7 @@ else
   fail "tests failed"
 fi
 
-# 5. Reload open windows: theme and the three right-hand panes. AgentDeck's chat is not touched.
+# 5. Reload open windows: theme and the right-hand panes (exactly the ones bin/agentdeck opens). AgentDeck's chat is not touched.
 sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || true)"
 if [ -n "$sessions" ]; then
   tmux -L agentdeck set -g @agentdeck "$HOME_DIR/agentdeck.py"
@@ -91,8 +91,8 @@ if [ -n "$sessions" ]; then
   for c in $sessions; do
     tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK sub_agents $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$AGENTDECK board $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK stage $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK book $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK book $c" 2>/dev/null
+    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK usage $c" 2>/dev/null
   done
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else

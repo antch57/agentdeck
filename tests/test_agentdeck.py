@@ -2380,5 +2380,43 @@ class UsageDashboardTest(UsageBase):
         self.assertIn("agentdeck.py usage <client> [--once] [--days N]", agentdeck.__doc__)
 
 
+class UsagePaneTest(unittest.TestCase):
+    """bin/agentdeck opens a Usage pane; bin/update respawns exactly the launcher's panes."""
+
+    @staticmethod
+    def launcher_panes():
+        import re
+        text = (HERE.parent / "bin" / "agentdeck").read_text()
+        panes = {}
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            m = re.search(r'split-window .*"\$AGENTDECK (\w+) \$client"', line)
+            if m:
+                t = re.search(r'select-pane -t "\$client:(1\.\d)" -T "([^"]+)"', lines[i + 1])
+                panes[t.group(1)] = (m.group(1), t.group(2))
+        return panes
+
+    def test_launcher_opens_usage_pane(self):
+        panes = self.launcher_panes()
+        self.assertEqual(panes.get("1.5"), ("usage", "Usage"))
+        self.assertEqual(panes.get("1.4"), ("book", "Lessons & Feedback"))
+        text = (HERE.parent / "bin" / "agentdeck").read_text()
+        self.assertIn('-t "$client:1.4" -c "$ws" "$AGENTDECK usage $client"', text)
+
+    def test_update_respawns_exactly_launcher_panes(self):
+        import re
+        text = (HERE.parent / "bin" / "update").read_text()
+        respawns = dict(re.findall(r'respawn-pane -k -t "\$c:(1\.\d)" "\$AGENTDECK (\w+) \$c"', text))
+        launcher = {idx: cmd for idx, (cmd, _title) in self.launcher_panes().items()}
+        self.assertEqual(respawns, launcher)
+        self.assertEqual(len(re.findall(r"respawn-pane", text)), len(launcher))
+        self.assertNotIn("stage", text)
+
+    def test_scripts_parse(self):
+        p = subprocess.run(["bash", "-n", str(HERE.parent / "bin" / "agentdeck"),
+                            str(HERE.parent / "bin" / "update")], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
