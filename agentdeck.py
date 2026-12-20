@@ -1604,7 +1604,85 @@ def collect_usage(client, events=None):
     return out
 
 
+USAGE_DAYS = 30   # one month, standing in for the token reset cycle (not detectable locally)
+MODEL_FAMILIES = ("opus", "sonnet", "haiku")
+
+
+def model_family(model):
+    """opus/sonnet/haiku when the model id names one, else the raw id."""
+    m = str(model or "")
+    return next((f for f in MODEL_FAMILIES if f in m.lower()), m)
+
+
+def aggregate_usage(client, days=USAGE_DAYS, now=None):
+    """Per-group usage over the window: {"days", "total", "groups": {group: row}}.
+
+    Groups come in TEAMS order, plus "other" only when it has runs. A row is
+    {"tokens": int | None, "runs": int, "share": whole percent, "family": str | None,
+    "by_model": {model: tokens}}. Helpers count toward their top-level member's
+    group and start time but are not runs; unknown tokens stay out of the total.
+    """
+    now = time.time() if now is None else now
+    events = read_events(client)
+    usage = collect_usage(client, events)
+    cards, _ = fold(client)
+    by_id = {c["id"]: c for c in cards}
+    since = now - days * 86400 if days else None
+    rows = {role: {"tokens": None, "runs": 0, "share": 0, "family": None, "by_model": {}} for role in TEAMS}
+    for c in cards:
+        top, seen = c, {c["id"]}
+        while top.get("parent") in by_id and top["parent"] not in seen:
+            top = by_id[top["parent"]]
+            seen.add(top["id"])
+        if since is not None and (top.get("start") or 0) < since:
+            continue
+        group = top.get("agent_type") if top.get("agent_type") in TEAMS else "other"
+        row = rows.setdefault(group, {"tokens": None, "runs": 0, "share": 0, "family": None, "by_model": {}})
+        if top is c:
+            row["runs"] += 1
+        tokens = usage.get(c["id"])
+        if tokens is not None:
+            row["tokens"] = (row["tokens"] or 0) + sum(tokens.values())
+            for model, n in tokens.items():
+                row["by_model"][model] = row["by_model"].get(model, 0) + n
+    total = sum(r["tokens"] or 0 for r in rows.values())
+    for row in rows.values():
+        if total:
+            row["share"] = int(round(100.0 * (row["tokens"] or 0) / total))
+        families = {}
+        for model, n in row["by_model"].items():
+            families[model_family(model)] = families.get(model_family(model), 0) + n
+        if families and any(families.values()):
+            row["family"] = max(families, key=families.get)
+    return {"days": days, "total": total, "groups": rows}
+
+
 # ---------- subagent roles (custom agent types) ----------
+
+
+def read_frontmatter(text):
+    """Split an AGENT.md into ({key: value} from its --- header, body)."""
+    meta, body = {}, text
+    if text.startswith("---\n") and "\n---\n" in text[4:]:
+        head, body = text[4:].split("\n---\n", 1)
+        for ln in head.splitlines():
+            k, _, v = ln.partition(":")
+            if k.strip():
+                meta[k.strip()] = v.strip()
+    return meta, body
+
+
+def group_models(directory=None):
+    """{group: configured model} from each sub_agents/<group>/AGENT.md; "inherit" when unset."""
+    d = Path(directory) if directory else Path(__file__).resolve().parent / "sub_agents"
+    out = {}
+    for role in TEAMS:
+        try:
+            meta, _ = read_frontmatter((d / role / "AGENT.md").read_text())
+        except OSError:
+            meta = {}
+        out[role] = meta.get("model") or "inherit"
+    return out
 
 
 def agents_json(client):
@@ -1619,12 +1697,7 @@ def agents_json(client):
         group = d / role
         text = (group / "AGENT.md").read_text()
         guide = (group / "GUIDE.md").read_text()
-        meta, body = {}, text
-        if text.startswith("---\n"):
-            head, body = text[4:].split("\n---\n", 1)
-            for ln in head.splitlines():
-                k, _, v = ln.partition(":")
-                meta[k.strip()] = v.strip()
+        meta, body = read_frontmatter(text)
         agent = {"description": meta["description"],
                  "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
                  + rules.strip() + "\n\n## The groups\n\n" + teams

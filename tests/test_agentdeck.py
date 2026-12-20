@@ -2163,5 +2163,119 @@ class UsageCollectTest(Base):
         self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
 
 
+class UsageAggregateTest(Base):
+    DAY = 86400
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.root / "claude"
+        self.claude.mkdir()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude)
+        self.now = time.time()
+
+    def tearDown(self):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        super().tearDown()
+
+    def run_agent(self, aid, agent_type="", tokens=None, model="claude-sonnet-4-5", age_days=0, parent=None):
+        """Start (and stop) a subagent; tokens=None leaves it without a transcript."""
+        ts = self.now - age_days * self.DAY
+        if parent:
+            agentdeck.append("acme", {"type": "sublaunch", "parent": parent, "description": "h", "ts": ts})
+        start = {"type": "start", "agent": aid, "ts": ts}
+        if agent_type:
+            start["agent_type"] = agent_type
+        agentdeck.append("acme", start)
+        if tokens is not None:
+            t = self.root / ("%s.jsonl" % aid)
+            t.write_text(usage_line("m-" + aid, model=model, out=tokens) + "\n")
+            return t
+        return None
+
+    def stop(self, aid, transcript=None, ts=None):
+        e = {"type": "stop", "agent": aid, "kind": "done", "ok": True, "ts": ts or self.now}
+        if transcript:
+            e["agent_transcript_path"] = str(transcript)
+        agentdeck.append("acme", e)
+
+    def agg(self, **kw):
+        return agentdeck.aggregate_usage("acme", now=self.now, **kw)
+
+    def test_helper_usage_rolls_up_to_the_members_group(self):
+        d1 = self.run_agent("d1", "design", tokens=1000)
+        h1 = self.run_agent("h1", tokens=500, parent="d1")
+        self.stop("h1", h1)
+        self.stop("d1", d1)
+        g = self.agg()["groups"]
+        self.assertEqual(g["design"]["tokens"], 1500)
+        self.assertEqual(g["design"]["runs"], 1)
+        self.assertNotIn("other", g)
+
+    def test_ungrouped_subagent_lands_in_other(self):
+        t = self.run_agent("g1", "general-purpose", tokens=300)
+        self.stop("g1", t)
+        g = self.agg()["groups"]
+        self.assertEqual(g["other"]["tokens"], 300)
+        self.assertEqual(g["other"]["runs"], 1)
+
+    def test_every_team_listed_in_order_other_only_with_runs(self):
+        out = self.agg()
+        self.assertEqual(list(out["groups"]), list(agentdeck.TEAMS))
+        self.assertEqual(out["total"], 0)
+        for row in out["groups"].values():
+            self.assertEqual((row["runs"], row["share"], row["tokens"], row["family"]), (0, 0, None, None))
+        self.assertEqual(out["days"], 30)
+
+    def test_shares_of_the_total(self):
+        for aid, role, n in (("b1", "build", 600), ("r1", "review", 300), ("d1", "design", 100)):
+            self.stop(aid, self.run_agent(aid, role, tokens=n))
+        out = self.agg()
+        g = out["groups"]
+        self.assertEqual(out["total"], 1000)
+        self.assertEqual((g["build"]["share"], g["review"]["share"], g["design"]["share"]), (60, 30, 10))
+        self.assertEqual(g["qa"]["share"], 0)
+
+    def test_unknown_tokens_excluded_from_both_sides(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=400))
+        self.run_agent("copilot-1", "qa")
+        self.run_agent("q2", "qa")
+        g = self.agg()["groups"]
+        self.assertEqual(self.agg()["total"], 400)
+        self.assertEqual(g["build"]["share"], 100)
+        self.assertEqual((g["qa"]["runs"], g["qa"]["tokens"], g["qa"]["share"]), (2, None, 0))
+
+    def test_old_runs_fall_outside_the_default_window(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=40), ts=self.now - 40 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        g = self.agg()["groups"]
+        self.assertEqual((g["build"]["runs"], g["build"]["tokens"]), (1, 10))
+        g = self.agg(days=0)["groups"]
+        self.assertEqual((g["build"]["runs"], g["build"]["tokens"]), (2, 60))
+        self.assertEqual(self.agg(days=60)["groups"]["build"]["runs"], 2)
+
+    def test_dominant_model_family(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=700, model="claude-sonnet-4-5"))
+        self.stop("r2", self.run_agent("r2", "review", tokens=200, model="claude-opus-4-1"))
+        self.stop("x1", self.run_agent("x1", "triage", tokens=5, model="gpt-5"))
+        g = self.agg()["groups"]
+        self.assertEqual(g["review"]["family"], "sonnet")
+        self.assertEqual(g["triage"]["family"], "gpt-5")
+        self.assertEqual(agentdeck.model_family("claude-haiku-4-5-20251001"), "haiku")
+
+    def test_frontmatter_helper_and_group_models(self):
+        meta, body = agentdeck.read_frontmatter("---\nname: x\nmodel: opus\n---\n# Body\n")
+        self.assertEqual(meta, {"name": "x", "model": "opus"})
+        self.assertEqual(body, "# Body\n")
+        self.assertEqual(agentdeck.read_frontmatter("no header"), ({}, "no header"))
+        d = self.root / "sub_agents"
+        (d / "review").mkdir(parents=True)
+        (d / "review" / "AGENT.md").write_text("---\ndescription: r\nmodel: opus\n---\nbody\n")
+        (d / "triage").mkdir()
+        (d / "triage" / "AGENT.md").write_text("---\ndescription: t\n---\nbody\n")
+        models = agentdeck.group_models(d)
+        self.assertEqual(list(models), list(agentdeck.TEAMS))
+        self.assertEqual((models["review"], models["triage"], models["build"]), ("opus", "inherit", "inherit"))
+
+
 if __name__ == "__main__":
     unittest.main()
