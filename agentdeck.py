@@ -19,6 +19,8 @@ Internal commands:
   agentdeck.py hook <client>            Claude Code hook (reads JSON on stdin)
   agentdeck.py sub_agents <client> [--once]   Sub-agent pane
   agentdeck.py board <client> [--once]  Board pane
+  agentdeck.py usage <client> [--once] [--days N]
+                                      Token usage per group (default 30 days, 0 = all)
   agentdeck.py status <client>          tmux status bar text
   agentdeck.py refresh-mcp <client>     Refresh connector status cache
   agentdeck.py wait <client> <text>     Add a "Waiting on you" item
@@ -1146,8 +1148,11 @@ def handle_hook(client, d):
         else:
             kind, result = "done", (lines[-1].strip() if lines else "finished")
         detail = [ln.strip()[:200] for ln in lines[-6:]]
-        append(client, {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
-                        "result": result, "detail": detail})
+        stop = {"type": "stop", "agent": aid, "ok": kind == "done", "kind": kind, "inferred": not m,
+                "result": result, "detail": detail}
+        if isinstance(d.get("agent_transcript_path"), str) and d["agent_transcript_path"]:
+            stop["agent_transcript_path"] = d["agent_transcript_path"]
+        append(client, stop)
         subagent = {c["id"]: c for c in fold(client)[0]}
         c = subagent.get(aid, {})
         if c.get("parent") or (kind == "done" and not (c.get("repo") and c.get("change"))):
@@ -1481,7 +1486,211 @@ def free_names(client, role=None):
     return [n for n in order if n not in used]
 
 
+# ---------- usage ----------
+
+
+USAGE_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+
+def claude_config_dir():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def locate_transcript(agent_id, session_id=None):
+    """Find a subagent's transcript under the Claude config dir; None when there is none."""
+    aid = norm_id(agent_id)
+    if not aid or aid.startswith("copilot-") or any(ch in aid for ch in "/*?["):
+        return None
+    sid = str(session_id or "*")
+    if "/" in sid:
+        return None
+    pattern = claude_config_dir() / "projects" / "*" / (glob.escape(sid) if sid != "*" else "*")
+    hits = sorted(glob.glob(str(pattern / "subagents" / ("agent-%s.jsonl" % aid))))
+    return hits[0] if hits else None
+
+
+def read_transcript_usage(path):
+    """Total the four usage fields per model id, counting each message once."""
+    totals, seen = {}, set()
+    with open(path, errors="replace") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            msg = row.get("message") if isinstance(row, dict) else None
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            counts = [v for v in (usage.get(k) for k in USAGE_FIELDS)
+                      if isinstance(v, int) and not isinstance(v, bool)]
+            key = msg.get("id") or row.get("requestId") or line.strip()
+            if not counts or key in seen:
+                continue
+            seen.add(key)
+            n = sum(counts)
+            model = str(msg.get("model") or "unknown")
+            totals[model] = totals.get(model, 0) + n
+    return totals
+
+
+def usage_cache_file(client):
+    return state_dir(client) / "usage.json"
+
+
+def load_usage_cache(client):
+    try:
+        data = json.loads(usage_cache_file(client).read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_usage_cache(client, data):
+    tmp = usage_cache_file(client).with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.replace(usage_cache_file(client))
+
+
+def transcript_tokens(path, cache):
+    """Tokens by model for one transcript, via the size+mtime cache; None when unreadable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        # Transcript gone (cleaned up): the totals we already counted still stand.
+        hit = cache.get(path)
+        return hit["tokens_by_model"] if isinstance(hit, dict) and isinstance(hit.get("tokens_by_model"), dict) \
+            else None
+    hit = cache.get(path)
+    if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime \
+            and isinstance(hit.get("tokens_by_model"), dict):
+        return hit["tokens_by_model"]
+    try:
+        tokens = read_transcript_usage(path)
+    except OSError:
+        return None
+    cache[path] = {"size": st.st_size, "mtime": st.st_mtime, "tokens_by_model": tokens}
+    return tokens
+
+
+def collect_usage(client, events=None):
+    """{agent_id: {model: tokens}} for every recorded subagent; None where no transcript is found."""
+    events = read_events(client) if events is None else events
+    sessions, recorded, order = {}, {}, []
+    for e in events:
+        aid = e.get("agent")
+        if e.get("type") not in ("start", "stop") or not aid:
+            continue
+        if aid not in sessions:
+            sessions[aid] = None
+            order.append(aid)
+        if e["type"] == "start" and e.get("session_id"):
+            sessions[aid] = e["session_id"]
+        if e["type"] == "stop" and isinstance(e.get("agent_transcript_path"), str):
+            recorded[aid] = e["agent_transcript_path"]
+    cache = load_usage_cache(client)
+    before = json.dumps(cache, sort_keys=True)
+    located = cache.get("_located") if isinstance(cache.get("_located"), dict) else {}
+    out = {}
+    for aid in order:
+        path = recorded.get(aid)
+        if not path or not os.path.isfile(path):
+            path = located.get(aid)
+            if not path or not os.path.isfile(path):
+                path = locate_transcript(aid, sessions[aid])
+                if path:
+                    located[aid] = path
+        path = path or recorded.get(aid) or located.get(aid)   # a deleted transcript may still be cached
+        out[aid] = transcript_tokens(path, cache) if path else None
+    if located:
+        cache["_located"] = located
+    if json.dumps(cache, sort_keys=True) != before:
+        try:
+            save_usage_cache(client, cache)
+        except OSError:
+            pass
+    return out
+
+
+USAGE_DAYS = 30   # one month, standing in for the token reset cycle (not detectable locally)
+MODEL_FAMILIES = ("opus", "sonnet", "haiku")
+
+
+def model_family(model):
+    """opus/sonnet/haiku when the model id names one, else the raw id."""
+    m = str(model or "")
+    return next((f for f in MODEL_FAMILIES if f in m.lower()), m)
+
+
+def aggregate_usage(client, days=USAGE_DAYS, now=None):
+    """Per-group usage over the window: {"days", "total", "groups": {group: row}}.
+
+    Groups come in TEAMS order, plus "other" only when it has runs. A row is
+    {"tokens": int | None, "runs": int, "share": whole percent, "family": str | None,
+    "by_model": {model: tokens}}. Helpers count toward their top-level member's
+    group and start time but are not runs; unknown tokens stay out of the total.
+    """
+    now = time.time() if now is None else now
+    events = read_events(client)
+    usage = collect_usage(client, events)
+    cards, _ = fold(client)
+    by_id = {c["id"]: c for c in cards}
+    since = now - days * 86400 if days else None
+    rows = {role: {"tokens": None, "runs": 0, "share": 0, "family": None, "by_model": {}} for role in TEAMS}
+    for c in cards:
+        top, seen = c, {c["id"]}
+        while top.get("parent") in by_id and top["parent"] not in seen:
+            top = by_id[top["parent"]]
+            seen.add(top["id"])
+        if since is not None and (top.get("start") or 0) < since:
+            continue
+        group = top.get("agent_type") if top.get("agent_type") in TEAMS else "other"
+        row = rows.setdefault(group, {"tokens": None, "runs": 0, "share": 0, "family": None, "by_model": {}})
+        if top is c:
+            row["runs"] += 1
+        tokens = usage.get(c["id"])
+        if tokens is not None:
+            row["tokens"] = (row["tokens"] or 0) + sum(tokens.values())
+            for model, n in tokens.items():
+                row["by_model"][model] = row["by_model"].get(model, 0) + n
+    total = sum(r["tokens"] or 0 for r in rows.values())
+    for row in rows.values():
+        if total:
+            row["share"] = int(round(100.0 * (row["tokens"] or 0) / total))
+        families = {}
+        for model, n in row["by_model"].items():
+            families[model_family(model)] = families.get(model_family(model), 0) + n
+        if families and any(families.values()):
+            row["family"] = max(families, key=families.get)
+    return {"days": days, "total": total, "groups": rows}
+
+
 # ---------- subagent roles (custom agent types) ----------
+
+
+def read_frontmatter(text):
+    """Split an AGENT.md into ({key: value} from its --- header, body)."""
+    meta, body = {}, text
+    if text.startswith("---\n") and "\n---\n" in text[4:]:
+        head, body = text[4:].split("\n---\n", 1)
+        for ln in head.splitlines():
+            k, _, v = ln.partition(":")
+            if k.strip():
+                meta[k.strip()] = v.strip()
+    return meta, body
+
+
+def group_models(directory=None):
+    """{group: configured model} from each sub_agents/<group>/AGENT.md; "inherit" when unset."""
+    d = Path(directory) if directory else Path(__file__).resolve().parent / "sub_agents"
+    out = {}
+    for role in TEAMS:
+        try:
+            meta, _ = read_frontmatter((d / role / "AGENT.md").read_text())
+        except OSError:
+            meta = {}
+        out[role] = meta.get("model") or "inherit"
+    return out
 
 
 def agents_json(client):
@@ -1496,12 +1705,7 @@ def agents_json(client):
         group = d / role
         text = (group / "AGENT.md").read_text()
         guide = (group / "GUIDE.md").read_text()
-        meta, body = {}, text
-        if text.startswith("---\n"):
-            head, body = text[4:].split("\n---\n", 1)
-            for ln in head.splitlines():
-                k, _, v = ln.partition(":")
-                meta[k.strip()] = v.strip()
+        meta, body = read_frontmatter(text)
         agent = {"description": meta["description"],
                  "prompt": body.strip() + "\n\n" + guide.strip() + "\n\n"
                  + rules.strip() + "\n\n## The groups\n\n" + teams
@@ -2256,6 +2460,49 @@ def bar(done, total, n=10):
     return SUCCESS + "#" * k + MUTED + "." * (n - k) + RESET
 
 
+def compact(n):
+    """999, 1.0K, 12K, 735K, 1.2M, 25M: one decimal below 10, none above."""
+    n = int(n)
+    if n < 1000:
+        return str(n)
+    for div, unit in ((1e3, "K"), (1e6, "M"), (1e9, "B")):
+        v = n / div
+        text = ("%.1f" % v) if v < 9.95 else ("%d" % round(v))
+        if float(text) < 1000 or unit == "B":
+            return text + unit
+    return str(n)
+
+
+USAGE_HELP = "usage: agentdeck.py usage <client> [--once] [--days N]"
+USAGE_NARROW = 50   # below this many columns the usage rows put the share right after the group
+
+
+def render_usage(client, width, days=USAGE_DAYS, now=None, models=None):
+    """One row per group, each starting with the group name: model, share, bar, tokens, runs."""
+    data = aggregate_usage(client, days=days, now=now)
+    models = group_models() if models is None else models
+    sep = MUTED + " \u00b7 " + RESET
+    window = ("last %d day%s" % (days, "" if days == 1 else "s")) if days else "all time"
+    lines = [BOLD + HEADING + "GROUP USAGE" + RESET + sep + window + sep + compact(data["total"]) + " tokens"]
+    narrow = width < USAGE_NARROW
+    for group, row in data["groups"].items():
+        model = models.get(group, "inherit" if group in TEAMS else "mixed")
+        if narrow:
+            # Keep the share visible: group, share, model; no bar and no "(ran ...)" note.
+            parts = [BOLD + group + RESET, "%d%%" % row["share"], model]
+        else:
+            if row["family"] and row["family"] != model_family(model):
+                model += MUTED + " (ran %s)" % row["family"] + RESET
+            parts = [BOLD + group + RESET, model, "%d%% %s" % (row["share"], bar(row["share"], 100))]
+        if row["runs"]:
+            parts.append("n/a" if row["tokens"] is None else compact(row["tokens"]) + " tokens")
+            parts.append("%d run%s" % (row["runs"], "" if row["runs"] == 1 else "s"))
+        else:
+            parts.append(MUTED + "no runs" + RESET)
+        lines.append(sep.join(parts))
+    return "\n".join(fit(ln, width) for ln in lines)
+
+
 GROUPS = [("answer", "ANSWER"), ("approve", "APPROVE"), ("allow", "ALLOW"), ("fix", "FIX")]
 
 
@@ -2666,6 +2913,20 @@ def main(argv):
         add_wait(client, " ".join(argv[3:]))
     elif cmd == "book":
         loop(render_book, client, "--once" in argv)
+    elif cmd == "usage":
+        days = USAGE_DAYS
+        given = [a for a in argv[3:] if a == "--days" or a.startswith("--days=")]
+        if given:
+            if given[-1] == "--days":
+                i = len(argv) - 1 - argv[::-1].index("--days")
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+            else:
+                value = given[-1].split("=", 1)[1]
+            if not value.isdigit():
+                print(USAGE_HELP)
+                return 1
+            days = int(value)
+        loop(lambda cl, w: render_usage(cl, w, days=days), client, "--once" in argv)
     elif cmd == "out":
         print("\n".join(subagent_out(client)))
     elif cmd == "exit-prompt":

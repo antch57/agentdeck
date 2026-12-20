@@ -2052,6 +2052,452 @@ class RenderTest(Base):
         self.assertEqual(agentdeck.parse_mcp_list(out),
                          {"atlassian": "ok", "claude.ai Slack": "auth", "datadog": "down"})
 
+def usage_line(mid, model="claude-sonnet-4-5", inp=0, cw=0, cr=0, out=0, **extra):
+    msg = {"id": mid, "model": model, "role": "assistant",
+           "usage": {"input_tokens": inp, "cache_creation_input_tokens": cw,
+                     "cache_read_input_tokens": cr, "output_tokens": out}}
+    if mid is None:
+        del msg["id"]
+    return json.dumps(dict({"type": "assistant", "message": msg}, **extra))
+
+
+class UsageCollectTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.claude = self.root / "claude"
+        self.claude.mkdir()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude)
+
+    def tearDown(self):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        super().tearDown()
+
+    def transcript(self, name, lines):
+        p = self.root / name
+        p.write_text("\n".join(lines) + "\n")
+        return p
+
+    def test_stop_event_keeps_harness_transcript_path(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "build"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "agent_transcript_path": "/tmp/t/agent-a1.jsonl",
+                             "last_assistant_message": "RESULT: done - ok"})
+        stops = [e for e in agentdeck.read_events("acme") if e["type"] == "stop" and e["agent"] == "a1"]
+        self.assertEqual(stops[-1]["agent_transcript_path"], "/tmp/t/agent-a1.jsonl")
+
+    def test_stop_event_without_path_has_no_path_field(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "a1"})
+        run_hook(self.root, {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                             "last_assistant_message": "RESULT: done - ok"})
+        stop = [e for e in agentdeck.read_events("acme") if e["type"] == "stop"][-1]
+        self.assertNotIn("agent_transcript_path", stop)
+
+    def test_transcript_found_by_session_id_when_no_path_recorded(self):
+        d = self.claude / "projects" / "x" / "s9" / "subagents"
+        d.mkdir(parents=True)
+        (d / "agent-a2.jsonl").write_text(usage_line("m1", inp=5, out=7) + "\n")
+        agentdeck.append("acme", {"type": "start", "agent": "a2", "agent_type": "build", "session_id": "s9"})
+        self.assertEqual(agentdeck.locate_transcript("a2", "s9"), str(d / "agent-a2.jsonl"))
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a2": {"claude-sonnet-4-5": 12}})
+
+    def test_recorded_path_wins_over_located(self):
+        d = self.claude / "projects" / "x" / "s9" / "subagents"
+        d.mkdir(parents=True)
+        (d / "agent-a3.jsonl").write_text(usage_line("m1", out=1) + "\n")
+        rec = self.transcript("rec.jsonl", [usage_line("m1", model="claude-opus-4-1", out=9)])
+        agentdeck.append("acme", {"type": "start", "agent": "a3", "session_id": "s9"})
+        agentdeck.append("acme", {"type": "stop", "agent": "a3", "agent_transcript_path": str(rec)})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a3": {"claude-opus-4-1": 9}})
+
+    def test_repeated_message_lines_count_once(self):
+        m1 = usage_line("m1", inp=2, cw=100, cr=50, out=10)
+        t = self.transcript("t.jsonl", [m1, m1, m1, usage_line("m2", inp=1, out=5),
+                                        json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}})])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 168})
+
+    def test_tokens_split_per_model(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10),
+                                        usage_line("m2", model="claude-haiku-4-5", inp=3)])
+        self.assertEqual(agentdeck.read_transcript_usage(t),
+                         {"claude-sonnet-4-5": 10, "claude-haiku-4-5": 3})
+
+    def test_id_fallbacks_request_id_then_line(self):
+        t = self.transcript("t.jsonl", [usage_line(None, out=4, requestId="r1"),
+                                        usage_line(None, out=4, requestId="r1"),
+                                        usage_line(None, out=6), usage_line(None, out=7)])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 17})
+
+    def test_malformed_lines_are_skipped(self):
+        t = self.transcript("t.jsonl", ["{not json", "[1, 2]", json.dumps({"message": "x"}),
+                                        json.dumps({"message": {"id": "z", "usage": {"input_tokens": "lots"}}}),
+                                        usage_line("m1", inp=5, out=15)])
+        self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 20})
+
+    def test_missing_transcript_means_unknown_usage(self):
+        agentdeck.append("acme", {"type": "start", "agent": "copilot-1", "agent_type": "qa"})
+        agentdeck.append("acme", {"type": "start", "agent": "a4", "agent_type": "qa", "session_id": "s1"})
+        agentdeck.append("acme", {"type": "stop", "agent": "a5", "agent_transcript_path": str(self.root / "gone")})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"copilot-1": None, "a4": None, "a5": None})
+
+    def test_unchanged_transcript_is_not_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        first = agentdeck.collect_usage("acme")
+        self.assertTrue((self.client / "state" / "usage.json").exists())
+        with patch.object(agentdeck, "read_transcript_usage", wraps=agentdeck.read_transcript_usage) as rd:
+            again = agentdeck.collect_usage("acme")
+        rd.assert_not_called()
+        self.assertEqual(first, again)
+        self.assertEqual(again, {"a1": {"claude-sonnet-4-5": 10}})
+
+    def test_grown_transcript_is_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        agentdeck.collect_usage("acme")
+        with open(t, "a") as f:
+            f.write(usage_line("m2", inp=5) + "\n")
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 15}})
+
+    def test_deleted_transcript_keeps_cached_totals(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        t.unlink()
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        cache = {str(t): {"size": 1, "mtime": 1, "tokens_by_model": {"m": 3}}}
+        self.assertEqual(agentdeck.transcript_tokens(str(t), cache), {"m": 3})
+        self.assertIsNone(agentdeck.transcript_tokens(str(t), {}))
+
+    def test_corrupt_or_deleted_cache_costs_only_a_reread(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        cache = self.client / "state" / "usage.json"
+        cache.write_text("{broken")
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        cache.unlink()
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+
+
+class UsageBase(Base):
+    DAY = 86400
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.root / "claude"
+        self.claude.mkdir()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.claude)
+        self.now = time.time()
+
+    def tearDown(self):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        super().tearDown()
+
+    def run_agent(self, aid, agent_type="", tokens=None, model="claude-sonnet-4-5", age_days=0, parent=None):
+        """Start (and stop) a subagent; tokens=None leaves it without a transcript."""
+        ts = self.now - age_days * self.DAY
+        if parent:
+            agentdeck.append("acme", {"type": "sublaunch", "parent": parent, "description": "h", "ts": ts})
+        start = {"type": "start", "agent": aid, "ts": ts}
+        if agent_type:
+            start["agent_type"] = agent_type
+        agentdeck.append("acme", start)
+        if tokens is not None:
+            t = self.root / ("%s.jsonl" % aid)
+            t.write_text(usage_line("m-" + aid, model=model, out=tokens) + "\n")
+            return t
+        return None
+
+    def stop(self, aid, transcript=None, ts=None):
+        e = {"type": "stop", "agent": aid, "kind": "done", "ok": True, "ts": ts or self.now}
+        if transcript:
+            e["agent_transcript_path"] = str(transcript)
+        agentdeck.append("acme", e)
+
+    def agg(self, **kw):
+        return agentdeck.aggregate_usage("acme", now=self.now, **kw)
+
+
+class UsageAggregateTest(UsageBase):
+    def test_helper_usage_rolls_up_to_the_members_group(self):
+        d1 = self.run_agent("d1", "design", tokens=1000)
+        h1 = self.run_agent("h1", tokens=500, parent="d1")
+        self.stop("h1", h1)
+        self.stop("d1", d1)
+        g = self.agg()["groups"]
+        self.assertEqual(g["design"]["tokens"], 1500)
+        self.assertEqual(g["design"]["runs"], 1)
+        self.assertNotIn("other", g)
+
+    def test_ungrouped_subagent_lands_in_other(self):
+        t = self.run_agent("g1", "general-purpose", tokens=300)
+        self.stop("g1", t)
+        g = self.agg()["groups"]
+        self.assertEqual(g["other"]["tokens"], 300)
+        self.assertEqual(g["other"]["runs"], 1)
+
+    def test_every_team_listed_in_order_other_only_with_runs(self):
+        out = self.agg()
+        self.assertEqual(list(out["groups"]), list(agentdeck.TEAMS))
+        self.assertEqual(out["total"], 0)
+        for row in out["groups"].values():
+            self.assertEqual((row["runs"], row["share"], row["tokens"], row["family"]), (0, 0, None, None))
+        self.assertEqual(out["days"], 30)
+
+    def test_shares_of_the_total(self):
+        for aid, role, n in (("b1", "build", 600), ("r1", "review", 300), ("d1", "design", 100)):
+            self.stop(aid, self.run_agent(aid, role, tokens=n))
+        out = self.agg()
+        g = out["groups"]
+        self.assertEqual(out["total"], 1000)
+        self.assertEqual((g["build"]["share"], g["review"]["share"], g["design"]["share"]), (60, 30, 10))
+        self.assertEqual(g["qa"]["share"], 0)
+
+    def test_unknown_tokens_excluded_from_both_sides(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=400))
+        self.run_agent("copilot-1", "qa")
+        self.run_agent("q2", "qa")
+        g = self.agg()["groups"]
+        self.assertEqual(self.agg()["total"], 400)
+        self.assertEqual(g["build"]["share"], 100)
+        self.assertEqual((g["qa"]["runs"], g["qa"]["tokens"], g["qa"]["share"]), (2, None, 0))
+
+    def test_old_runs_fall_outside_the_default_window(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=40), ts=self.now - 40 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        g = self.agg()["groups"]
+        self.assertEqual((g["build"]["runs"], g["build"]["tokens"]), (1, 10))
+        g = self.agg(days=0)["groups"]
+        self.assertEqual((g["build"]["runs"], g["build"]["tokens"]), (2, 60))
+        self.assertEqual(self.agg(days=60)["groups"]["build"]["runs"], 2)
+
+    def test_dominant_model_family(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=700, model="claude-sonnet-4-5"))
+        self.stop("r2", self.run_agent("r2", "review", tokens=200, model="claude-opus-4-1"))
+        self.stop("x1", self.run_agent("x1", "triage", tokens=5, model="gpt-5"))
+        g = self.agg()["groups"]
+        self.assertEqual(g["review"]["family"], "sonnet")
+        self.assertEqual(g["triage"]["family"], "gpt-5")
+        self.assertEqual(agentdeck.model_family("claude-haiku-4-5-20251001"), "haiku")
+
+    def test_frontmatter_helper_and_group_models(self):
+        meta, body = agentdeck.read_frontmatter("---\nname: x\nmodel: opus\n---\n# Body\n")
+        self.assertEqual(meta, {"name": "x", "model": "opus"})
+        self.assertEqual(body, "# Body\n")
+        self.assertEqual(agentdeck.read_frontmatter("no header"), ({}, "no header"))
+        d = self.root / "sub_agents"
+        (d / "review").mkdir(parents=True)
+        (d / "review" / "AGENT.md").write_text("---\ndescription: r\nmodel: opus\n---\nbody\n")
+        (d / "triage").mkdir()
+        (d / "triage" / "AGENT.md").write_text("---\ndescription: t\n---\nbody\n")
+        models = agentdeck.group_models(d)
+        self.assertEqual(list(models), list(agentdeck.TEAMS))
+        self.assertEqual((models["review"], models["triage"], models["build"]), ("opus", "inherit", "inherit"))
+
+
+
+class UsageDashboardTest(UsageBase):
+    def models(self, **configured):
+        d = self.root / "sub_agents"
+        for role in agentdeck.TEAMS:
+            (d / role).mkdir(parents=True, exist_ok=True)
+            model = ("model: %s\n" % configured[role]) if role in configured else ""
+            (d / role / "AGENT.md").write_text("---\ndescription: x\n%s---\nbody\n" % model)
+        return agentdeck.group_models(d)
+
+    def render(self, width=100, models=None, **kw):
+        text = agentdeck.render_usage("acme", width, now=self.now, models=models or self.models(), **kw)
+        return agentdeck.strip_ansi(text).splitlines()
+
+    def row(self, lines, group):
+        return next(ln for ln in lines if ln.startswith(group + " \u00b7 "))
+
+    def cli(self, *args):
+        env = dict(os.environ, AGENTDECK_ROOT=str(self.root), COLUMNS="100")
+        return subprocess.run([sys.executable, str(AGENTDECK), "usage", "acme"] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def test_row_format(self):
+        b = self.run_agent("b0", "build", tokens=1200000)
+        self.stop("b0", b)
+        for i in range(1, 5):
+            self.run_agent("b%d" % i, "build")
+        self.stop("r1", self.run_agent("r1", "review", tokens=2329412))
+        lines = self.render(models=self.models(build="sonnet"))
+        row = self.row(lines, "build")
+        self.assertTrue(row.startswith("build \u00b7 sonnet \u00b7 34% ###....... \u00b7 "), row)
+        self.assertIn("1.2M tokens", row)
+        self.assertIn("5 runs", row)
+        self.assertTrue(lines[0].startswith("GROUP USAGE \u00b7 last 30 days \u00b7 3.5M tokens"), lines[0])
+
+    def test_one_row_per_team_in_order_other_only_with_runs(self):
+        lines = self.render()
+        rows = lines[1:]
+        self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS))
+        self.assertTrue(self.row(lines, "triage").endswith("\u00b7 no runs"))
+        self.stop("g1", self.run_agent("g1", "general-purpose", tokens=3))
+        rows = self.render()[1:]
+        self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS) + ["other"])
+
+    def test_unknown_tokens(self):
+        self.run_agent("copilot-1", "qa")
+        self.run_agent("q2", "qa")
+        row = self.row(self.render(), "qa")
+        self.assertTrue(row.startswith("qa \u00b7 "))
+        self.assertIn("\u00b7 n/a \u00b7", row)
+        self.assertIn("2 runs", row)
+
+    def test_narrow_pane(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=735000))
+        self.run_agent("q1", "qa")
+        lines = self.render(width=40, models=self.models(review="opus"))
+        self.assertEqual(len(lines), 1 + len(agentdeck.TEAMS))
+        for ln in lines:
+            self.assertLessEqual(len(ln), 40, ln)
+        for ln, group in zip(lines[1:], agentdeck.TEAMS):
+            self.assertTrue(ln.startswith(group + " \u00b7"), ln)
+
+    def test_very_narrow_pane_keeps_share(self):
+        self.stop("d1", self.run_agent("d1", "documentation", tokens=340, model="claude-sonnet-4-5"))
+        self.stop("b1", self.run_agent("b1", "build", tokens=660))
+        lines = self.render(width=36, models=self.models(documentation="haiku"))
+        for ln in lines:
+            self.assertLessEqual(len(ln), 36, ln)
+        self.assertTrue(self.row(lines, "documentation").startswith("documentation \u00b7 34% \u00b7 haiku"),
+                        self.row(lines, "documentation"))
+        self.assertTrue(self.row(lines, "triage").startswith("triage \u00b7 0% \u00b7 inherit"))
+
+    def test_one_day_window_is_singular(self):
+        self.assertIn("last 1 day \u00b7", self.render(days=1)[0])
+        self.assertIn("last 7 days \u00b7", self.render(days=7)[0])
+
+    def test_other_row_model_is_mixed(self):
+        self.stop("g1", self.run_agent("g1", "general-purpose", tokens=3))
+        row = self.row(self.render(), "other")
+        self.assertTrue(row.startswith("other \u00b7 mixed (ran sonnet) \u00b7"), row)
+
+    def test_cli_days_equals_form(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=10), ts=self.now - 10 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        p = self.cli("--once", "--days=7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = agentdeck.strip_ansi(p.stdout).splitlines()
+        self.assertIn("last 7 days", out[0])
+        self.assertIn("\u00b7 1 run", self.row(out, "build"))
+        for bad in ("--days=", "--days=soon", "--days=-3"):
+            p = self.cli("--once", bad)
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("usage: agentdeck.py usage <client> [--once] [--days N]", p.stdout + p.stderr)
+
+    def test_configured_and_actual_model_differ(self):
+        self.stop("r1", self.run_agent("r1", "review", tokens=100, model="claude-sonnet-4-5"))
+        self.stop("b1", self.run_agent("b1", "build", tokens=100, model="claude-sonnet-4-5"))
+        lines = self.render(models=self.models(review="opus", build="sonnet"))
+        self.assertTrue(self.row(lines, "review").startswith("review \u00b7 opus (ran sonnet) \u00b7"))
+        self.assertTrue(self.row(lines, "build").startswith("build \u00b7 sonnet \u00b7"))
+
+    def test_group_with_no_model_configured(self):
+        lines = self.render(models=self.models(review="opus"))
+        self.assertTrue(self.row(lines, "triage").startswith("triage \u00b7 inherit \u00b7"))
+
+    def test_compact_numbers(self):
+        cases = {0: "0", 999: "999", 1000: "1.0K", 9949: "9.9K", 12345: "12K", 735000: "735K",
+                 999999: "1.0M", 1200000: "1.2M", 25000000: "25M"}
+        for n, want in cases.items():
+            self.assertEqual(agentdeck.compact(n), want, n)
+
+    def test_cli_once_and_days_window(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=40), ts=self.now - 40 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        p = self.cli("--once")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = agentdeck.strip_ansi(p.stdout)
+        self.assertIn("last 30 days", out)
+        self.assertIn("\u00b7 1 run", self.row(out.splitlines(), "build"))
+        out = agentdeck.strip_ansi(self.cli("--once", "--days", "0").stdout)
+        self.assertIn("all time", out.splitlines()[0])
+        self.assertIn("2 runs", self.row(out.splitlines(), "build"))
+
+    def test_bad_days_is_rejected(self):
+        for bad in (["--days", "soon"], ["--days", "-3"], ["--days"]):
+            p = self.cli("--once", *bad)
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("usage: agentdeck.py usage <client> [--once] [--days N]", p.stdout + p.stderr)
+
+    def test_help_lists_usage(self):
+        self.assertIn("agentdeck.py usage <client> [--once] [--days N]", agentdeck.__doc__)
+
+
+class UsagePaneTest(unittest.TestCase):
+    """bin/agentdeck opens a Usage pane; bin/update respawns exactly the launcher's panes."""
+
+    @staticmethod
+    def launcher_panes():
+        import re
+        text = (HERE.parent / "bin" / "agentdeck").read_text()
+        panes = {}
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            m = re.search(r'split-window .*"\$AGENTDECK (\w+) \$client"', line)
+            if m:
+                t = re.search(r'select-pane -t "\$client:(1\.\d)" -T "([^"]+)"', lines[i + 1])
+                panes[t.group(1)] = (m.group(1), t.group(2))
+        return panes
+
+    def test_launcher_opens_usage_pane(self):
+        panes = self.launcher_panes()
+        self.assertEqual(panes.get("1.5"), ("usage", "Usage"))
+        self.assertEqual(panes.get("1.4"), ("book", "Lessons & Feedback"))
+        text = (HERE.parent / "bin" / "agentdeck").read_text()
+        self.assertIn('-t "$client:1.4" -c "$ws" "$AGENTDECK usage $client"', text)
+
+    def test_update_respawns_exactly_launcher_panes(self):
+        import re
+        text = (HERE.parent / "bin" / "update").read_text()
+        respawns = dict(re.findall(r'respawn-pane -k -t "\$c:(1\.\d)" "\$AGENTDECK (\w+) \$c"', text))
+        launcher = {idx: cmd for idx, (cmd, _title) in self.launcher_panes().items()}
+        self.assertEqual(respawns, launcher)
+        self.assertEqual(len(re.findall(r"respawn-pane", text)), len(launcher))
+        self.assertNotIn("stage", text)
+
+    def test_update_adds_usage_pane_to_old_windows(self):
+        text = (HERE.parent / "bin" / "update").read_text()
+        launcher = (HERE.parent / "bin" / "agentdeck").read_text()
+        self.assertIn('display -p -t "$c:1.5"', text)
+        self.assertIn('split-window -v -l 50% -t "$c:1.4"', text)
+        self.assertIn('select-pane -t "$c:1.5" -T "Usage"', text)
+        self.assertIn('split-window -v -l 50% -t "$client:1.4"', launcher)
+
+    def test_update_pane_reload_against_fake_tmux(self):
+        """Run bin/update's reload block with a fake tmux: old windows get a split, new ones a respawn."""
+        import re
+        import tempfile
+        text = (HERE.parent / "bin" / "update").read_text()
+        block = re.search(r"\n(sessions=.*?\nfi)\n", text, re.S).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            fake = Path(d) / "tmux"
+            fake.write_text('#!/bin/bash\necho "$*" >> "%s"\n'
+                            'case "$*" in\n'
+                            '  *list-sessions*) echo old; echo new ;;\n'
+                            '  *"display -p -t old:1.5"*) exit 1 ;;\n'
+                            'esac\nexit 0\n' % log)
+            fake.chmod(0o755)
+            script = 'say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+            env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]))
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            calls = log.read_text().splitlines()
+        self.assertTrue(any("split-window -v -l 50% -t old:1.4" in c and "usage old" in c for c in calls), calls)
+        self.assertIn("-L agentdeck select-pane -t old:1.5 -T Usage", calls)
+        self.assertFalse(any("respawn-pane -k -t old:1.5" in c for c in calls), calls)
+        self.assertTrue(any("respawn-pane -k -t new:1.5" in c and "usage new" in c for c in calls), calls)
+        self.assertFalse(any("split-window" in c and "new:" in c for c in calls), calls)
+
+    def test_scripts_parse(self):
+        p = subprocess.run(["bash", "-n", str(HERE.parent / "bin" / "agentdeck"),
+                            str(HERE.parent / "bin" / "update")], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
