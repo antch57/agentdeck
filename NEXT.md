@@ -20,7 +20,8 @@ first for how everything works today.
   weekly update check.
 - Sub-agents go out as ten groups, one type of work each: design (Design),
   build (Build), review (Review), research (Research), QA, security,
-  documentation, release, integrations, and triage. Research may use Sonnet.
+  documentation, release, integrations, and triage. Each group sets its model in
+  its `sub_agents/<group>/AGENT.md` frontmatter.
   Group rules live in `sub_agents/`; the Claude adapter loads them with
   `claude --agents`, while other harnesses receive the shared head prompt
   through their configured command template.
