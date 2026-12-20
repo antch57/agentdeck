@@ -8,7 +8,7 @@
       "name": "agentdeck",
       "source": ".",
       "description": "A calm head agent that coordinates focused sub-agent groups.",
-      "version": "0.4.0"
+      "version": "0.4.1"
     }
   ]
 }
