@@ -52,43 +52,4 @@ jobs:
           BUMP: ${{ steps.release.outputs.bump }}
           PREVIOUS_TAG: ${{ steps.release.outputs.previous_tag }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          branch="chore/release-v$VERSION"
-          if ! pr_count=$(gh pr list --head "$branch" --json number --jq 'length'); then
-            echo "Failed to query release PR $branch." >&2
-            exit 1
-          fi
-          if [ "$pr_count" -gt 0 ]; then
-            echo "Release PR $branch already exists."
-            exit 0
-          fi
-          if ! branch_ref=$(git ls-remote --heads origin "$branch"); then
-            echo "Failed to query remote release branch $branch." >&2
-            exit 1
-          fi
-          if [ -n "$branch_ref" ]; then
-            if ! git fetch origin "$branch"; then
-              echo "Failed to fetch remote release branch $branch." >&2
-              exit 1
-            fi
-            git switch --track -c "$branch" "origin/$branch"
-            python3 scripts/package.py --tag "v$VERSION"
-          else
-            if ! git fetch origin main --prune; then
-              echo "Failed to fetch origin/main." >&2
-              exit 1
-            fi
-            git switch -c "$branch" origin/main
-            python3 scripts/release_version.py --apply --github-output release-output.txt
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .github/plugin/marketplace.json
-            git commit -m "chore(release): v$VERSION"
-            git push --set-upstream origin "$branch"
-          fi
-          gh pr create --base main --head "$branch" \
-            --title "chore(release): v$VERSION" \
-            --body "Prepare v$VERSION ($BUMP bump) from $PREVIOUS_TAG.
-
-          Updates all package manifests to v$VERSION. Merge this PR to allow the
-          controlled tag workflow to create v$VERSION and trigger the release workflow."
+        run: bash scripts/release_branch.sh

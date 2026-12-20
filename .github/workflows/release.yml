@@ -45,7 +45,7 @@ jobs:
         if: github.event_name == 'push'
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Validate shell scripts
-        run: bash -n install.sh uninstall.sh bin/agentdeck bin/update bin/make-notifier hooks/agentdeck-hook.sh
+        run: bash -n install.sh uninstall.sh bin/agentdeck bin/update bin/make-notifier hooks/agentdeck-hook.sh scripts/release_branch.sh
       - name: Validate JSON manifests
         run: |
           python3 - <<'PY'

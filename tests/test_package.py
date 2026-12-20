@@ -170,11 +170,36 @@ class PackageTest(unittest.TestCase):
             workflow,
         )
 
-    def test_semantic_version_workflow_reuses_existing_release_branch(self):
+    def test_semantic_version_workflow_calls_release_branch_script(self):
         workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
-        self.assertIn('git fetch origin "$branch"', workflow)
-        self.assertIn('git switch --track -c "$branch" "origin/$branch"', workflow)
-        self.assertIn('python3 scripts/package.py --tag "v$VERSION"', workflow)
+        self.assertIn("run: bash scripts/release_branch.sh", workflow)
+        self.assertIn("VERSION: ${{ steps.release.outputs.version }}", workflow)
+        self.assertIn("BUMP: ${{ steps.release.outputs.bump }}", workflow)
+        self.assertIn("PREVIOUS_TAG: ${{ steps.release.outputs.previous_tag }}", workflow)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
+        self.assertNotIn("git push --set-upstream", workflow)
+        self.assertNotIn('git switch --track -c "$branch" "origin/$branch"', workflow)
+
+    def test_release_branch_script_pushes_with_lease_and_reports_failures(self):
+        script = (ROOT / "scripts" / "release_branch.sh").read_text()
+        self.assertIn("set -euo pipefail", script)
+        self.assertIn('--force-with-lease="refs/heads/$branch:$remote_sha"', script)
+        self.assertIn('git switch -C "$branch" origin/main', script)
+        self.assertIn("Failed to query release PR", script)
+        self.assertIn("Failed to query remote release branch", script)
+        self.assertIn("Failed to fetch origin/main", script)
+        self.assertIn("::error::Release branch $branch changed during this run", script)
+        self.assertNotIn("git push --set-upstream", script)
+        self.assertNotIn("--force ", script)
+
+    def test_shell_validation_covers_release_branch_script(self):
+        for name in ("ci.yml", "release.yml"):
+            workflow = (ROOT / ".github" / "workflows" / name).read_text()
+            self.assertIn(
+                "bash -n install.sh uninstall.sh bin/agentdeck bin/update bin/make-notifier "
+                "hooks/agentdeck-hook.sh scripts/release_branch.sh",
+                workflow,
+            )
 
     def test_semantic_version_workflow_skips_release_merge_commits(self):
         workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
@@ -183,20 +208,3 @@ class PackageTest(unittest.TestCase):
             workflow,
         )
 
-    def test_semantic_version_workflow_fails_remote_branch_query(self):
-        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
-        self.assertIn('if ! branch_ref=$(git ls-remote --heads origin "$branch"); then', workflow)
-        self.assertIn('if [ -n "$branch_ref" ]; then', workflow)
-        self.assertIn("Failed to query remote release branch", workflow)
-        self.assertIn('if ! git fetch origin "$branch"; then', workflow)
-        self.assertIn("Failed to fetch remote release branch", workflow)
-        self.assertIn("Failed to fetch origin/main", workflow)
-        self.assertNotIn("git ls-remote --exit-code", workflow)
-
-    def test_semantic_version_workflow_fails_release_pr_query(self):
-        workflow = (ROOT / ".github" / "workflows" / "semantic-version.yml").read_text()
-        self.assertIn(
-            'if ! pr_count=$(gh pr list --head "$branch" --json number --jq \'length\'); then',
-            workflow,
-        )
-        self.assertIn("Failed to query release PR", workflow)
