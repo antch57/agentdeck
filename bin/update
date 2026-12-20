@@ -92,7 +92,13 @@ if [ -n "$sessions" ]; then
     tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK sub_agents $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$AGENTDECK board $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK book $c" 2>/dev/null
-    tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK usage $c" 2>/dev/null
+    if tmux -L agentdeck display -p -t "$c:1.5" '#{pane_id}' >/dev/null 2>&1; then
+      tmux -L agentdeck respawn-pane -k -t "$c:1.5" "$AGENTDECK usage $c" 2>/dev/null
+    else
+      # Windows opened before the Usage pane existed: add it the way bin/agentdeck does.
+      tmux -L agentdeck split-window -v -l 50% -t "$c:1.4" "$AGENTDECK usage $c" 2>/dev/null &&
+        tmux -L agentdeck select-pane -t "$c:1.5" -T "Usage" 2>/dev/null
+    fi
   done
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else

@@ -1555,7 +1555,10 @@ def transcript_tokens(path, cache):
     try:
         st = os.stat(path)
     except OSError:
-        return None
+        # Transcript gone (cleaned up): the totals we already counted still stand.
+        hit = cache.get(path)
+        return hit["tokens_by_model"] if isinstance(hit, dict) and isinstance(hit.get("tokens_by_model"), dict) \
+            else None
     hit = cache.get(path)
     if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime") == st.st_mtime \
             and isinstance(hit.get("tokens_by_model"), dict):
@@ -1595,6 +1598,7 @@ def collect_usage(client, events=None):
                 path = locate_transcript(aid, sessions[aid])
                 if path:
                     located[aid] = path
+        path = path or recorded.get(aid) or located.get(aid)   # a deleted transcript may still be cached
         out[aid] = transcript_tokens(path, cache) if path else None
     if located:
         cache["_located"] = located
@@ -2468,6 +2472,7 @@ def compact(n):
 
 
 USAGE_HELP = "usage: agentdeck.py usage <client> [--once] [--days N]"
+USAGE_NARROW = 50   # below this many columns the usage rows put the share right after the group
 
 
 def render_usage(client, width, days=USAGE_DAYS, now=None, models=None):
@@ -2475,13 +2480,18 @@ def render_usage(client, width, days=USAGE_DAYS, now=None, models=None):
     data = aggregate_usage(client, days=days, now=now)
     models = group_models() if models is None else models
     sep = MUTED + " \u00b7 " + RESET
-    window = "last %d days" % days if days else "all time"
+    window = ("last %d day%s" % (days, "" if days == 1 else "s")) if days else "all time"
     lines = [BOLD + HEADING + "GROUP USAGE" + RESET + sep + window + sep + compact(data["total"]) + " tokens"]
+    narrow = width < USAGE_NARROW
     for group, row in data["groups"].items():
-        model = models.get(group, "inherit" if group in TEAMS else "-")
-        if row["family"] and row["family"] != model_family(model):
-            model += MUTED + " (ran %s)" % row["family"] + RESET
-        parts = [BOLD + group + RESET, model, "%d%% %s" % (row["share"], bar(row["share"], 100))]
+        model = models.get(group, "inherit" if group in TEAMS else "mixed")
+        if narrow:
+            # Keep the share visible: group, share, model; no bar and no "(ran ...)" note.
+            parts = [BOLD + group + RESET, "%d%%" % row["share"], model]
+        else:
+            if row["family"] and row["family"] != model_family(model):
+                model += MUTED + " (ran %s)" % row["family"] + RESET
+            parts = [BOLD + group + RESET, model, "%d%% %s" % (row["share"], bar(row["share"], 100))]
         if row["runs"]:
             parts.append("n/a" if row["tokens"] is None else compact(row["tokens"]) + " tokens")
             parts.append("%d run%s" % (row["runs"], "" if row["runs"] == 1 else "s"))
@@ -2903,8 +2913,13 @@ def main(argv):
         loop(render_book, client, "--once" in argv)
     elif cmd == "usage":
         days = USAGE_DAYS
-        if "--days" in argv:
-            value = argv[argv.index("--days") + 1] if argv.index("--days") + 1 < len(argv) else ""
+        given = [a for a in argv[3:] if a == "--days" or a.startswith("--days=")]
+        if given:
+            if given[-1] == "--days":
+                i = len(argv) - 1 - argv[::-1].index("--days")
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+            else:
+                value = given[-1].split("=", 1)[1]
             if not value.isdigit():
                 print(USAGE_HELP)
                 return 1

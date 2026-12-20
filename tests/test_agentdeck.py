@@ -2153,6 +2153,16 @@ class UsageCollectTest(Base):
             f.write(usage_line("m2", inp=5) + "\n")
         self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 15}})
 
+    def test_deleted_transcript_keeps_cached_totals(self):
+        t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
+        agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        t.unlink()
+        self.assertEqual(agentdeck.collect_usage("acme"), {"a1": {"claude-sonnet-4-5": 10}})
+        cache = {str(t): {"size": 1, "mtime": 1, "tokens_by_model": {"m": 3}}}
+        self.assertEqual(agentdeck.transcript_tokens(str(t), cache), {"m": 3})
+        self.assertIsNone(agentdeck.transcript_tokens(str(t), {}))
+
     def test_corrupt_or_deleted_cache_costs_only_a_reread(self):
         t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
         agentdeck.append("acme", {"type": "stop", "agent": "a1", "agent_transcript_path": str(t)})
@@ -2341,6 +2351,38 @@ class UsageDashboardTest(UsageBase):
         for ln, group in zip(lines[1:], agentdeck.TEAMS):
             self.assertTrue(ln.startswith(group + " \u00b7"), ln)
 
+    def test_very_narrow_pane_keeps_share(self):
+        self.stop("d1", self.run_agent("d1", "documentation", tokens=340, model="claude-sonnet-4-5"))
+        self.stop("b1", self.run_agent("b1", "build", tokens=660))
+        lines = self.render(width=36, models=self.models(documentation="haiku"))
+        for ln in lines:
+            self.assertLessEqual(len(ln), 36, ln)
+        self.assertTrue(self.row(lines, "documentation").startswith("documentation \u00b7 34% \u00b7 haiku"),
+                        self.row(lines, "documentation"))
+        self.assertTrue(self.row(lines, "triage").startswith("triage \u00b7 0% \u00b7 inherit"))
+
+    def test_one_day_window_is_singular(self):
+        self.assertIn("last 1 day \u00b7", self.render(days=1)[0])
+        self.assertIn("last 7 days \u00b7", self.render(days=7)[0])
+
+    def test_other_row_model_is_mixed(self):
+        self.stop("g1", self.run_agent("g1", "general-purpose", tokens=3))
+        row = self.row(self.render(), "other")
+        self.assertTrue(row.startswith("other \u00b7 mixed (ran sonnet) \u00b7"), row)
+
+    def test_cli_days_equals_form(self):
+        self.stop("b1", self.run_agent("b1", "build", tokens=50, age_days=10), ts=self.now - 10 * self.DAY)
+        self.stop("b2", self.run_agent("b2", "build", tokens=10))
+        p = self.cli("--once", "--days=7")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = agentdeck.strip_ansi(p.stdout).splitlines()
+        self.assertIn("last 7 days", out[0])
+        self.assertIn("\u00b7 1 run", self.row(out, "build"))
+        for bad in ("--days=", "--days=soon", "--days=-3"):
+            p = self.cli("--once", bad)
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("usage: agentdeck.py usage <client> [--once] [--days N]", p.stdout + p.stderr)
+
     def test_configured_and_actual_model_differ(self):
         self.stop("r1", self.run_agent("r1", "review", tokens=100, model="claude-sonnet-4-5"))
         self.stop("b1", self.run_agent("b1", "build", tokens=100, model="claude-sonnet-4-5"))
@@ -2411,6 +2453,40 @@ class UsagePaneTest(unittest.TestCase):
         self.assertEqual(respawns, launcher)
         self.assertEqual(len(re.findall(r"respawn-pane", text)), len(launcher))
         self.assertNotIn("stage", text)
+
+    def test_update_adds_usage_pane_to_old_windows(self):
+        text = (HERE.parent / "bin" / "update").read_text()
+        launcher = (HERE.parent / "bin" / "agentdeck").read_text()
+        self.assertIn('display -p -t "$c:1.5"', text)
+        self.assertIn('split-window -v -l 50% -t "$c:1.4"', text)
+        self.assertIn('select-pane -t "$c:1.5" -T "Usage"', text)
+        self.assertIn('split-window -v -l 50% -t "$client:1.4"', launcher)
+
+    def test_update_pane_reload_against_fake_tmux(self):
+        """Run bin/update's reload block with a fake tmux: old windows get a split, new ones a respawn."""
+        import re
+        import tempfile
+        text = (HERE.parent / "bin" / "update").read_text()
+        block = re.search(r"\n(sessions=.*?\nfi)\n", text, re.S).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "log"
+            fake = Path(d) / "tmux"
+            fake.write_text('#!/bin/bash\necho "$*" >> "%s"\n'
+                            'case "$*" in\n'
+                            '  *list-sessions*) echo old; echo new ;;\n'
+                            '  *"display -p -t old:1.5"*) exit 1 ;;\n'
+                            'esac\nexit 0\n' % log)
+            fake.chmod(0o755)
+            script = 'say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+            env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]))
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            calls = log.read_text().splitlines()
+        self.assertTrue(any("split-window -v -l 50% -t old:1.4" in c and "usage old" in c for c in calls), calls)
+        self.assertIn("-L agentdeck select-pane -t old:1.5 -T Usage", calls)
+        self.assertFalse(any("respawn-pane -k -t old:1.5" in c for c in calls), calls)
+        self.assertTrue(any("respawn-pane -k -t new:1.5" in c and "usage new" in c for c in calls), calls)
+        self.assertFalse(any("split-window" in c and "new:" in c for c in calls), calls)
 
     def test_scripts_parse(self):
         p = subprocess.run(["bash", "-n", str(HERE.parent / "bin" / "agentdeck"),
