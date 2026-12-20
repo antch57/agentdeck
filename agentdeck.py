@@ -1127,13 +1127,13 @@ def mark_updated():
 
 
 def notify(client, text):
-    """Post a desktop notification (or log it in tests). Only cards call this."""
-    text = "AgentDeck: " + text
+    """Post a desktop notification (or log it in tests). Cards and wait items call this.
+    The desktop title already says AgentDeck, so the message goes bare."""
     desktop(client, text)
     log = os.environ.get("AGENTDECK_NOTIFY_LOG")
     if log:
         with open(log, "a") as f:
-            f.write(text + "\n")
+            f.write("AgentDeck: " + text + "\n")
 
 
 
@@ -2286,6 +2286,7 @@ def waiting_items(client):
 
 def add_wait(client, text):
     append(client, {"type": "wait", "text": text})
+    notify(client, "waiting on you: " + text)
 
 
 def clear_response_cards(client, prompt):

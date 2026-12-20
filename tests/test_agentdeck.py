@@ -1251,6 +1251,35 @@ class DesktopTest(Base):
         self.card()
         self.assertFalse((self.root / "desktop.log").exists())
 
+    def test_wait_posts_a_desktop_notification(self):
+        agentdeck.add_wait("acme", "approve proposal x")
+        lines = (self.root / "desktop.log").read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("AgentDeck: acme | "))
+        self.assertIn("approve proposal x", lines[0])
+        self.assertIn("approve proposal x", [it.get("text") for it in agentdeck.waiting_items("acme")])
+
+    def test_wait_from_the_shell_notifies(self):
+        env = dict(os.environ, AGENTDECK_ROOT=str(self.root),
+                   AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
+                   AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"))
+        p = subprocess.run([sys.executable, str(AGENTDECK), "wait", "acme", "approve", "the", "push"],
+                           capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("approve the push", (self.root / "desktop.log").read_text())
+
+    def test_wait_respects_the_off_switch(self):
+        self.set_cfg(desktop_notifications=False)
+        agentdeck.add_wait("acme", "x")
+        self.assertFalse((self.root / "desktop.log").exists())
+        self.assertIn("x", [it.get("text") for it in agentdeck.waiting_items("acme")])
+
+    def test_banner_text_is_not_doubled(self):
+        agentdeck.notify("acme", "alpha hit a problem")
+        self.assertEqual((self.root / "desktop.log").read_text().splitlines(),
+                         ["AgentDeck: acme | alpha hit a problem"])
+        self.assertIn("AgentDeck", (self.root / "notify.log").read_text())
+
     def fake_notifier(self, code):
         f = self.root / "notifier"
         f.write_text("#!/bin/sh\necho \"$@\" > %s/notifier.args\nexit %d\n" % (self.root, code))
