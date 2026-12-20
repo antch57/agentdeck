@@ -462,18 +462,30 @@ client by workspace path. This keeps hook behavior out of individual
 repositories while still allowing each client to have separate state and
 rules.
 
-When AgentDeck launches Copilot, it writes the canonical group agent profiles
-to the client's ignored `state/copilot-home/agents/` directory and sets
-`COPILOT_HOME` for that process. This uses Copilot's supported user-level
-agent discovery without placing generated `.github/agents/*.agent.md` files
-in a repository. The session-local home also receives the routing hook; the
-tradeoff is that Copilot launched outside AgentDeck will not see these
-client-specific role profiles.
+When AgentDeck launches Copilot, it writes the head agent (`agentdeck`) and
+one agent per group (`agentdeck-<group>`, so Copilot's built-in `research`
+agent never shadows AgentDeck's) to the client's ignored
+`state/copilot/.github/agents/` folder, and passes that folder with
+`--add-dir`. Nothing is written into your repositories, and Copilot keeps your
+own `~/.copilot` home: your global instructions, plugins and login stay in
+effect, exactly as they do for Claude.
 
-Copilot also supports native `AGENTS.md` instructions if you add them to a
-project. Claude-specific
-`.claude/settings.json` is generated only when a client explicitly selects
-the Claude adapter.
+### Global rules, per-client opinions
+
+AgentDeck respects your global setup and layers its opinions on top. Keep your
+personal rules in one harness-agnostic file and link each harness to it:
+
+```sh
+ln -s ~/AGENTS.md ~/.claude/CLAUDE.md
+ln -s ~/AGENTS.md ~/.copilot/copilot-instructions.md
+```
+
+Both harnesses then read those rules everywhere, inside AgentDeck or not.
+AgentDeck adds its per-client ways of working through launch flags only
+(Claude: `--settings`, `--agents`, `--append-system-prompt`; Copilot:
+`--agent`, `--add-dir`, `--additional-mcp-config`), never by swapping a
+harness's home folder. A project's own `AGENTS.md` or `CLAUDE.md` stays the
+project's: AgentDeck never writes one.
 Keep credentials in environment variables or the MCP configuration mechanism;
 do not commit secrets.
 
@@ -512,11 +524,13 @@ MCP status, and native agent definitions are only active for the Claude
 adapter.
 
 For Copilot, omit `harness_command`. AgentDeck starts Copilot in persistent
-autopilot mode with `--autopilot --add-dir`; a normal launch or `restart`
-adds `--continue` to resume the latest conversation, while `fresh` omits it.
-It writes the client-specific prompt to
-the workspace's native `AGENTS.md`. Do not use Copilot's `--prompt` option for
-the head launcher; that mode is one-shot and exits after answering.
+autopilot mode as the `agentdeck` head agent (`--autopilot --agent agentdeck
+--add-dir <agents> --add-dir <workspace>`, plus `--additional-mcp-config
+@<profile>/.mcp.json`); a normal launch or `restart` adds `--continue` to
+resume the latest conversation, while `fresh` omits it. The head agent file
+carries the client's head prompt, rewritten at every launch. Do not use
+Copilot's `--prompt` option for the head launcher; that mode is one-shot and
+exits after answering.
 
 ### Harness adapter model
 

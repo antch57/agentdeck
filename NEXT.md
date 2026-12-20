@@ -12,8 +12,9 @@ first for how everything works today.
   on `main`.
 - The full package is installed through `./install.sh`. The launcher is
   `~/bin/agentdeck`, Copilot hooks are registered at
-  `~/.copilot/hooks/agentdeck.json`, and generated workspace files are
-  `AGENTS.md` and `.mcp.json` in the selected workspace.
+  `~/.copilot/hooks/agentdeck.json`. The only file AgentDeck writes into a
+  workspace is `agentdeck.settings.json`; Copilot's agents live in the
+  client's `state/copilot/.github/agents/`.
 - Run `agentdeck update` to fetch a fast-forward update from `origin`, refresh
   dependencies and open panes, and run the test suite. It skips source updates
   when the checkout has local changes. The launcher also performs a quiet

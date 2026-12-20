@@ -570,8 +570,7 @@ code line together.
   skill folders, since background groups cannot answer a prompt.
   Harness-agnostic: subagent_plugins name plugins, not marketplace keys;
   plugin_install_path() searches the client harness's home first
-  (~/.claude/plugins or ~/.copilot/installed-plugins, the user's real one
-  even while COPILOT_HOME points at the client runtime home). Copilot gets
+  (~/.claude/plugins or ~/.copilot/installed-plugins). Copilot gets
   `--add-dir <plugin>/skills` instead of Read rules.
 - Personality vs technical style: personalities/*.md are voice only. Branch,
   commit, trailer, lint and PR conventions live in styles/<name>.md, picked
@@ -681,6 +680,21 @@ prompts in auto mode (docs) and beats a matching allow rule (tested
 with claude -p: the write was refused, not allowed).
 Also fixed: the push block only matched "git push"; "git -C <repo>
 push" and other forms slipped past for subagent too.
+
+## Update 2026-12-20: Copilot gets AgentDeck through flags
+
+Superseded the runtime home below. Copilot launches with `--agent agentdeck
+--add-dir state/copilot`: the head prompt and the groups are agent files in
+that folder's `.github/agents/`, and COPILOT_HOME is left alone, so the
+user's global instructions (~/.copilot/copilot-instructions.md, a link to
+~/AGENTS.md), plugins and login apply, as they do for Claude. Groups are
+`agentdeck-<group>` on Copilot because a built-in agent wins over a custom
+one of the same name (`research`); hooks map the names back, and the role
+guard accepts only prefixed names there. The profile's .mcp.json goes in
+with `--additional-mcp-config`. init no longer writes AGENTS.md or .mcp.json
+into the workspace. Checked live with Copilot CLI 1.0.128: the head answered
+as the agentdeck agent, listed the ten agentdeck-* groups next to the
+built-ins, and quoted the global instructions.
 
 ## Update 2026-12-18: Copilot role profiles stay out of repositories
 
