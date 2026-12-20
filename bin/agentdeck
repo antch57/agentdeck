@@ -5,6 +5,8 @@
 # agentdeck <client> stop     close that client's agentdeck window
 # agentdeck <client> restart  close it and open it again (AgentDeck picks up his last chat)
 # agentdeck <client> fresh    close it and open it with a brand-new chat
+#   add --harness claude|copilot (or --claude, --copilot) to any of these to pick
+#   the harness for this launch, whatever the settings say
 # agentdeck update            update AgentDeck's parts (also runs by itself once a week)
 # agentdeck                   list clients
 set -euo pipefail
@@ -31,6 +33,26 @@ fi
 if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
 if [ "$1" = personality ]; then exec $AGENTDECK personality "${@:2}"; fi
 client="$1"; shift
+# --harness <name> / --claude / --copilot, anywhere after the client: this launch only.
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --harness) [ $# -ge 2 ] || { echo "--harness needs a name: claude or copilot"; exit 1; }
+               harness="$2"; shift 2 ;;
+    --harness=*) harness="${1#--harness=}"; shift ;;
+    --claude|--copilot) harness="${1#--}"; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+if [ -n "${harness:-}" ]; then
+  case "$harness" in
+    *[!a-z0-9-]*|"") echo "Unknown harness '$harness': use claude or copilot"; exit 1 ;;
+  esac
+  export AGENTDECK_HARNESS="$harness"
+  # Every pane and the status line run through $AGENTDECK, so they all see it.
+  AGENTDECK="env AGENTDECK_HARNESS=$harness $AGENTDECK"
+fi
 cdir="$PROFILE_HOME/$client"
 if [ ! -f "$cdir/agentdeck.settings.json" ]; then
   ws="$WORKSPACES_HOME/$client"
@@ -56,6 +78,12 @@ case "${1:-}" in
 esac
 if [ $# -gt 0 ]; then exec $AGENTDECK "$1" "$client" "${@:2}"; fi
 
+if [ -n "${harness:-}" ] && "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
+  running="$("${TM[@]}" show-options -v -t "$client" @agentdeck_harness 2>/dev/null || true)"
+  if [ -n "$running" ] && [ "$running" != "$harness" ]; then
+    echo "agentdeck $client is already running on $running. To switch: agentdeck $client restart --harness $harness"
+  fi
+fi
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   # Start the agentdeck in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
@@ -75,6 +103,7 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   "${TM[@]}" split-window -v -l 50% -t "$client:1.4" -c "$ws" "$AGENTDECK usage $client"
   "${TM[@]}" select-pane -t "$client:1.5" -T "Usage"
   "${TM[@]}" set -g @agentdeck "$HOME_DIR/agentdeck.py"
+  "${TM[@]}" set -t "$client" @agentdeck_harness "$($AGENTDECK harness "$client")"
   "${TM[@]}" set -t "$client" status-left "#[bg=#2563EB,fg=#FFFFFF,bold] AGENT#[bg=#1D4ED8,fg=#FFFFFF,bold]DECK #[bg=#1E293B,fg=#FFFFFF,bold] $client #[default] "
   "${TM[@]}" set -t "$client" status-right "#($AGENTDECK status $client) #[fg=#94A3B8]|#[default] %H:%M #[range=user|agentdeckexit]#[bg=#DC2626,fg=#FFFFFF,bold] exit #[norange default]"
   "${TM[@]}" select-pane -t "$client:1.1"

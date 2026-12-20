@@ -333,6 +333,20 @@ agentdeck <client> fresh   # start a new conversation with the configured harnes
 agentdeck <client> stop    # stop the client session
 ```
 
+Pick the harness from the command line with `--harness claude|copilot`, or the
+short `--claude` / `--copilot`. It works with any of the commands above and
+applies to that launch only; without it, the `harness` setting decides
+(default `claude`). A new client is created for the harness you pick.
+
+```sh
+agentdeck <client> --copilot                  # open on Copilot
+agentdeck <client> restart --harness claude   # switch a running client to Claude
+```
+
+A client runs one harness at a time: if it is already open on the other
+harness, AgentDeck says so and reattaches; use `restart` with the flag to
+switch.
+
 On first launch, AgentDeck creates a default client profile. Add connectors
 to the generated profile only when needed. With the settings above, profiles
 live under `~/.agentdeck/profiles/<client>/` and workspaces under

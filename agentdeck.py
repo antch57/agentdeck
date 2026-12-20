@@ -36,6 +36,7 @@ Internal commands:
   agentdeck.py install-hooks           Install the global Copilot hook
   agentdeck.py init <client>            Create a default profile for a client
   agentdeck.py clients                  List clients
+  agentdeck.py harness <client>         Print the harness this client launches with
   agentdeck.py profile-home             Print the configured profile directory
   agentdeck.py workspace-home           Print the configured workspace directory
 """
@@ -456,8 +457,9 @@ def role_prompt(client):
 
 
 def harness_name(client):
-    """Return the configured AI harness name for this client."""
-    return setting(client, "harness") or "claude"
+    """The AI harness for this client: the launcher's --harness flag
+    (AGENTDECK_HARNESS) for this launch, else the settings, else claude."""
+    return os.environ.get("AGENTDECK_HARNESS") or setting(client, "harness") or "claude"
 
 
 # ---------- per-client harness config (models, plugins, skills) ----------
@@ -585,6 +587,8 @@ def effective_config(client):
         source, value = setting_source(client, key)
         if key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
             source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
+        if key == "harness" and os.environ.get("AGENTDECK_HARNESS"):
+            source, value = "--harness (AGENTDECK_HARNESS)", os.environ["AGENTDECK_HARNESS"]
         rows.append((key, value, source))
     checks = {"models": (lambda v: isinstance(v, str) and v.strip(), "a model name"),
               "plugins": (lambda v: isinstance(v, bool), "true or false"),
@@ -855,7 +859,7 @@ def init_client(client):
     c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
-    harness = settings().get("harness") or "claude"
+    harness = os.environ.get("AGENTDECK_HARNESS") or settings().get("harness") or "claude"
     # The profile only; settings go in agentdeck.settings.json files, so improved
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
     profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
@@ -3526,6 +3530,8 @@ def main(argv):
                     print("    %s: %s" % (who, text))
     elif cmd == "workspace":
         print(workspace(client))
+    elif cmd == "harness":
+        print(harness_name(client))
     elif cmd == "prompt":
         f = state_dir(client) / "role-prompt.md"
         f.write_text(role_prompt(client))

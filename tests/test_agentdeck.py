@@ -2728,6 +2728,53 @@ class LauncherNoSessionTest(Base):
         self.assertIn("launch-head acme", lines[0])
         self.assertNotIn("--fresh", lines[0])
 
+    def test_harness_flag_reaches_every_pane(self):
+        p = self.run_launcher("fresh", "--harness", "copilot")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.tmux_log.read_text()
+        start = self.new_session_lines()[0]
+        self.assertIn("AGENTDECK_HARNESS=copilot", start)
+        self.assertTrue(start.rstrip().endswith("--fresh"), start)
+        panes = [l for l in log.splitlines() if " split-window " in " %s " % l]
+        self.assertTrue(panes and all("AGENTDECK_HARNESS=copilot" in l for l in panes), log)
+        self.assertIn("@agentdeck_harness copilot", log)
+
+    def test_short_harness_flags(self):
+        p = self.run_launcher("--claude", "restart")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("AGENTDECK_HARNESS=claude", self.new_session_lines()[0])
+
+    def test_bad_harness_name_is_refused(self):
+        p = self.run_launcher("--harness", "rm -rf")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("Unknown harness", p.stdout)
+        self.assertEqual(self.new_session_lines(), [])
+
+
+class HarnessFlagTest(Base):
+    def tearDown(self):
+        os.environ.pop("AGENTDECK_HARNESS", None)
+        super().tearDown()
+
+    def test_flag_wins_over_the_settings_for_this_launch(self):
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
+        os.environ["AGENTDECK_HARNESS"] = "copilot"
+        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+        row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
+        self.assertEqual(row[1:], ("copilot", "--harness (AGENTDECK_HARNESS)"))
+
+    def test_settings_apply_without_the_flag(self):
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
+        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+
+    def test_new_client_takes_the_flags_harness(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        os.environ["AGENTDECK_HARNESS"] = "copilot"
+        agentdeck.init_client("fresh")
+        self.assertFalse((self.root / "clients" / "fresh" / ".claude").exists())
+        profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
+        self.assertEqual(profile["harness"], "copilot")
+
 
 class StablePathTest(Base):
     """Generated script paths survive a Homebrew upgrade (Cellar -> opt)."""
