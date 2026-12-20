@@ -681,6 +681,22 @@ with claude -p: the write was refused, not allowed).
 Also fixed: the push block only matched "git push"; "git -C <repo>
 push" and other forms slipped past for subagent too.
 
+## Update 2026-12-20: Copilot follows the same settings as Claude
+
+- Models: orchestrator via `--model`, groups via `model:` in their agent
+  files; aliases map to Copilot ids (COPILOT_MODELS). Live check (CLI
+  1.0.128): Copilot lists the group with its model, but a delegated group
+  ran on the head's model, also with `subagents.agents.<name>.model` in the
+  added folder's settings. Kept, documented as unverified for Copilot.
+- Plugins: COPILOT_PLUGIN_DIR_ONLY=true plus `--plugin-dir` for each plugin
+  the `plugins` setting turns on, by the same rules as Claude's
+  enabledPlugins (subagent plugins stay out). Live: the head reported no
+  superpowers instructions.
+- `autopilot` setting (default true): Copilot `--autopilot`, Claude
+  `--permission-mode auto` (live: accepted).
+- Not mapped: `skills` (Copilot only has persistent `copilot skill
+  disable`) and the `subagents` model for built-in agent types.
+
 ## Update 2026-12-20: Copilot gets AgentDeck through flags
 
 Superseded the runtime home below. Copilot launches with `--agent agentdeck

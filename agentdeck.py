@@ -275,6 +275,9 @@ BUILTIN_DEFAULTS = {
     "style": "conventional",
     "quiet_minutes": 10,
     "desktop_notifications": True,
+    # Keep working without stopping to ask: Copilot's --autopilot, Claude's
+    # auto permission mode (a classifier approves safe actions).
+    "autopilot": True,
     "models": {
         # The orchestrator mostly coordinates; judgment-heavy groups get opus.
         "orchestrator": "sonnet", "subagents": "sonnet",
@@ -578,7 +581,7 @@ def effective_config(client):
     """[(key, value, source)] for every setting, for `agentdeck.py config <client>`."""
     rows = []
     for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications",
-                "subagent_plugins"):
+                "autopilot", "subagent_plugins"):
         source, value = setting_source(client, key)
         if key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
             source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
@@ -612,6 +615,8 @@ def harness_command(client, prompt_file, fresh=False):
         orchestrator = client_model(client, "orchestrator")
         if orchestrator:
             args += ["--model", orchestrator]
+        if setting(client, "autopilot"):
+            args += ["--permission-mode", "auto"]
         args += ["--agents", agents_json(client),
                  "--settings", str(launch_settings(client)),
                  "--mcp-config", str(client_dir(client) / ".mcp.json"),
@@ -619,9 +624,14 @@ def harness_command(client, prompt_file, fresh=False):
         return args
     command = setting(client, "harness_command")
     if name == "copilot" and not command:
-        args = ["copilot", "--autopilot"]
+        args = ["copilot"]
+        if setting(client, "autopilot"):
+            args.append("--autopilot")
         if not fresh:
             args.append("--continue")
+        orchestrator = client_model(client, "orchestrator")
+        if orchestrator:
+            args += ["--model", copilot_model(orchestrator)]
         # Copilot's equivalents of Claude's --append-system-prompt and --agents: the
         # head and the groups are agent files in a folder loaded with --add-dir, so
         # the user's own ~/.copilot (global instructions, plugins, login) stays in use.
@@ -631,6 +641,9 @@ def harness_command(client, prompt_file, fresh=False):
         mcp = client_dir(client) / ".mcp.json"
         if mcp.exists():
             args += ["--additional-mcp-config", "@" + str(mcp)]
+        # With COPILOT_PLUGIN_DIR_ONLY (see harness_env) only these plugins load.
+        for root in copilot_session_plugins(client):
+            args += ["--plugin-dir", str(root)]
         # Copilot's way to let background groups read the skill files without a prompt.
         for root in subagent_plugin_roots(client):
             args += ["--add-dir", str(root / "skills")]
@@ -673,13 +686,69 @@ def copilot_agent_dir(client):
     return state_dir(client) / "copilot"
 
 
-def copilot_agent_file(description, prompt):
-    return ("---\ndescription: " + json.dumps(description) + "\n---\n\n"
-            + COPILOT_AGENT_MARKER + "\n\n" + prompt.strip() + "\n")
+def copilot_agent_file(description, prompt, model=None):
+    front = "description: " + json.dumps(description) + "\n"
+    if model:
+        front += "model: " + json.dumps(copilot_model(model)) + "\n"
+    return "---\n" + front + "---\n\n" + COPILOT_AGENT_MARKER + "\n\n" + prompt.strip() + "\n"
 
 
-# The generated Copilot agent files don't carry the group's `model:` yet:
-# the Copilot model ids aren't verified.
+# AgentDeck's model names are Claude Code's aliases; Copilot wants full ids.
+# Anything else (a full id, `auto`) passes through unchanged.
+COPILOT_MODELS = {"opus": "claude-opus-5.5", "sonnet": "claude-sonnet-5.5",
+                  "haiku": "claude-haiku-5.5", "fable": "claude-fable-5.2"}
+
+
+def copilot_model(model):
+    return COPILOT_MODELS.get(str(model).lower(), model)
+
+
+def copilot_installed_plugins():
+    """{name@marketplace: (folder, enabled in Copilot)} for the user's Copilot plugins."""
+    enabled = {}
+    try:
+        text = (copilot_home() / "config.json").read_text()
+        text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("//"))
+        for entry in json.loads(text).get("installedPlugins") or []:
+            enabled["%s@%s" % (entry.get("name"), entry.get("marketplace"))] = entry.get("enabled", True) is not False
+    except (OSError, ValueError, AttributeError):
+        pass
+    found = {}
+    for d in sorted((copilot_home() / "installed-plugins").glob("*/*")):
+        if d.is_dir():
+            key = "%s@%s" % (d.name, d.parent.name)
+            found[key] = (d, enabled.get(key, True))
+    return found
+
+
+def copilot_session_plugins(client):
+    """The plugin folders a Copilot session loads, by the same rules as Claude's
+    enabledPlugins: "*" sets every installed plugin, the subagent plugins stay
+    out (the groups read their skills from disk), and a named plugin wins."""
+    plugins, sources = merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")
+    star = plugins.pop("*", None)
+    installed = copilot_installed_plugins()
+    on = {key: (star if star is not None else enabled) for key, (_, enabled) in installed.items()}
+    names = {p.partition("@")[0] for p in subagent_plugins(client)}
+    on.update({key: False for key in on if key.partition("@")[0] in names})
+    for wanted, value in plugins.items():
+        if sources.get(wanted) == "built-in":
+            continue
+        for key in on:
+            if key == wanted or key.partition("@")[0] == wanted:
+                on[key] = value
+    return [installed[key][0] for key in sorted(on) if on[key]]
+
+
+def harness_env(client):
+    """Environment the harness launches with, on top of AgentDeck's own."""
+    if harness_name(client) == "copilot" and not setting(client, "harness_command"):
+        # Copilot loads every installed plugin unless told otherwise; this keeps it
+        # to the --plugin-dir list, the way Claude's enabledPlugins does.
+        return {"COPILOT_PLUGIN_DIR_ONLY": "true"}
+    return {}
+
+
 def ensure_copilot_agents(client, prompt_file):
     """Write the head and group agents where Copilot's --add-dir loads them.
 
@@ -695,7 +764,7 @@ def ensure_copilot_agents(client, prompt_file):
         copilot_agent_file("AgentDeck head for %s: plans, dispatches the groups, reports back" % client, head))
     for role, definition in json.loads(agents_json(client)).items():
         (directory / (COPILOT_ROLE_PREFIX + role + ".agent.md")).write_text(
-            copilot_agent_file(definition["description"], definition["prompt"]))
+            copilot_agent_file(definition["description"], definition["prompt"], definition.get("model")))
     return copilot_agent_dir(client)
 
 
@@ -703,6 +772,7 @@ def launch_head(client, prompt_file, fresh=False):
     if harness_name(client) == "copilot":
         install_copilot_hooks()  # the user's own Copilot home; rewritten so its path is never stale
     command = harness_command(client, prompt_file, fresh=fresh)
+    os.environ.update(harness_env(client))
     os.chdir(workspace(client))
     os.execvp(command[0], command)
 

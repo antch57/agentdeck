@@ -221,16 +221,22 @@ python3 agentdeck.py config <client>
 | `style` | Technical style ([technical style](#technical-style)) | `conventional` |
 | `quiet_minutes` | Minutes before an inactive subagent gets a waiting card | `10` |
 | `desktop_notifications` | Desktop notifications for waiting cards | `true` |
+| `autopilot` | Keep working without stopping to ask: Copilot `--autopilot`, Claude `--permission-mode auto` | `true` |
 | `models` | Model per role: `orchestrator`, `subagents` (built-in agent types such as general-purpose), or a group name | see below |
-| `plugins` | Claude plugins on or off for the session; `"*"` covers every installed plugin not named | `{"*": false}` |
+| `plugins` | Plugins on or off for the head session (Claude or Copilot); `"*"` covers every installed plugin not named | `{"*": false}` |
 | `subagent_plugins` | Plugins (by name) whose skills the groups read from disk instead of the session loading them | `["superpowers"]` |
-| `skills` | Skills: `on`, `name-only`, `user-invocable-only` or `off` | all on |
+| `skills` | Skills: `on`, `name-only`, `user-invocable-only` or `off` (Claude only: Copilot has no per-session skill switch) | all on |
 
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
 built-in subagents, and for research, qa, integrations, triage,
 documentation and release. A model is an alias (`opus`, `sonnet`, `haiku`) or
-a full model id; `"default"` leaves the choice to Claude.
+a full model id; `"default"` leaves the choice to the harness. On Copilot the
+aliases become Copilot's ids (`sonnet` → `claude-sonnet-5.5`); the
+orchestrator goes in with `--model` and each group's model in its agent
+file's `model:` line. Checked with Copilot CLI 1.0.128: Copilot reads the
+group's model, but on the tested account a delegated group still ran on the
+head's model, so per-group models are only certain under Claude.
 
 **Superpowers runs only in the groups.** The head agent's session starts with
 superpowers off (no startup hook, no skill listing). Each group's prompt
@@ -467,8 +473,11 @@ one agent per group (`agentdeck-<group>`, so Copilot's built-in `research`
 agent never shadows AgentDeck's) to the client's ignored
 `state/copilot/.github/agents/` folder, and passes that folder with
 `--add-dir`. Nothing is written into your repositories, and Copilot keeps your
-own `~/.copilot` home: your global instructions, plugins and login stay in
-effect, exactly as they do for Claude.
+own `~/.copilot` home: your global instructions and login stay in effect,
+exactly as they do for Claude. Plugins follow the same `plugins` setting as
+Claude: AgentDeck sets `COPILOT_PLUGIN_DIR_ONLY=true` and passes each plugin
+the settings turn on with `--plugin-dir`, so superpowers stays out of the
+head session there too.
 
 ### Global rules, per-client opinions
 

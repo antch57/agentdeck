@@ -711,6 +711,50 @@ class NewClientTest(Base):
         self.copilot_agents()
         self.assertFalse((agents / "agentdeck-gone.agent.md").exists())
 
+    def test_copilot_groups_run_on_their_configured_models(self):
+        _, agents = self.copilot_agents()
+        self.assertIn('model: "claude-opus-5.5"', (agents / "agentdeck-build.agent.md").read_text())
+        self.assertIn('model: "claude-sonnet-5.5"', (agents / "agentdeck-research.agent.md").read_text())
+        self.assertNotIn("model:", (agents / "agentdeck.agent.md").read_text().split("---")[1])
+
+    def test_copilot_model_names_map_from_claude_aliases(self):
+        self.assertEqual(agentdeck.copilot_model("opus"), "claude-opus-5.5")
+        self.assertEqual(agentdeck.copilot_model("gpt-5.6-sol"), "gpt-5.6-sol")
+
+    def fake_copilot_plugins(self, enabled=True):
+        home = self.root / "copilot-user"
+        for market, name in (("superpowers-marketplace", "superpowers"), ("awesome", "linter")):
+            (home / "installed-plugins" / market / name).mkdir(parents=True)
+        (home / "config.json").write_text("// managed\n" + json.dumps({"installedPlugins": [
+            {"name": "linter", "marketplace": "awesome", "enabled": enabled}]}))
+        os.environ["COPILOT_HOME"] = str(home)
+        self.addCleanup(os.environ.pop, "COPILOT_HOME", None)
+        return home
+
+    def test_copilot_session_loads_no_plugins_by_default(self):
+        self.fake_copilot_plugins()
+        agentdeck.init_client("foobar")
+        self.assertEqual(agentdeck.copilot_session_plugins("foobar"), [])
+        self.assertEqual(agentdeck.harness_env("foobar"), {"COPILOT_PLUGIN_DIR_ONLY": "true"})
+
+    def test_copilot_session_plugins_follow_the_settings_but_never_load_superpowers(self):
+        home = self.fake_copilot_plugins()
+        agentdeck.init_client("foobar")
+        ws = Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json"
+        ws.write_text(json.dumps({"plugins": {"*": True}}))
+        self.assertEqual(agentdeck.copilot_session_plugins("foobar"),
+                         [home / "installed-plugins" / "awesome" / "linter"])
+        ws.write_text(json.dumps({"plugins": {"linter": False, "superpowers": True}}))
+        self.assertEqual(agentdeck.copilot_session_plugins("foobar"),
+                         [home / "installed-plugins" / "superpowers-marketplace" / "superpowers"])
+
+    def test_autopilot_can_be_turned_off(self):
+        agentdeck.init_client("foobar")
+        (Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json").write_text('{"autopilot": false}')
+        (self.root / "prompt.md").write_text("head")
+        with patch("agentdeck.copilot_installed_plugins", return_value={}):
+            self.assertNotIn("--autopilot", agentdeck.harness_command("foobar", self.root / "prompt.md"))
+
     def test_copilot_launch_leaves_copilot_home_alone(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
         (self.root / "prompt.md").write_text("head")
@@ -784,11 +828,13 @@ class NewClientTest(Base):
         (self.root / "prompt.md").write_text("head")
         (self.client / ".mcp.json").unlink(missing_ok=True)
         agents = str(agentdeck.copilot_agent_dir("acme"))
-        tail = ["--agent", "agentdeck", "--add-dir", agents, "--add-dir", agentdeck.workspace("acme")]
-        self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md"),
-                         ["copilot", "--autopilot", "--continue"] + tail)
-        self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md", fresh=True),
-                         ["copilot", "--autopilot"] + tail)
+        tail = ["--model", "claude-sonnet-5.5",
+                "--agent", "agentdeck", "--add-dir", agents, "--add-dir", agentdeck.workspace("acme")]
+        with patch("agentdeck.copilot_installed_plugins", return_value={}):
+            self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md"),
+                             ["copilot", "--autopilot", "--continue"] + tail)
+            self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md", fresh=True),
+                             ["copilot", "--autopilot"] + tail)
 
     @patch("agentdeck.plugin_install_path", return_value=None)
     def test_copilot_gets_the_profile_mcp_config(self, _):
@@ -807,6 +853,8 @@ class NewClientTest(Base):
         self.assertIn("--agents", command)
         self.assertIn("--append-system-prompt", command)
         self.assertEqual(command[-1], "head prompt")
+        mode = command.index("--permission-mode")
+        self.assertEqual(command[mode + 1], "auto")  # autopilot, on by default
 
     def test_new_claude_profile_stores_no_agentdeck_paths(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
