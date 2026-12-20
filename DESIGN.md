@@ -545,20 +545,27 @@ code line together.
   covers what and why, not these.
 - `agentdeck.py setup <client> <project> <repo> <branch> [<base>]`: AgentDeck
   makes the branch and worktree himself instead of sending subagent.
-- defaults.json is the one place for shipped defaults: harness, personality,
-  style, quiet_minutes, desktop_notifications, models per role, plugins,
-  skills. A client's agentdeck.json holds only overrides, never a copy, so
-  better defaults reach existing clients. Personal keys (personality,
-  harness, harness_command) may also come from the global config between
-  the two (`setting()`). `agentdeck.py config <client>` shows each value and
-  its source.
+- Settings layers, strongest first: agentdeck.settings.json in the client's
+  workspace and each folder above it up to home; the client profile's
+  agentdeck.json; the global ~/.agentdeck/agentdeck.settings.json (or
+  AGENTDECK_CONFIG, or legacy config.json); BUILTIN_DEFAULTS in code. Plain
+  values: strongest wins. models/plugins/skills: merged per entry. Merging
+  beats "first file wins" because a shared folder or the global file can set
+  one role while a workspace overrides another. Files hold only overrides,
+  so better built-in defaults reach existing clients. `agentdeck.py config
+  <client>` shows each value and its source file.
 - Default models: opus for design, build, review, security; sonnet for the
   orchestrator (`claude --model`), built-in subagents
   (CLAUDE_CODE_SUBAGENT_MODEL), research, qa, integrations, triage,
   documentation, release. Research was haiku; it feeds design decisions, so
   wrong facts cost more than the tokens saved.
-- Plugins default to superpowers on and every other installed plugin off
-  (`"*": false`), so a client session carries only what the workflow uses.
+- Plugins default to all off (`"*": false`) in the head agent's session.
+  Superpowers is a `subagent_plugins` entry: kept off in the session (its
+  SessionStart hook would push the orchestrator to load skills before
+  every reply, against "hand work out at once"), while group prompts carry
+  `{skill:superpowers:<name>}` refs that render as "read <install>/skills/
+  <name>/SKILL.md and follow it". The launch settings allow Read on those
+  skill folders, since background groups cannot answer a prompt.
 - Personality vs technical style: personalities/*.md are voice only. Branch,
   commit, trailer, lint and PR conventions live in styles/<name>.md, picked
   per client (`style` in agentdeck.json, default conventional) plus the

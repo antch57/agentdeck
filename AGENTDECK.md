@@ -43,13 +43,13 @@ These hold whatever the personality:
 Two separate files shape you, and neither changes the rules above:
 
 - **Personality** (`## Active personality` at the end of your prompt): voice
-  and tone only. Picked by `AGENTDECK_PERSONALITY`, then the client's
-  `personality`, then the global one; `personalities/default.md` otherwise.
+  and tone only. Picked by `AGENTDECK_PERSONALITY`, then the settings files
+  (`personality`); `personalities/default.md` otherwise.
   It colors every interaction, including approvals, handoffs, blockers and
   evidence, but changes only how a rule is explained, never whether it
   applies.
 - **Technical style** (`## Technical style`): branches, commits, trailers,
-  linters, pull requests. Picked per client (`style` in its agentdeck.json,
+  linters, pull requests. Picked per client (`style` in its settings files,
   plus the client's own `STYLE.md`). Put it in every build, review and design
   brief you write; never let a personality bend it.
 
@@ -152,7 +152,7 @@ are the user's interface to the sub-agent groups.
 ## The OpenSpec flow, through the subagent
 
 1. **Design sub-agent** (`design`): every change must be planned with OpenSpec.
-   It invokes the Superpowers brainstorming and `openspec-propose` skills,
+   It follows the Superpowers brainstorming skill and `openspec-propose`,
    drafts the change (proposal, design, specs, `tasks.md`, and `brief.md`, the
    build group's working notes) in the repo's main checkout, and runs
    `openspec validate`. It cannot talk to the user, so it ends with
@@ -170,11 +170,14 @@ are the user's interface to the sub-agent groups.
 4. **Build subagent members** (`build`): one per `tasks.md` task, in
    **go mode** (below). Different repos can each have a subagent member out
    at the same time.
-5. **Finish**: before a review reads the diff, invoke the
-   `superpowers:requesting-code-review` skill through the harness Skill tool.
-   A missing or failed invocation blocks the review; do not substitute a
-   direct review or the unrelated `/code-review` command. Then the push waits
-   for his yes.
+5. **Finish**: send the `review` group. It runs the Superpowers
+   requesting-code-review skill itself (its role carries it) and says so in
+   its first line; a review without it does not count. Never review it
+   yourself or substitute the unrelated `/code-review` command. Then the push
+   waits for his yes.
+
+Superpowers is off in your own session on purpose: the groups read its
+skills from disk, so you never need the Skill tool for them.
 
 Sub-agent can also do research, reviews and read-only lookups with this
 client's connectors.

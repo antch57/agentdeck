@@ -3385,11 +3385,39 @@ class ClientConfigTest(Base):
         command = self.claude_command()
         self.assertEqual(command[command.index("--model") + 1], "sonnet")
 
-    def test_global_config_cannot_set_models(self):
+    def test_global_settings_apply_but_nearer_layers_win(self):
         self.global_config.write_text(json.dumps({"models": {"orchestrator": "opus", "build": "haiku"}}))
         command = self.claude_command()
-        self.assertEqual(command[command.index("--model") + 1], "sonnet")
-        self.assertEqual(json.loads(agentdeck.agents_json("acme"))["build"]["model"], "opus")
+        self.assertEqual(command[command.index("--model") + 1], "opus")
+        self.set_profile(models={"build": "sonnet"})
+        self.assertEqual(json.loads(agentdeck.agents_json("acme"))["build"]["model"], "sonnet")
+        ws = Path(agentdeck.workspace("acme"))
+        (ws / "agentdeck.settings.json").write_text(json.dumps({"models": {"orchestrator": "haiku"}}))
+        command = self.claude_command()
+        self.assertEqual(command[command.index("--model") + 1], "haiku")
+
+    def test_directory_files_walk_up_to_home_and_merge(self):
+        home = self.root
+        ws = Path(agentdeck.workspace("acme"))
+        (home / "agentdeck.settings.json").write_text(json.dumps(
+            {"style": "far", "quiet_minutes": 2, "models": {"qa": "haiku", "build": "haiku"}}))
+        (ws / "agentdeck.settings.json").write_text(json.dumps(
+            {"style": "conventional", "models": {"build": "sonnet"}}))
+        with patch("agentdeck.Path.home", return_value=home):
+            self.assertEqual(agentdeck.settings_files("acme"),
+                             [ws / "agentdeck.settings.json", home / "agentdeck.settings.json"])
+            self.assertEqual(agentdeck.setting("acme", "style"), "conventional")   # nearest wins
+            self.assertEqual(agentdeck.setting("acme", "quiet_minutes"), 2)        # farther fills in
+            self.assertEqual(agentdeck.client_model("acme", "build"), "sonnet")  # objects merge per key
+            self.assertEqual(agentdeck.client_model("acme", "qa"), "haiku")
+            self.assertEqual(agentdeck.client_model("acme", "design"), "opus")   # built-in
+
+    def test_workspace_outside_home_reads_only_its_own_file(self):
+        ws = Path(agentdeck.workspace("acme"))
+        (ws.parent / "agentdeck.settings.json").write_text(json.dumps({"style": "nope"}))
+        with patch("agentdeck.Path.home", return_value=self.root / "elsewhere"):
+            self.assertEqual(agentdeck.settings_files("acme"), [])
+            self.assertEqual(agentdeck.setting("acme", "style"), "conventional")
 
     def test_unknown_role_or_bad_value_is_a_clear_error(self):
         self.set_profile(models={"biuld": "opus"})
@@ -3405,39 +3433,84 @@ class ClientConfigTest(Base):
     def test_launch_settings_layer_client_choices_over_its_claude_settings(self):
         (self.client / ".claude").mkdir()
         (self.client / ".claude" / "settings.json").write_text(json.dumps({
-            "env": {"KEEP": "1"}, "enabledPlugins": {"a@m": True, "superpowers@m": True},
+            "env": {"KEEP": "1"}, "enabledPlugins": {"a@m": True, "b@m": True},
             "hooks": {"SessionStart": []}}))
-        self.set_profile(models={"subagents": "haiku"},
-                         plugins={"superpowers@m": False}, skills={"pdf": "off"})
-        with patch.object(agentdeck, "installed_plugins", return_value={"a@m", "superpowers@m", "other@m"}):
+        self.set_profile(models={"subagents": "haiku"}, plugins={"b@m": False}, skills={"pdf": "off"})
+        with patch.object(agentdeck, "installed_plugins", return_value={"a@m", "b@m", "other@m"}):
             command = self.claude_command()
         path = Path(command[command.index("--settings") + 1])
         self.assertEqual(path, self.client / "state" / "claude-settings.json")
         data = json.loads(path.read_text())
         self.assertEqual(data["env"], {"KEEP": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "haiku"})
-        # "*": false turns off what nobody named; settings.json, then the client, then decide.
-        self.assertEqual(data["enabledPlugins"], {"a@m": True, "other@m": False, "superpowers@m": False,
-                                                  "superpowers@claude-plugins-official": True})
+        self.assertEqual(data["enabledPlugins"], {"a@m": True, "b@m": False, "other@m": False,
+                                                  "superpowers@claude-plugins-official": False})
         self.assertEqual(data["skillOverrides"], {"pdf": "off"})
         self.assertEqual(data["hooks"], {"SessionStart": []})
 
-    def test_launch_settings_work_without_a_claude_settings_file(self):
+    def test_superpowers_stays_out_of_the_session_even_if_claude_settings_enable_it(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps(
+            {"enabledPlugins": {"superpowers@claude-plugins-official": True}}))
         with patch.object(agentdeck, "installed_plugins", return_value=set()):
             data = json.loads(agentdeck.launch_settings("acme").read_text())
+        self.assertFalse(data["enabledPlugins"]["superpowers@claude-plugins-official"])
+        self.set_profile(plugins={"superpowers@claude-plugins-official": True})  # explicit opt-in
+        with patch.object(agentdeck, "installed_plugins", return_value=set()):
+            data = json.loads(agentdeck.launch_settings("acme").read_text())
+        self.assertTrue(data["enabledPlugins"]["superpowers@claude-plugins-official"])
+
+    def test_groups_read_superpowers_skills_from_disk(self):
+        root = self.root / "sp"
+        for skill in ("brainstorming", "test-driven-development", "verification-before-completion",
+                      "requesting-code-review"):
+            (root / "skills" / skill).mkdir(parents=True)
+            (root / "skills" / skill / "SKILL.md").write_text("x")
+        with patch.object(agentdeck, "plugin_install_path", return_value=root):
+            agents = json.loads(agentdeck.agents_json("acme"))
+        for role, skill in (("build", "test-driven-development"), ("design", "brainstorming"),
+                            ("review", "requesting-code-review")):
+            self.assertIn("read `%s`" % (root / "skills" / skill / "SKILL.md"), agents[role]["prompt"])
+        for agent in agents.values():
+            self.assertNotIn("{skill:", agent["prompt"])
+
+    def test_groups_may_read_skill_files_without_a_prompt(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps(
+            {"permissions": {"allow": ["Bash(git status*)"]}}))
+        root = self.root / "sp"
+        with patch.object(agentdeck, "plugin_install_path", return_value=root), \
+                patch.object(agentdeck, "installed_plugins", return_value=set()):
+            data = json.loads(agentdeck.launch_settings("acme").read_text())
+        self.assertEqual(data["permissions"]["allow"], ["Bash(git status*)", "Read(%s/skills/**)" % root])
+
+    def test_missing_skill_is_reported_not_invented(self):
+        with patch.object(agentdeck, "plugin_install_path", return_value=None):
+            prompt = json.loads(agentdeck.agents_json("acme"))["build"]["prompt"]
+        self.assertIn("`test-driven-development` skill (not available here", prompt)
+        self.set_profile(subagent_plugins=[])
+        prompt = json.loads(agentdeck.agents_json("acme"))["build"]["prompt"]
+        self.assertIn("not available here", prompt)
+
+    def test_launch_settings_work_without_a_claude_settings_file(self):
+        with patch.object(agentdeck, "installed_plugins", return_value={"x@m"}), \
+                patch.object(agentdeck, "plugin_install_path", return_value=None):
+            data = json.loads(agentdeck.launch_settings("acme").read_text())
         self.assertEqual(data, {"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"},
-                                "enabledPlugins": {"superpowers@claude-plugins-official": True}})
+                                "enabledPlugins": {"superpowers@claude-plugins-official": False,
+                                                   "x@m": False}})
 
     def test_client_can_keep_all_its_installed_plugins(self):
         self.set_profile(plugins={"*": True})
         with patch.object(agentdeck, "installed_plugins", return_value={"a@m"}):
             data = json.loads(agentdeck.launch_settings("acme").read_text())
-        self.assertEqual(data["enabledPlugins"], {"a@m": True, "superpowers@claude-plugins-official": True})
+        self.assertEqual(data["enabledPlugins"], {"a@m": True, "superpowers@claude-plugins-official": False})
 
-    def test_new_claude_client_holds_only_empty_overrides(self):
+    def test_new_claude_client_gets_an_empty_workspace_settings_file(self):
         agentdeck.init_client("fresh")
+        ws_file = Path(agentdeck.workspace("fresh")) / "agentdeck.settings.json"
+        self.assertEqual(json.loads(ws_file.read_text()), {"models": {}, "plugins": {}, "skills": {}})
         profile = agentdeck.config("fresh")
-        self.assertEqual((profile["models"], profile["plugins"], profile["skills"]), ({}, {}, {}))
-        for key in ("style", "quiet_minutes", "personality"):
+        for key in ("models", "plugins", "skills", "style", "quiet_minutes", "personality"):
             self.assertNotIn(key, profile)
         self.assertEqual(agentdeck.client_model("fresh", "orchestrator"), "sonnet")
         self.assertEqual(agentdeck.setting("fresh", "style"), "conventional")
@@ -3451,26 +3524,28 @@ class ClientConfigTest(Base):
             self.assertEqual(agentdeck.quiet_limit("acme"), 180)
             self.assertEqual(agentdeck.client_model("acme", "build"), "sonnet")
 
-    def test_repo_defaults_are_complete_and_valid(self):
+    def test_built_in_defaults_are_complete_and_valid(self):
         d = agentdeck.repo_defaults()
         self.assertEqual(set(d["models"]), set(agentdeck.MODEL_ROLES) | set(agentdeck.TEAMS))
         self.assertTrue(all(v in ("opus", "sonnet", "haiku") for v in d["models"].values()))
-        self.assertTrue(d["plugins"]["superpowers@claude-plugins-official"])
+        self.assertEqual(d["plugins"], {"*": False})
+        self.assertEqual(d["subagent_plugins"], ["superpowers@claude-plugins-official"])
         agentdeck.style_path(d["style"])
         agentdeck.personality_path(d["personality"])
+        self.assertFalse((Path(agentdeck.__file__).resolve().parent / "defaults.json").exists())
 
     def test_effective_config_says_where_each_comes_from(self):
-        self.global_config.write_text(json.dumps({"personality": "focused", "style": "nope"}))
+        self.global_config.write_text(json.dumps({"personality": "focused", "models": {"qa": "haiku"}}))
         self.set_profile(models={"orchestrator": "opus", "review": "default"})
         models = agentdeck.effective_models("acme")
-        self.assertEqual(models["orchestrator"], ("opus", "agentdeck.json"))
-        self.assertEqual(models["review"], ("Claude default", "agentdeck.json"))
-        self.assertEqual(models["design"], ("opus", "defaults.json"))
+        self.assertEqual(models["orchestrator"], ("opus", "acme/agentdeck.json"))
+        self.assertEqual(models["review"], ("Claude default", "acme/agentdeck.json"))
+        self.assertEqual(models["qa"], ("haiku", "global " + str(self.global_config)))
+        self.assertEqual(models["design"], ("opus", "built-in"))
         rows = {k: (v, src) for k, v, src in agentdeck.effective_config("acme")}
-        self.assertEqual(rows["personality"], ("focused", "global config"))
-        # style is not a personal key: the global config cannot set it.
-        self.assertEqual(rows["style"], ("conventional", "defaults.json"))
-        self.assertEqual(rows["plugins.superpowers@claude-plugins-official"], (True, "defaults.json"))
+        self.assertEqual(rows["personality"], ("focused", "global " + str(self.global_config)))
+        self.assertEqual(rows["style"], ("conventional", "built-in"))
+        self.assertEqual(rows["plugins.*"], (False, "built-in"))
 
     def test_usage_pane_shows_the_clients_models(self):
         self.set_profile(models={"build": "sonnet", "review": "default"})

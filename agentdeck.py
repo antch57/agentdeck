@@ -95,7 +95,8 @@ def config_path():
     explicit = os.environ.get("AGENTDECK_CONFIG")
     if explicit:
         return Path(os.path.expanduser(explicit))
-    for candidate in (Path.home() / ".agentdeck" / "config.json",
+    for candidate in (Path.home() / ".agentdeck" / SETTINGS_FILE,
+                      Path.home() / ".agentdeck" / "config.json",
                       root() / ".agentdeck" / "config.json"):
         if candidate.exists():
             return candidate
@@ -199,7 +200,7 @@ def available_personalities():
 
 
 def personality_config_path():
-    return config_path() or (Path.home() / ".agentdeck" / "config.json")
+    return config_path() or (Path.home() / ".agentdeck" / SETTINGS_FILE)
 
 
 def save_personality(name):
@@ -260,27 +261,89 @@ def config(client):
     return json.loads(f.read_text()) if f.exists() else {}
 
 
+# ---------- settings: directory files > global > built-in ----------
+#
+# An agentdeck.settings.json can sit in any directory: a client's workspace, a
+# folder above it shared by several clients, and so on. The nearest file wins
+# for plain values; objects (models, plugins, skills) merge key by key, nearest
+# winning per key. Then the client profile's agentdeck.json, then the global
+# file (~/.agentdeck/agentdeck.settings.json), then BUILTIN_DEFAULTS.
+
+SETTINGS_FILE = "agentdeck.settings.json"
+MERGED_KEYS = ("models", "plugins", "skills")
+
+BUILTIN_DEFAULTS = {
+    "harness": "claude",
+    "personality": "default",
+    "style": "conventional",
+    "quiet_minutes": 10,
+    "desktop_notifications": True,
+    "models": {
+        # The orchestrator mostly coordinates; judgment-heavy groups get opus.
+        "orchestrator": "sonnet", "subagents": "sonnet",
+        "design": "opus", "build": "opus", "review": "opus", "security": "opus",
+        "research": "sonnet", "qa": "sonnet", "integrations": "sonnet",
+        "triage": "sonnet", "documentation": "sonnet", "release": "sonnet",
+    },
+    # The session runs with every installed plugin off unless a settings file
+    # turns one on. The subagent plugins stay off too: the groups read their
+    # skills from disk (see render_skill_refs), so the orchestrator never
+    # carries them.
+    "plugins": {"*": False},
+    "subagent_plugins": ["superpowers@claude-plugins-official"],
+    "skills": {},
+}
+
+
 def repo_defaults():
-    """The shipped defaults (defaults.json). A client's agentdeck.json holds only
-    its overrides, so a better default here reaches every client that has not
-    chosen otherwise."""
-    return json.loads((Path(__file__).resolve().parent / "defaults.json").read_text())
+    return json.loads(json.dumps(BUILTIN_DEFAULTS))
 
 
-# Personal choices may also come from the global config, between the client
-# and the shipped default. Everything else is the client's or the repo's.
-PERSONAL_KEYS = ("personality", "harness", "harness_command")
+def settings_files(client):
+    """agentdeck.settings.json files from the client's workspace upward, nearest
+    first. The walk stops at the home folder (or at the workspace itself when it
+    is outside home); ~/.agentdeck holds the global file, not a directory one."""
+    start = Path(workspace(client)).expanduser()
+    home = Path.home()
+    try:
+        start.resolve().relative_to(home.resolve())
+        chain = [start, *start.parents]
+        chain = chain[:[c.resolve() for c in chain].index(home.resolve()) + 1]
+    except ValueError:
+        chain = [start]
+    return [d / SETTINGS_FILE for d in chain if (d / SETTINGS_FILE).is_file()]
+
+
+def read_settings_file(path):
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("invalid AgentDeck settings %s: %s" % (path, exc)) from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("AgentDeck settings must contain a JSON object: %s" % path)
+    return data
+
+
+def settings_layers(client):
+    """[(source, data)] nearest first: directory files, the client profile, global."""
+    layers = [(str(f), read_settings_file(f)) for f in settings_files(client)] if client else []
+    if client:
+        layers.append(("%s/agentdeck.json" % client, config(client)))
+    if config_path():
+        layers.append(("global " + str(config_path()), settings()))
+    return layers
+
+
+def setting_source(client, key):
+    for source, data in settings_layers(client):
+        if key in data:
+            return source, data[key]
+    return "built-in", repo_defaults().get(key)
 
 
 def setting(client, key):
-    """One value: the client's agentdeck.json, then (personal keys only) the
-    global config, then defaults.json."""
-    own = config(client).get(key) if client else None
-    if own is not None:
-        return own
-    if key in PERSONAL_KEYS and settings().get(key) is not None:
-        return settings()[key]
-    return repo_defaults().get(key)
+    """One plain value: the nearest settings layer that sets it, else built-in."""
+    return setting_source(client, key)[1]
 
 
 def workspaces_home():
@@ -411,25 +474,29 @@ SKILL_STATES = ("on", "name-only", "user-invocable-only", "off")
 
 
 def merged_section(client, key, value_ok, what):
-    """defaults.json's object for key, with the client's entries on top.
-    Returns (merged, set of keys the client set)."""
-    parts = []
-    for where, data in (("defaults.json", repo_defaults().get(key)),
-                        ("%s/agentdeck.json" % client, config(client).get(key))):
-        data = data or {}
-        if not isinstance(data, dict):
-            raise RuntimeError("%s in %s must be an object" % (key, where))
-        bad = sorted(k for k, v in data.items() if not value_ok(v))
+    """The built-in object for key with every settings layer merged on top,
+    farthest first, so the nearest layer wins per entry.
+    Returns (merged, {entry: source})."""
+    merged = dict(repo_defaults().get(key) or {})
+    sources = {k: "built-in" for k in merged}
+    for source, data in reversed(settings_layers(client)):
+        part = data.get(key)
+        if part is None:
+            continue
+        if not isinstance(part, dict):
+            raise RuntimeError("%s in %s must be an object" % (key, source))
+        bad = sorted(k for k, v in part.items() if not value_ok(v))
         if bad:
-            raise RuntimeError("%s in %s: %s must be %s" % (key, where, ", ".join(bad), what))
-        parts.append(data)
-    return dict(parts[0], **parts[1]), set(parts[1])
+            raise RuntimeError("%s in %s: %s must be %s" % (key, source, ", ".join(bad), what))
+        merged.update(part)
+        sources.update({k: source for k in part})
+    return merged, sources
 
 
 def client_models(client):
-    """Model per role: defaults.json, then the client's overrides. "default"
+    """Model per role: built-in defaults with every settings layer on top. "default"
     means Claude's own choice."""
-    data, own = merged_section(client, "models", lambda v: isinstance(v, str) and v.strip(), "a model name")
+    data, _ = merged_section(client, "models", lambda v: isinstance(v, str) and v.strip(), "a model name")
     unknown = sorted(set(data) - set(TEAMS) - set(MODEL_ROLES))
     if unknown:
         raise RuntimeError("unknown role(s) in models: %s (known: %s)"
@@ -452,6 +519,13 @@ def client_skills(client):
     return merged_section(client, "skills", lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))[0]
 
 
+def subagent_plugins(client):
+    value = setting(client, "subagent_plugins") or []
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise RuntimeError("subagent_plugins must be a list of plugin@marketplace names")
+    return value
+
+
 def launch_settings(client):
     """Write the Claude settings this client launches with: its .claude/settings.json
     with the models, plugins and skills layered on top. Passed with --settings,
@@ -461,13 +535,23 @@ def launch_settings(client):
     subagents = client_model(client, "subagents")
     if subagents:
         data["env"] = dict(data.get("env") or {}, CLAUDE_CODE_SUBAGENT_MODEL=subagents)
-    plugins = client_plugins(client)
+    plugins, sources = merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")
     star = plugins.pop("*", None)
     enabled = {k: star for k in installed_plugins()} if star is not None else {}
     enabled.update(data.get("enabledPlugins") or {})
-    enabled.update(plugins)
+    # Subagent plugins stay out of the session (the groups read their skills
+    # from disk) unless a settings file names one in plugins.
+    enabled.update({k: False for k in subagent_plugins(client)})
+    enabled.update({k: v for k, v in plugins.items() if sources.get(k) != "built-in"})
     if enabled:
         data["enabledPlugins"] = dict(sorted(enabled.items()))
+    # Background groups cannot answer a permission prompt, so let them read the
+    # subagent plugins' skill files without one.
+    reads = ["Read(%s/skills/**)" % root for root in map(plugin_install_path, subagent_plugins(client)) if root]
+    if reads:
+        perms = dict(data.get("permissions") or {})
+        perms["allow"] = list(perms.get("allow") or []) + [r for r in reads if r not in (perms.get("allow") or [])]
+        data["permissions"] = perms
     skills = client_skills(client)
     if skills:
         data["skillOverrides"] = dict(data.get("skillOverrides") or {}, **skills)
@@ -478,25 +562,23 @@ def launch_settings(client):
 
 def effective_config(client):
     """[(key, value, source)] for every setting, for `agentdeck.py config <client>`."""
-    own = config(client)
     rows = []
-    for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications"):
-        if key in own:
-            source = "agentdeck.json"
-        elif key in PERSONAL_KEYS and key in settings():
-            source = "global config"
-        else:
-            source = "defaults.json"
+    for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications",
+                "subagent_plugins"):
+        source, value = setting_source(client, key)
         if key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
-            source = "AGENTDECK_PERSONALITY"
-        rows.append((key, personality_name(client) if key == "personality" else setting(client, key), source))
-    for key, merged in (("models", client_models(client)), ("plugins", client_plugins(client)),
-                        ("skills", client_skills(client))):
-        mine = own.get(key) or {}
+            source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
+        rows.append((key, value, source))
+    checks = {"models": (lambda v: isinstance(v, str) and v.strip(), "a model name"),
+              "plugins": (lambda v: isinstance(v, bool), "true or false"),
+              "skills": (lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))}
+    client_models(client)  # validates role names
+    for key, (ok, what) in checks.items():
+        merged, sources = merged_section(client, key, ok, what)
         for name, value in merged.items():
             if key == "models" and value == "default":
                 value = "Claude default"
-            rows.append(("%s.%s" % (key, name), value, "agentdeck.json" if name in mine else "defaults.json"))
+            rows.append(("%s.%s" % (key, name), value, sources[name]))
     return rows
 
 
@@ -825,11 +907,9 @@ def init_client(client):
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
     harness = settings().get("harness") or "claude"
-    # Only overrides live here; defaults.json supplies the rest, so improved
+    # The profile only; settings go in agentdeck.settings.json files, so improved
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
     profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
-    if harness == "claude":
-        profile.update(models={}, plugins={}, skills={})
     files = {
         "agentdeck.json": profile,
         ".mcp.json": {"mcpServers": {}},
@@ -861,6 +941,11 @@ def init_client(client):
                     "additionalDirectories": [ws]},
                 "hooks": profile_hooks(client)
             }, indent=2) + "\n")
+    ws_settings = Path(ws) / SETTINGS_FILE
+    if harness == "claude" and not ws_settings.exists():
+        # Empty slots for this client's overrides; built-in defaults fill the rest.
+        Path(ws).mkdir(parents=True, exist_ok=True)
+        ws_settings.write_text(json.dumps({"models": {}, "plugins": {}, "skills": {}}, indent=2) + "\n")
     style = c / "STYLE.md"
     if not style.exists():
         style.write_text(NEW_CLIENT_STYLE.format(client=client, placeholder=STYLE_PLACEHOLDER))
@@ -2087,6 +2172,42 @@ def group_models(models=None):
             for role in TEAMS}
 
 
+def plugin_install_path(key):
+    """Where an installed plugin (name@marketplace) lives, or None."""
+    home = Path(os.path.expanduser("~/.claude/plugins"))
+    try:
+        entries = json.loads((home / "installed_plugins.json").read_text()).get("plugins", {}).get(key) or []
+        for entry in entries:
+            if entry.get("installPath") and Path(entry["installPath"]).is_dir():
+                return Path(entry["installPath"])
+    except (OSError, ValueError, AttributeError):
+        pass
+    name, _, market = key.partition("@")
+    versions = sorted((home / "cache" / market / name).glob("*/")) if market else []
+    return versions[-1] if versions else None
+
+
+SKILL_REF = re.compile(r"\{skill:([\w.-]+):([\w.-]+)\}")
+
+
+def render_skill_refs(client, text):
+    """Turn {skill:<plugin>:<skill>} into an instruction to read that skill's
+    SKILL.md from disk. The subagent plugins are off in the session, so the
+    groups get their skills this way and the orchestrator never loads them."""
+    keys = {k.partition("@")[0]: k for k in subagent_plugins(client)}
+
+    def one(match):
+        plugin, skill = match.groups()
+        root = plugin_install_path(keys[plugin]) if plugin in keys else None
+        path = root / "skills" / skill / "SKILL.md" if root else None
+        if path and path.is_file():
+            return ("the %s `%s` skill: read `%s` with the Read tool and follow it "
+                    "(files it mentions sit next to it)" % (plugin, skill, path))
+        return ("the %s `%s` skill (not available here: say so in your report and "
+                "follow the rest of this brief)" % (plugin, skill))
+    return SKILL_REF.sub(one, text)
+
+
 def group_meta(role, with_body=False):
     """The frontmatter of sub_agents/<role>/AGENT.md (and its body, if asked)."""
     text = (Path(__file__).resolve().parent / "sub_agents" / role / "AGENT.md").read_text()
@@ -2095,7 +2216,7 @@ def group_meta(role, with_body=False):
 
 
 def client_group_models(client):
-    """group_models() for this client: defaults.json plus its overrides."""
+    """group_models() for this client: built-in defaults plus its settings."""
     return group_models(client_models(client))
 
 
@@ -2121,7 +2242,7 @@ def agents_json(client):
             agent["model"] = model
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
-        agent["prompt"] = agent["prompt"].replace("{client}", client).replace("{agentdeck}", str(agentdeck_script()))
+        agent["prompt"] = render_skill_refs(client, agent["prompt"]).replace("{client}", client).replace("{agentdeck}", str(agentdeck_script()))
         lessons = lesson_context(client, (role, *TEAMS[role][1]))
         if lessons:
             agent["prompt"] += "\n\n" + lessons + "\n"

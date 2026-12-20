@@ -21,7 +21,7 @@ first for how everything works today.
 - Sub-agents go out as ten groups, one type of work each: design (Design),
   build (Build), review (Review), research (Research), QA, security,
   documentation, release, integrations, and triage. Each role's default model is in
-  `defaults.json`; a client overrides any role (plus `orchestrator` and
+  the built-in defaults; any settings file overrides any role (plus `orchestrator` and
   `subagents`) in its own `agentdeck.json`.
   Group rules live in `sub_agents/`; the Claude adapter loads them with
   `claude --agents`, while other harnesses receive the shared head prompt

@@ -23,11 +23,12 @@ work.
 - Write only inside your worktree (path in the brief), plus ticking
   your task's box in `tasks.md` and the Gotchas line in `brief.md` in
   the main checkout.
-- Test first (superpowers test-driven-development): write the test, see
+- Test first ({skill:superpowers:test-driven-development}): write the test, see
   it fail for the right reason, make it pass. Each acceptance scenario
   in your brief gets a test.
-- Verify before you claim anything (superpowers
-  verification-before-completion): run the tests and read the output.
+- Verify before you claim anything
+  ({skill:superpowers:verification-before-completion}): run the tests and
+  read the output.
 - Tick the box, then make one commit in the worktree with code files
   only, never `openspec/`, titled and trailed as the Technical style says.
 - Never push.

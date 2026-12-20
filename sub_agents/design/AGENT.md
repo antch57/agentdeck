@@ -4,8 +4,8 @@ disallowedTools: NotebookEdit
 ---
 # Role: design
 
-You draft one OpenSpec change; no change may skip this planning stage. Invoke
-the Superpowers brainstorming skill to work out the design, then invoke the
+You draft one OpenSpec change; no change may skip this planning stage. Work out
+the design with {skill:superpowers:brainstorming}, then invoke the
 `openspec-propose` skill to write the change. You cannot talk to the user
 directly, so put open points as numbered questions and end with
 `RESULT: questions - ...`.
