@@ -353,8 +353,14 @@ def ensure_copilot_agents(client):
 
 
 def launch_head(client, prompt_file, fresh=False):
-    if harness_name(client) == "copilot":
+    harness = harness_name(client)
+    if harness == "copilot":
         os.environ["COPILOT_HOME"] = str(ensure_copilot_agents(client))
+    elif harness == "claude":
+        try:
+            repair_claude_settings(client)
+        except Exception as exc:  # the repair must never block a launch
+            print("agentdeck: Claude settings repair failed: %s" % exc, file=sys.stderr)
     command = harness_command(client, prompt_file, fresh=fresh)
     os.chdir(workspace(client))
     os.execvp(command[0], command)
@@ -511,7 +517,10 @@ def handle_auto_hook(raw):
 
 
 def init_client(client):
-    """Create a default profile for a client. Never overwrites existing files."""
+    """Create a default profile for a client. Never overwrites existing files.
+
+    An existing Claude settings file only gets its flat hooks repaired in place.
+    """
     c = client_dir(client)
     c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(Path(__file__).resolve())
@@ -537,7 +546,9 @@ def init_client(client):
         plugins.setdefault("superpowers@claude-plugins-official", True)
         claude_settings = c / ".claude" / "settings.json"
         claude_settings.parent.mkdir(parents=True, exist_ok=True)
-        if not claude_settings.exists():
+        if claude_settings.exists():
+            repair_claude_settings(client)
+        else:
             claude_settings.write_text(json.dumps({
                 "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
                 "enableAllProjectMcpServers": True,

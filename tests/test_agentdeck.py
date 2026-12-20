@@ -1860,6 +1860,150 @@ class ClaudeRepairTest(Base):
         self.assertFalse((self.client / ".claude").exists())
 
 
+class ClaudeRepairWiringTest(Base):
+    """The repair runs at Claude launch and on init, and only for Claude."""
+
+    CMD = ClaudeRepairTest.CMD
+    flat_hooks = ClaudeRepairTest.flat_hooks
+    settings_file = ClaudeRepairTest.settings_file
+    write_settings = ClaudeRepairTest.write_settings
+
+    def setUp(self):
+        super().setUp()
+        self.prompt = self.root / "prompt.md"
+        self.prompt.write_text("head prompt")
+        self.saved_copilot_home = os.environ.get("COPILOT_HOME")
+
+    def tearDown(self):
+        if self.saved_copilot_home is None:
+            os.environ.pop("COPILOT_HOME", None)
+        else:
+            os.environ["COPILOT_HOME"] = self.saved_copilot_home
+        super().tearDown()
+
+    def set_harness(self, name):
+        cfg = json.loads((self.client / "agentdeck.json").read_text())
+        cfg["harness"] = name
+        (self.client / "agentdeck.json").write_text(json.dumps(cfg))
+
+    def launch(self, execvp):
+        from io import StringIO
+        with patch("agentdeck.os.chdir"), patch("agentdeck.os.execvp", side_effect=execvp) as ex, \
+                patch("sys.stderr", StringIO()):
+            agentdeck.launch_head("acme", str(self.prompt))
+        return ex
+
+    def assert_nested(self, path):
+        for groups in json.loads(path.read_text())["hooks"].values():
+            for group in groups:
+                self.assertIn("hooks", group)
+                self.assertNotIn("command", group)
+                self.assertNotIn("timeoutSec", group)
+
+    def test_launch_repairs_before_exec(self):
+        path = self.write_settings({"env": {"FOO": "1"}, "hooks": self.flat_hooks()})
+        seen = {}
+
+        def execvp(file, args):
+            seen["args"] = args
+            self.assert_nested(path)  # repaired before exec
+            seen["nested"] = True
+
+        ex = self.launch(execvp)
+        ex.assert_called_once()
+        self.assertTrue(seen.get("nested"))
+        args = seen["args"]
+        self.assertEqual(args[0], "claude")
+        self.assertEqual(args[args.index("--settings") + 1], str(path))
+        self.assertEqual(json.loads(path.read_text())["env"], {"FOO": "1"})
+
+    def test_launch_repairs_before_harness_command(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        real = agentdeck.harness_command
+
+        def spy(*a, **kw):
+            self.assert_nested(path)
+            return real(*a, **kw)
+
+        with patch("agentdeck.harness_command", side_effect=spy) as hc:
+            self.launch(None)
+        hc.assert_called_once()
+
+    def test_repair_failure_never_blocks_launch(self):
+        self.write_settings({"hooks": self.flat_hooks()})
+        with patch("agentdeck.repair_claude_settings", side_effect=RuntimeError("boom")):
+            ex = self.launch(None)
+        ex.assert_called_once()
+        self.assertEqual(ex.call_args[0][0], "claude")
+
+    def test_copilot_launch_does_not_touch_claude_settings(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        before = path.read_bytes()
+        self.set_harness("copilot")
+        with patch("agentdeck.repair_claude_settings") as repair:
+            ex = self.launch(None)
+        repair.assert_not_called()
+        self.assertEqual(ex.call_args[0][0], "copilot")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_name("settings.json.bak").exists())
+
+    def test_custom_harness_launch_does_not_touch_claude_settings(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        before = path.read_bytes()
+        cfg = json.loads((self.client / "agentdeck.json").read_text())
+        cfg.update(harness="other", harness_command="other-cli {prompt}")
+        (self.client / "agentdeck.json").write_text(json.dumps(cfg))
+        with patch("agentdeck.repair_claude_settings") as repair:
+            ex = self.launch(None)
+        repair.assert_not_called()
+        self.assertEqual(ex.call_args[0][0], "other-cli")
+        self.assertEqual(path.read_bytes(), before)
+
+    def init(self):
+        from io import StringIO
+        with patch("sys.stderr", StringIO()):
+            agentdeck.init_client("acme")
+
+    def test_init_repairs_existing_file(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        original = {"permissions": {"allow": ["Bash(make *)"]}, "env": {"FOO": "1"},
+                    "hooks": self.flat_hooks(), "model": "opus"}
+        path = self.write_settings(original)
+        self.init()
+        data = json.loads(path.read_text())
+        self.assert_nested(path)
+        self.assertEqual(data["hooks"], agentdeck.claude_hooks_from_flat(self.flat_hooks())[0])
+        for key in ("permissions", "env", "model"):
+            self.assertEqual(data[key], original[key])
+        self.assertEqual(list(data), list(original))
+
+    def test_init_leaves_nested_file_untouched(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        path = self.write_settings({"permissions": {"allow": ["Bash(make *)"]},
+                                    "hooks": agentdeck.profile_hooks("acme")})
+        before = path.read_bytes()
+        self.init()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_name("settings.json.bak").exists())
+
+    def test_init_without_settings_does_not_call_repair(self):
+        self.global_config.write_text(json.dumps({"harness": "claude"}))
+        with patch("agentdeck.repair_claude_settings") as repair:
+            self.init()
+        repair.assert_not_called()
+        self.assertEqual(json.loads(self.settings_file().read_text())["hooks"],
+                         agentdeck.profile_hooks("acme"))
+
+    def test_copilot_init_does_not_touch_claude_settings(self):
+        self.global_config.write_text(json.dumps({"harness": "copilot"}))
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        before = path.read_bytes()
+        with patch("agentdeck.repair_claude_settings") as repair:
+            self.init()
+        repair.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+
+
 class RoleRequiredTest(Base):
     def test_head_must_name_a_role_for_subagent(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {
