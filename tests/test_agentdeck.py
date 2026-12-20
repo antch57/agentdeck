@@ -1680,6 +1680,186 @@ class LedgerTest(Base):
                 self.assertNotIn("matcher", group)
 
 
+class ClaudeRepairTest(Base):
+    """repair_claude_settings(): flat Claude hooks become nested, nothing else changes."""
+
+    CMD = "python3 /x/agentdeck.py hook acme"
+
+    def flat_hooks(self):
+        def entry(matcher=None):
+            return [{"type": "command", "command": self.CMD,
+                     **({"matcher": matcher} if matcher else {}), "timeoutSec": 10}]
+        return {"PreToolUse": entry(".*"), "PostToolUse": entry("Agent|Task"),
+                "SubagentStart": entry(), "SubagentStop": entry(),
+                "SessionStart": entry(), "UserPromptSubmit": entry()}
+
+    def settings_file(self):
+        return self.client / ".claude" / "settings.json"
+
+    def write_settings(self, data=None, raw=None):
+        path = self.settings_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(raw if raw is not None else json.dumps(data, indent=2) + "\n")
+        return path
+
+    def repair(self):
+        from io import StringIO
+        err = StringIO()
+        with patch("sys.stderr", err):
+            result = agentdeck.repair_claude_settings("acme")
+        return result, err.getvalue()
+
+    def test_helper_converts_flat_entries(self):
+        new, changed = agentdeck.claude_hooks_from_flat(self.flat_hooks())
+        self.assertTrue(changed)
+        self.assertEqual(new["PreToolUse"], [{"matcher": ".*", "hooks": [
+            {"type": "command", "command": self.CMD, "timeout": 10}]}])
+        self.assertEqual(new["PostToolUse"][0]["matcher"], "Agent|Task")
+        self.assertEqual(new["SessionStart"], [{"hooks": [
+            {"type": "command", "command": self.CMD, "timeout": 10}]}])
+
+    def test_helper_defaults_type_and_existing_timeout_wins(self):
+        new, changed = agentdeck.claude_hooks_from_flat(
+            {"Stop": [{"command": "x", "timeout": 5, "timeoutSec": 9}]})
+        self.assertTrue(changed)
+        self.assertEqual(new, {"Stop": [{"hooks": [{"command": "x", "timeout": 5, "type": "command"}]}]})
+
+    def test_helper_is_idempotent_and_keeps_odd_values(self):
+        once, _ = agentdeck.claude_hooks_from_flat(self.flat_hooks())
+        twice, changed = agentdeck.claude_hooks_from_flat(once)
+        self.assertFalse(changed)
+        self.assertEqual(twice, once)
+        odd = {"A": "not a list", "B": [1, {"foo": "bar"}]}
+        same, changed = agentdeck.claude_hooks_from_flat(odd)
+        self.assertFalse(changed)
+        self.assertEqual(same, odd)
+
+    def test_helper_does_not_mutate_input(self):
+        hooks = self.flat_hooks()
+        before = json.dumps(hooks)
+        agentdeck.claude_hooks_from_flat(hooks)
+        self.assertEqual(json.dumps(hooks), before)
+
+    def test_flat_hooks_are_converted_and_other_keys_kept(self):
+        original = {
+            "permissions": {"allow": ["Bash(make *)", "Edit(/w/**)"], "deny": []},
+            "env": {"FOO": "1"},
+            "enabledPlugins": {"superpowers@x": True},
+            "hooks": self.flat_hooks(),
+            "model": "opus",
+        }
+        path = self.write_settings(original)
+        original_bytes = path.read_bytes()
+        result, err = self.repair()
+        self.assertTrue(result)
+        data = json.loads(path.read_text())
+        self.assertEqual(list(data), list(original))  # key order preserved
+        for key in ("permissions", "env", "enabledPlugins", "model"):
+            self.assertEqual(data[key], original[key])
+        for event, groups in data["hooks"].items():
+            for group in groups:
+                self.assertNotIn("command", group)
+                self.assertNotIn("timeoutSec", group)
+                for entry in group["hooks"]:
+                    self.assertEqual(entry, {"type": "command", "command": self.CMD, "timeout": 10})
+        self.assertEqual(data["hooks"]["PreToolUse"][0]["matcher"], ".*")
+        self.assertEqual(data["hooks"]["PostToolUse"][0]["matcher"], "Agent|Task")
+        self.assertNotIn("matcher", data["hooks"]["SessionStart"][0])
+        backup = path.with_name("settings.json.bak")
+        self.assertEqual(backup.read_bytes(), original_bytes)
+        self.assertTrue(path.read_text().endswith("}\n"))
+        self.assertIn(str(backup), err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    def test_write_is_atomic_via_os_replace(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        calls = []
+        real = os.replace
+
+        def spy(src, dst):
+            calls.append((Path(src), Path(dst)))
+            return real(src, dst)
+
+        with patch("agentdeck.os.replace", side_effect=spy):
+            self.assertTrue(self.repair()[0])
+        self.assertEqual(len(calls), 1)
+        src, dst = calls[0]
+        self.assertEqual(dst, path)
+        self.assertEqual(src.parent, path.parent)
+        self.assertNotEqual(src, path)
+        self.assertFalse(src.exists())
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()),
+                         ["settings.json", "settings.json.bak"])
+
+    def test_mixed_hooks_convert_only_flat_entries(self):
+        nested = {"matcher": "Bash", "hooks": [{"type": "command", "command": "mine", "timeout": 3}]}
+        flat = {"type": "command", "command": self.CMD, "matcher": ".*", "timeoutSec": 10}
+        path = self.write_settings({"hooks": {"PreToolUse": [nested, flat]}})
+        self.assertTrue(self.repair()[0])
+        groups = json.loads(path.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(groups[0], nested)
+        self.assertEqual(groups[1], {"matcher": ".*", "hooks": [
+            {"type": "command", "command": self.CMD, "timeout": 10}]})
+
+    def test_repair_is_idempotent(self):
+        path = self.write_settings({"permissions": {"allow": ["Bash(make *)"]},
+                                    "hooks": agentdeck.profile_hooks("acme")})
+        before = path.read_bytes()
+        os.utime(path, (1_000_000, 1_000_000))
+        mtime = path.stat().st_mtime_ns
+        result, err = self.repair()
+        self.assertFalse(result)
+        self.assertEqual(err, "")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(path.stat().st_mtime_ns, mtime)
+        self.assertFalse(path.with_name("settings.json.bak").exists())
+
+    def test_second_repair_is_a_no_op(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        self.assertTrue(self.repair()[0])
+        after_first = path.read_bytes()
+        backup = path.with_name("settings.json.bak").read_bytes()
+        self.assertFalse(self.repair()[0])
+        self.assertEqual(path.read_bytes(), after_first)
+        self.assertEqual(path.with_name("settings.json.bak").read_bytes(), backup)
+
+    def test_no_hooks_key_is_left_alone(self):
+        path = self.write_settings({"env": {"FOO": "1"}})
+        before = path.read_bytes()
+        self.assertEqual(self.repair(), (False, ""))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_name("settings.json.bak").exists())
+
+    def test_unreadable_settings_are_left_alone(self):
+        for raw in ("{not json", "[1, 2]", json.dumps({"hooks": ["flat"]})):
+            with self.subTest(raw=raw):
+                path = self.write_settings(raw=raw)
+                result, err = self.repair()
+                self.assertFalse(result)
+                self.assertEqual(path.read_text(), raw)
+                self.assertFalse(path.with_name("settings.json.bak").exists())
+                self.assertEqual(len(err.strip().splitlines()), 1)
+                self.assertIn(str(path), err)
+
+    def test_os_errors_never_raise(self):
+        path = self.write_settings({"hooks": self.flat_hooks()})
+        before = path.read_bytes()
+        with patch("agentdeck.os.replace", side_effect=OSError("disk full")):
+            result, err = self.repair()
+        self.assertFalse(result)
+        self.assertIn(str(path), err)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()),
+                         ["settings.json", "settings.json.bak"])
+
+    def test_missing_settings_are_ignored(self):
+        result, err = self.repair()
+        self.assertFalse(result)
+        self.assertEqual(err, "")
+        self.assertFalse(self.settings_file().exists())
+        self.assertFalse((self.client / ".claude").exists())
+
+
 class RoleRequiredTest(Base):
     def test_head_must_name_a_role_for_subagent(self):
         out = run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {

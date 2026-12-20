@@ -382,6 +382,82 @@ def profile_hooks(client):
     }
 
 
+def claude_hooks_from_flat(hooks):
+    """Convert flat (Copilot-style) hook entries to Claude Code's nested format.
+
+    Returns ``(new_hooks, changed)``. Entries that already have a ``hooks``
+    list, and anything that is not a flat command entry, are kept unchanged and
+    in place. The input is not modified.
+    """
+    new_hooks = {}
+    changed = False
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            new_hooks[event] = entries
+            continue
+        converted = []
+        for entry in entries:
+            if isinstance(entry, dict) and "command" in entry and not isinstance(entry.get("hooks"), list):
+                inner = {k: v for k, v in entry.items() if k not in ("matcher", "timeoutSec")}
+                if "timeoutSec" in entry and "timeout" not in entry:
+                    inner["timeout"] = entry["timeoutSec"]
+                inner.setdefault("type", "command")
+                group = {"matcher": entry["matcher"]} if "matcher" in entry else {}
+                group["hooks"] = [inner]
+                converted.append(group)
+                changed = True
+            else:
+                converted.append(entry)
+        new_hooks[event] = converted
+    return new_hooks, changed
+
+
+def repair_claude_settings(client):
+    """Repair flat hooks in a client's Claude settings file in place.
+
+    Only the ``hooks`` value changes; the original is kept as
+    ``settings.json.bak`` and the file is replaced atomically. Returns True if
+    the file was rewritten. Never raises: problems are a stderr warning.
+    """
+    path = client_dir(client) / ".claude" / "settings.json"
+    tmp = None
+    try:
+        if not path.is_file():
+            return False
+        original = path.read_bytes()
+        try:
+            data = json.loads(original.decode("utf-8"))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or ("hooks" in data and not isinstance(data["hooks"], dict)):
+            print("agentdeck: %s is not a settings object with a hooks object; left unchanged" % path,
+                  file=sys.stderr)
+            return False
+        if "hooks" not in data:
+            return False
+        hooks, changed = claude_hooks_from_flat(data["hooks"])
+        if not changed:
+            return False
+        data["hooks"] = hooks
+        backup = path.with_name(path.name + ".bak")
+        backup.write_bytes(original)
+        tmp = path.with_name(".%s.%d.tmp" % (path.name, os.getpid()))
+        tmp.write_text(json.dumps(data, indent=2) + "\n")
+        os.replace(tmp, path)
+        tmp = None
+        print("agentdeck: repaired Claude hooks in %s (backup: %s)" % (path, backup), file=sys.stderr)
+        return True
+    except Exception as exc:  # a launch must never fail because of the repair
+        print("agentdeck: could not repair %s: %s" % (path, exc), file=sys.stderr)
+        return False
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def copilot_home():
     return Path(os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot"))
 
