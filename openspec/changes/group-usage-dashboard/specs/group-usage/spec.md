@@ -89,8 +89,9 @@ MUST show as `0%`.
 ### Requirement: Usage window
 
 The dashboard MUST count subagents that started within the last 30 days by
-default. `--days N` MUST change the window to N days, and `--days 0` MUST
-count all recorded runs. A non-numeric or negative `--days` value MUST exit
+default. `--days N` (or `--days=N`) MUST change the window to N days, and
+`--days 0` MUST count all recorded runs. The header MUST read `last 1 day`
+for a one-day window and `last N days` otherwise. A non-numeric or negative `--days` value MUST exit
 non-zero with a usage message.
 
 #### Scenario: Old runs fall outside the default window
@@ -99,6 +100,12 @@ non-zero with a usage message.
 - **WHEN** `agentdeck.py usage acme --once` runs
 - **THEN** `build` shows 1 run
 - **AND** with `--days 0` it shows 2 runs.
+
+#### Scenario: Equals form of the window
+
+- **GIVEN** a `build` run started 10 days ago and a `build` run started today
+- **WHEN** `agentdeck.py usage acme --once --days=7` runs
+- **THEN** the header reads `last 7 days` and `build` shows 1 run.
 
 #### Scenario: Bad window value is rejected
 
@@ -132,10 +139,18 @@ without it the pane MUST refresh like the board.
 - **WHEN** the dashboard renders
 - **THEN** no line is wider than 40 columns and each row still starts with its group name.
 
+#### Scenario: Very narrow pane keeps the share
+
+- **GIVEN** a pane 36 columns wide (anything under 50 columns) and `documentation` configured with `model: haiku` holding 34% of the total
+- **WHEN** the dashboard renders
+- **THEN** the `documentation` row starts with `documentation · 34% · haiku`, with no bar and no `(ran …)` note
+- **AND** no line is wider than 36 columns.
+
 ### Requirement: Model shown per group
 
 The model in a group's row MUST be the `model:` value from the group's
-`AGENT.md` frontmatter, or `inherit` when unset. When the group's runs in the
+`AGENT.md` frontmatter, or `inherit` when unset. The `other` row MUST show
+`mixed`. When the group's runs in the
 window mostly used a different model family, the row MUST add
 `(ran <family>)` after the configured model.
 
@@ -150,6 +165,12 @@ window mostly used a different model family, the row MUST add
 - **GIVEN** `triage` with no `model:` line in its `AGENT.md`
 - **WHEN** the dashboard renders
 - **THEN** the `triage` row starts with `triage · inherit ·`.
+
+#### Scenario: Other row model
+
+- **GIVEN** an ungrouped `general-purpose` run
+- **WHEN** the dashboard renders
+- **THEN** the `other` row shows `mixed` as its model.
 
 ### Requirement: Usage cache
 
@@ -187,3 +208,9 @@ right-hand panes.
 - **WHEN** the update script is read
 - **THEN** it respawns the same pane indices and commands that the launcher creates (sub-agents, board, Lessons & Feedback, usage)
 - **AND** it no longer starts the non-existent `stage` command.
+
+#### Scenario: Update adds the Usage pane to an older window
+
+- **GIVEN** an open window without pane 1.5 (opened before this change)
+- **WHEN** `agentdeck update` reloads the panes
+- **THEN** it splits pane 1.4 to start `agentdeck.py usage <client>` and titles it `Usage`, as the launcher does, instead of respawning a missing pane.
