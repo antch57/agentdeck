@@ -47,9 +47,11 @@ fi
 git switch -C "$branch" origin/main
 bash -c "$apply_cmd"
 # The version was planned at the trigger commit; origin/main may have moved
-# since, so the apply step can land on a different version. Never push that.
+# since, so the apply step can land on another version or find no bump at all.
+# Never push that. A GitHub re-run reuses the same commit and fails the same
+# way, so point at the next run on main or a manual dispatch instead.
 if ! python3 scripts/package.py --check --tag "v$VERSION"; then
-  echo "::error::Release version moved since planning: manifests on origin/main do not match v$VERSION. Re-run the workflow."
+  echo "::error::Manifests do not match v$VERSION: main moved since planning. Nothing was pushed; the next run on main, or a manual dispatch with dry_run=false, will create it."
   exit 1
 fi
 git config user.name "github-actions[bot]"

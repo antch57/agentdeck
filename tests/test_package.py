@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -203,7 +204,11 @@ class PackageTest(unittest.TestCase):
 
     def test_release_branch_script_never_pushes_unconditionally(self):
         script = (ROOT / "scripts" / "release_branch.sh").read_text()
-        self.assertNotIn("--force ", script)
+        code = "\n".join(line.split("#", 1)[0] for line in script.splitlines())
+        self.assertIsNone(re.search(r"--force(?!-with-lease)", code))
+        self.assertIsNone(re.search(r"\bpush\b[^\n]*\s-[a-zA-Z]*f[a-zA-Z]*(\s|$)", code))
+        self.assertIsNone(re.search(r"\bpush\b[^\n]*\s\+\S", code))
+        self.assertIn("--force-with-lease=", code)
         self.assertNotIn("--set-upstream", script)
 
     def test_shell_validation_covers_release_branch_script(self):
@@ -252,14 +257,17 @@ sys.exit(2)
 
 APPLY_HELPER = """import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 version = os.environ["VERSION"]
 written = os.environ.get("APPLY_VERSION", version)
-for name in ("plugin.json", ".claude-plugin/plugin.json",
-             ".claude-plugin/marketplace.json", ".github/plugin/marketplace.json"):
+names = () if os.environ.get("APPLY_NOOP") else (
+    "plugin.json", ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json", ".github/plugin/marketplace.json")
+for name in names:
     path = Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
     if name.endswith("marketplace.json"):
@@ -285,6 +293,11 @@ class ReleaseBranchScriptTest(unittest.TestCase):
 
     VERSION = "1.2.3"
     BRANCH = "chore/release-v1.2.3"
+    MISMATCH_ERROR = (
+        "::error::Manifests do not match v1.2.3: main moved since planning. "
+        "Nothing was pushed; the next run on main, or a manual dispatch with "
+        "dry_run=false, will create it."
+    )
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -434,11 +447,18 @@ class ReleaseBranchScriptTest(unittest.TestCase):
         before = self.origin_refs()
         result = self.run_script(["0"])
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(
-            "::error::Release version moved since planning: manifests on origin/main "
-            "do not match v1.2.3. Re-run the workflow.",
-            result.output,
-        )
+        self.assertIn(self.MISMATCH_ERROR, result.output)
+        self.assertNotIn("Re-run the workflow", result.output)
+        self.assertEqual(self.origin_refs(), before)
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_apply_without_bump_fails_without_pushing(self):
+        self.env["APPLY_NOOP"] = "1"
+        before = self.origin_refs()
+        result = self.run_script(["0"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(self.MISMATCH_ERROR, result.output)
+        self.assertNotIn("version moved", result.output)
         self.assertEqual(self.origin_refs(), before)
         self.assertEqual(self.pr_creates(), [])
 
