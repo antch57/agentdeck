@@ -46,6 +46,12 @@ if ! git fetch origin main; then
 fi
 git switch -C "$branch" origin/main
 bash -c "$apply_cmd"
+# The version was planned at the trigger commit; origin/main may have moved
+# since, so the apply step can land on a different version. Never push that.
+if ! python3 scripts/package.py --check --tag "v$VERSION"; then
+  echo "::error::Release version moved since planning: manifests on origin/main do not match v$VERSION. Re-run the workflow."
+  exit 1
+fi
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 git add plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .github/plugin/marketplace.json
@@ -59,7 +65,7 @@ if ! git push --force-with-lease="refs/heads/$branch:$remote_sha" origin "HEAD:r
     echo "Release PR $branch already exists; another run already opened it."
     exit 0
   fi
-  echo "::error::Release branch $branch changed during this run; re-run the workflow."
+  echo "::error::Push of $branch was rejected: another writer moved it, or see the git error above; re-run the workflow if it was a race."
   exit 1
 fi
 

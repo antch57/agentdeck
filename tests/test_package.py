@@ -170,7 +170,8 @@ class PackageTest(unittest.TestCase):
         self.assertIn(
             'echo "::error::Could not dispatch release.yml for $RELEASE_TAG. '
             "The tag exists but the release did not start. Start it manually: "
-            'gh workflow run release.yml --ref $RELEASE_TAG -f release_tag=$RELEASE_TAG"',
+            'gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $RELEASE_TAG '
+            '-f release_tag=$RELEASE_TAG"',
             step,
         )
         self.assertIn("exit 1", step)
@@ -256,11 +257,16 @@ import sys
 from pathlib import Path
 
 version = os.environ["VERSION"]
+written = os.environ.get("APPLY_VERSION", version)
 for name in ("plugin.json", ".claude-plugin/plugin.json",
              ".claude-plugin/marketplace.json", ".github/plugin/marketplace.json"):
     path = Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": version}) + "\\n")
+    if name.endswith("marketplace.json"):
+        data = {"metadata": {"version": written}, "plugins": [{"version": written}]}
+    else:
+        data = {"version": written}
+    path.write_text(json.dumps(data) + "\\n")
 race = os.environ.get("RACE_ORIGIN")
 if race:
     branch = "refs/heads/chore/release-v" + version
@@ -298,7 +304,10 @@ class ReleaseBranchScriptTest(unittest.TestCase):
         self.git("add", "README.md", cwd=seed)
         self.git("commit", "-q", "-m", "initial", cwd=seed)
         (seed / "README.md").write_text("seed two\n")
-        self.git("commit", "-q", "-am", "second", cwd=seed)
+        (seed / "scripts").mkdir()
+        shutil.copy(PACKAGE, seed / "scripts" / "package.py")
+        self.git("add", "README.md", "scripts/package.py", cwd=seed)
+        self.git("commit", "-q", "-m", "second", cwd=seed)
         self.origin = self.tmp / "origin.git"
         self.git("clone", "-q", "--bare", str(seed), str(self.origin))
         self.work = self.tmp / "work"
@@ -412,8 +421,25 @@ class ReleaseBranchScriptTest(unittest.TestCase):
     def test_lost_race_without_pr_fails_naming_branch(self):
         result = self.run_script(["0", "0"], race=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"Release branch {self.BRANCH} changed during this run", result.output)
+        self.assertIn(
+            f"::error::Push of {self.BRANCH} was rejected: another writer moved it, "
+            "or see the git error above; re-run the workflow if it was a race.",
+            result.output,
+        )
         self.assertEqual(self.remote_branch_sha(), self.race_sha_file.read_text())
+        self.assertEqual(self.pr_creates(), [])
+
+    def test_version_moved_since_planning_fails_without_pushing(self):
+        self.env["APPLY_VERSION"] = "1.2.4"
+        before = self.origin_refs()
+        result = self.run_script(["0"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "::error::Release version moved since planning: manifests on origin/main "
+            "do not match v1.2.3. Re-run the workflow.",
+            result.output,
+        )
+        self.assertEqual(self.origin_refs(), before)
         self.assertEqual(self.pr_creates(), [])
 
     def test_pr_create_race_rechecks_and_exits_zero(self):
