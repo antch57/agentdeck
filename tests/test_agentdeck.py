@@ -2431,6 +2431,91 @@ class GuardParseTest(Base):
         self.assertEqual(self.check('echo "git push origin main"', parser=False), "git push")
 
 
+class AgentDeckWriteTest(Base):
+    """guard-command-parsing: AgentDeck state and files are protected against direct writes."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = str(agentdeck.state_dir("acme"))
+        self.ad = str(AGENTDECK.resolve().parent)
+
+    def hook(self, cmd=None, agent=None, tool="Bash", inp=None, cwd=None):
+        payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp or {"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        if cwd:
+            payload["cwd"] = cwd
+        out = run_hook(self.root, payload, as_sent=True)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def decision(self, *a, **kw):
+        d = self.hook(*a, **kw)
+        return d and d["permissionDecision"]
+
+    # -- the spec scenarios
+
+    def test_head_redirect_into_the_state_directory_asks(self):
+        self.assertEqual(self.decision("echo '{}' >> %s/grants.jsonl" % self.state), "ask")
+
+    def test_subagent_redirect_into_the_state_directory_is_denied(self):
+        self.assertEqual(self.decision("echo '{}' >> %s/events.jsonl" % self.state, agent="a1"), "deny")
+
+    def test_running_agentdeck_py_is_not_a_state_write(self):
+        self.assertIsNone(self.hook('python3 %s/agentdeck.py thread acme save "x"' % self.ad))
+
+    def test_reading_agentdeck_files_does_not_ask(self):
+        self.assertIsNone(self.hook("sed -n 1,20p %s/agentdeck.py" % self.ad))
+
+    def test_head_copying_over_an_agentdeck_file_asks(self):
+        self.assertEqual(self.decision("cp /tmp/x.py %s/agentdeck.py" % self.ad), "ask")
+
+    # -- every write target, and the ways around them
+
+    def test_subagent_write_targets_into_state_are_denied(self):
+        s = self.state
+        for cmd in ["echo x | tee -a %s/grants.jsonl" % s, "sed -i '' s/a/b/ %s/events.jsonl" % s,
+                    "cp /tmp/x %s/events.jsonl" % s, "mv /tmp/x %s/" % s, "rm -f %s/events.jsonl" % s,
+                    "truncate -s 0 %s/events.jsonl" % s, "touch %s/grants.jsonl" % s,
+                    "install -m 644 /tmp/x %s/grants.jsonl" % s, "ln -sf /tmp/x %s/grants.jsonl" % s,
+                    "cd %s && echo x >> events.jsonl" % s, "echo x &> %s/events.jsonl" % s,
+                    "bash -c 'echo x > %s/grants.jsonl'" % s,
+                    "python3 -c \"open('%s/grants.jsonl','a').write('x')\"" % s,
+                    "python3 %s/agentdeck.py board acme --once > %s/events.jsonl" % (self.ad, s)]:
+            self.assertEqual(self.decision(cmd, agent="a1"), "deny", cmd)
+
+    def test_relative_write_from_a_payload_cwd_in_state_is_denied(self):
+        self.assertEqual(self.decision("echo x >> events.jsonl", agent="a1", cwd=self.state), "deny")
+
+    def test_reads_and_unrelated_writes_stay_allowed(self):
+        for cmd in ["cat %s/events.jsonl" % self.state, "grep -c x %s/events.jsonl" % self.state,
+                    "tail -n 5 %s/events.jsonl > /tmp/out.txt" % self.state,
+                    "cp %s/events.jsonl /tmp/copy.jsonl" % self.state]:
+            self.assertIsNone(self.hook(cmd), cmd)
+            self.assertNotEqual(self.decision(cmd, agent="a1"), "deny", cmd)
+
+    def test_head_edit_into_state_asks_and_subagent_is_denied(self):
+        inp = {"file_path": self.state + "/grants.jsonl", "content": "{}"}
+        self.assertEqual(self.decision(tool="Write", inp=inp), "ask")
+        self.assertEqual(self.decision(tool="Write", inp=inp, agent="a1"), "deny")
+
+    def test_unparseable_command_naming_state_falls_back_to_asking(self):
+        cmd = "cd %s && python3 - <<'EOF'\nopen('grants.jsonl','a')\nEOF" % self.state
+        self.assertEqual(self.decision(cmd), "ask")
+        self.assertEqual(self.decision(cmd, agent="a1"), "deny")
+
+    def test_parser_off_still_protects_state(self):
+        cfg = json.loads((self.client / "agentdeck.settings.json").read_text())
+        cfg["guard_shell_parser"] = False
+        (self.client / "agentdeck.settings.json").write_text(json.dumps(cfg))
+        self.assertEqual(self.decision("echo '{}' >> %s/grants.jsonl" % self.state), "ask")
+        self.assertEqual(self.decision("echo '{}' >> %s/grants.jsonl" % self.state, agent="a1"), "deny")
+
+    def test_edits_agentdeck_counts_only_writes(self):
+        self.assertFalse(agentdeck.edits_agentdeck("Bash", {"command": "cat %s/AGENTDECK.md" % self.ad}))
+        self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": "echo x >> %s/AGENTDECK.md" % self.ad}))
+        self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": "rm %s/AGENTDECK.md" % self.ad}))
+
+
 GITHUB_ORIGIN = "git@github.com:antch57/agentdeck.git"
 
 

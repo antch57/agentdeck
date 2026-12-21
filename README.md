@@ -242,6 +242,16 @@ normally. `agentdeck --help` prints the same list.
 | `workspace` | `--workspace` | flag, profile file | This client's workspace path | `<workspaces>/<client>` |
 <!-- settings-table:end -->
 
+**Guard.** AgentDeck's hook reads each Bash command as the programs it runs,
+so a quoted word, a heredoc body or a comment no longer trips a rule, while
+`$(…)`, `bash -c`, `eval` and wrappers such as `env` or `sudo` are looked
+inside. A command it cannot parse is matched as raw text, so doubt never
+loosens the guard. Pushes to a local path or `file://` remote are not treated
+as outward. Direct writes into the client's state directory or AgentDeck's
+own files (Edit/Write, redirects, `tee`, `cp`/`mv`/`install`/`ln`, `rm`,
+`truncate`, `touch`, `sed -i`) ask the head and are denied for sub-agents;
+running `python3 agentdeck.py …` and reading those files are fine.
+
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
 built-in subagents, and for research, qa, integrations, triage,

@@ -2544,18 +2544,108 @@ def consume_head_authorization(client, tool, inp):
     return True
 
 
-def edits_agentdeck(tool, inp):
-    """Is the head about to change AgentDeck's own files (anything beyond running agentdeck.py)?"""
-    roots = {str(Path(__file__).resolve().parent), str(agentdeck_script().parent)}
+# ---------- guard: AgentDeck state and files (design D3) ----------
+#
+# Only writes count. A Bash command's write targets come from the parser; reading AgentDeck's
+# files is fine, and running agentdeck.py is how state is meant to change. Anything the parser
+# can't place (a parse failure, a write target or cwd it can't resolve, interpreter code) falls
+# back to "does the command text name a protected place", so doubt never loosens.
+
+# Programs whose plain arguments are all write targets, and those whose last argument is.
+WRITE_ALL_ARGS = {"rm", "truncate", "touch", "tee", "rmdir", "shred", "unlink", "mkdir"}
+WRITE_LAST_ARG = {"cp", "mv", "install", "ln", "rsync", "scp"}
+WRITE_TARGET_OPTS = {"-t", "--target-directory"}
+
+
+def agentdeck_roots():
+    return {str(Path(__file__).resolve().parent), str(agentdeck_script().parent)}
+
+
+def write_targets(inv):
+    """The paths an invocation writes: redirects, plus the file arguments of known writers."""
+    targets = list(inv["redirects"])
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    plain = [a for a in args if not a.startswith("-") or a == "-"]
+    for j, a in enumerate(args[:-1]):
+        if a in WRITE_TARGET_OPTS:
+            targets.append(args[j + 1])
+    targets += [a.split("=", 1)[1] for a in args if a.startswith("--target-directory=")]
+    if prog in WRITE_ALL_ARGS:
+        targets += plain
+    elif prog in WRITE_LAST_ARG and plain:
+        targets.append(plain[-1])
+    elif prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args):
+        targets += plain
+    elif prog == "dd":
+        targets += [a[3:] for a in args if a.startswith("of=")]
+    return targets
+
+
+def runs_agentdeck(inv, roots):
+    """`python3 <root>/agentdeck.py …`: AgentDeck's own CLI, the sanctioned way to change state."""
+    argv = inv["argv"]
+    if len(argv) < 2 or not INTERPRETERS.match(inv_prog(inv)) or not inv_prog(inv).startswith("python"):
+        return False
+    script = shell_dir(inv["cwd"], argv[1]) if not os.path.isabs(argv[1]) else argv[1]
+    return bool(script) and os.path.basename(script) == "agentdeck.py" and \
+        any(os.path.dirname(os.path.realpath(script)) == os.path.realpath(r) for r in roots)
+
+
+def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None):
+    """Does this tool call write inside any of bases? exempt(path) drops a path from the check."""
+    def hit(path):
+        # The base itself counts too (`mv x <state>/`, `rm -r <state>`).
+        return bool(path) and any(under(path + "/x", b) is not None for b in bases) \
+            and not (exempt and exempt(path))
+
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        target = edit_path(inp)
-        return any(target.startswith(r + "/") for r in roots)
-    if tool == "Bash":
-        cmd = inp.get("command", "")
+        return hit(edit_path(inp))
+    if tool != "Bash":
+        return False
+    cmd = inp.get("command", "")
+    roots = agentdeck_roots()
+
+    def named(text):
         for r in roots:
-            cmd = re.sub(r"python3\s+" + re.escape(r) + r"/agentdeck\.py\b", "", cmd)
-        return any(r in cmd for r in roots)
+            text = re.sub(r"python3\s+" + re.escape(r) + r"/agentdeck\.py\b", "", text)
+        return any(n in text for b in bases for n in {b.rstrip("/"), os.path.realpath(b)})
+
+    if not shell_parser:
+        return named(cmd)
+    try:
+        invs = parse_command(cmd, cwd)
+    except ShellParseError:
+        return named(cmd)
+    for inv in invs:
+        for t in write_targets(inv):
+            path = shell_dir(inv["cwd"], t)
+            if path is None:
+                if named(cmd):
+                    return True
+            elif hit(path):
+                return True
+        if not runs_agentdeck(inv, roots) and (inv.get("code") or INTERPRETERS.match(inv_prog(inv))):
+            if any(named(c) for c in inv.get("code", ())) or (inv["cwd"] and hit(inv["cwd"])):
+                return True
     return False
+
+
+def edits_agentdeck(tool, inp, shell_parser=True, cwd=None, ws=None):
+    """Is this call writing into AgentDeck's own files? Running agentdeck.py and reading do not
+    count, nor a sub-agent worktree that happens to sit inside a root (workspace-is-repo)."""
+    def in_worktree(path):
+        rel = under(path, ws) if ws else None
+        return bool(rel and WORKTREE.match(rel))
+    return writes_into(tool, inp, agentdeck_roots(), shell_parser, cwd, in_worktree)
+
+
+def agentdeck_write(client, tool, inp, shell_parser=True, cwd=None):
+    """Why this call counts as a direct write to AgentDeck's state or files, or None."""
+    if writes_into(tool, inp, [str(state_dir(client))], shell_parser, cwd):
+        return "writing AgentDeck's state directly"
+    if edits_agentdeck(tool, inp, shell_parser, cwd, workspace(client)):
+        return "editing AgentDeck's own files"
+    return None
 
 
 def is_role_launch(d, inp):
@@ -2596,13 +2686,18 @@ def handle_hook(client, d):
         clear_response_cards(client, d.get("prompt") or d.get("user_prompt"))
         return None
     if ev == "PreToolUse":
-        if not aid and edits_agentdeck(tool, inp):
+        parser = setting(client, "guard_shell_parser") is not False
+        cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
+        protected = agentdeck_write(client, tool, inp, parser, cwd)
+        if not aid and protected:
             if consume_head_authorization(client, tool, inp):
                 return None
-            request_head_approval(client, tool, inp, "editing AgentDeck's own files")
+            request_head_approval(client, tool, inp, protected)
+            msg = ("AgentDeck's own files (rules, roles, code) change only with the user's confirmation."
+                   if protected.startswith("editing") else "AgentDeck's state changes through agentdeck.py; "
+                   "a direct write needs the user's confirmation.")
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                    "permissionDecisionReason": "AgentDeck's own files (rules, roles, code) change only with "
-                    "the user's confirmation."}}
+                    "permissionDecisionReason": msg}}
         if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
                 and not is_role_launch(d, inp):
             role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
@@ -2622,9 +2717,9 @@ def handle_hook(client, d):
                         "permissionDecisionReason": "AgentDeck rule: at most %d helpers a job, and you have had "
                         "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
-        parser = setting(client, "guard_shell_parser") is not False
-        cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
         reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
+        if aid and protected:
+            reason = reason or protected
         if not aid and not reason:
             why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
             if why:
