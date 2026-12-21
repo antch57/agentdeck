@@ -157,6 +157,24 @@ class PackageTest(unittest.TestCase):
         self.assertIn('-f release_tag="$RELEASE_TAG"', workflow)
         self.assertIn("GH_TOKEN: ${{ github.token }}", workflow)
 
+    def test_tag_release_grants_permissions_to_dispatch_release(self):
+        workflow = (ROOT / ".github" / "workflows" / "tag-release.yml").read_text()
+        permissions = workflow.split("permissions:", 1)[1].split("jobs:", 1)[0]
+        self.assertIn("contents: write", permissions)
+        self.assertIn("actions: write", permissions)
+
+    def test_tag_release_dispatch_failure_explains_manual_recovery(self):
+        workflow = (ROOT / ".github" / "workflows" / "tag-release.yml").read_text()
+        step = workflow.split("- name: Dispatch release workflow", 1)[1]
+        self.assertIn("if ! gh workflow run release.yml", step)
+        self.assertIn(
+            'echo "::error::Could not dispatch release.yml for $RELEASE_TAG. '
+            "The tag exists but the release did not start. Start it manually: "
+            'gh workflow run release.yml --ref $RELEASE_TAG -f release_tag=$RELEASE_TAG"',
+            step,
+        )
+        self.assertIn("exit 1", step)
+
     def test_release_workflow_publishes_dispatch_tags_from_requested_tag(self):
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
         self.assertIn('git checkout --detach "$RELEASE_TAG"', workflow)

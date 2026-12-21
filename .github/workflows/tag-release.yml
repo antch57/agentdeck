@@ -50,7 +50,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           RELEASE_TAG="v${RELEASE_BRANCH#chore/release-v}"
-          gh workflow run release.yml \
+          if ! gh workflow run release.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$RELEASE_TAG" \
-            -f release_tag="$RELEASE_TAG"
+            -f release_tag="$RELEASE_TAG"; then
+            echo "::error::Could not dispatch release.yml for $RELEASE_TAG. The tag exists but the release did not start. Start it manually: gh workflow run release.yml --ref $RELEASE_TAG -f release_tag=$RELEASE_TAG"
+            exit 1
+          fi
