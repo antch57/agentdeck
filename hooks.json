@@ -4,7 +4,7 @@
     "PreToolUse": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "matcher": ".*",
         "timeoutSec": 10
       }
@@ -12,35 +12,35 @@
     "PostToolUse": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "timeoutSec": 10
       }
     ],
     "SubagentStart": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "timeoutSec": 10
       }
     ],
     "SubagentStop": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "timeoutSec": 10
       }
     ],
     "SessionStart": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "timeoutSec": 10
       }
     ],
     "UserPromptSubmit": [
       {
         "type": "command",
-        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh",
+        "command": "$COPILOT_HOOK_DIR/hooks/agentdeck-hook.sh --copilot",
         "timeoutSec": 10
       }
     ]

@@ -585,18 +585,55 @@ class ClaudeSessionTest(Base):
             "acme", agentdeck.normalize_hook_payload("acme", claude))))
 
 
-    def test_hook_auto_treats_a_snake_case_payload_as_copilot(self):
-        # hook-auto is installed only by install_copilot_hooks(): whatever arrives there is Copilot.
-        payload = {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                   "tool_name": "Bash", "tool_input": {"command": "ls"}}
+    def run_entry(self, command, payload):
+        """Run a plugin hook command line as its harness would, with the plugin root filled in."""
+        repo = str(AGENTDECK.parent)
+        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo).replace("$COPILOT_HOOK_DIR", repo)
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
                    AGENTDECK_POPUP_LOG=str(self.root / "popup.log"))
-        p = subprocess.run([sys.executable, str(AGENTDECK), "hook-auto"], input=json.dumps(payload),
-                           capture_output=True, text=True, env=env)
+        env.pop("AGENTDECK_HARNESS", None)
+        p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
+                           text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue([e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")])
+
+    def head_payloads(self):
+        base = {"session_id": self.SESSION, "transcript_path": "/tmp/claude/S.jsonl"}
+        return [dict(base, hook_event_name="PreToolUse", tool_name="Agent",
+                     tool_input={"subagent_type": "build", "description": "task 1",
+                                 "prompt": "subagent: delta / repo: api / change: c / task 1: a\nx"}),
+                dict(base, hook_event_name="SubagentStart", agent_id="a1", agent_type="build"),
+                dict(base, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"})]
+
+    def copilot_tagged(self):
+        return [e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")
+                or str(e.get("parent", "")).startswith("copilot-")]
+
+    def test_claude_plugin_entry_keeps_the_head_on_the_head(self):
+        hooks = json.loads((AGENTDECK.parent / "hooks" / "hooks.json").read_text())["hooks"]
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        for payload in self.head_payloads():
+            self.run_entry(command, payload)
+        self.assertEqual(self.copilot_tagged(), [])
+        types = [e["type"] for e in self.events()]
+        self.assertIn("launch", types)  # the head's own launch, not a helper's sublaunch
+        self.assertNotIn("sublaunch", types)
+
+    def test_copilot_plugin_entry_marks_a_snake_case_payload_copilot(self):
+        hooks = json.loads((AGENTDECK.parent / "hooks.json").read_text())["hooks"]
+        command = hooks["PreToolUse"][0]["command"]
+        self.run_entry(command, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertTrue(self.copilot_tagged())
+
+    def test_installed_copilot_hook_marks_a_snake_case_payload_copilot(self):
+        data = json.loads(agentdeck.install_copilot_hooks(self.root / "copilot-home").read_text())
+        commands = {entry["command"] for entries in data["hooks"].values() for entry in entries}
+        self.assertEqual(len(commands), 1)
+        self.run_entry(commands.pop(), {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                                        "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertTrue(self.copilot_tagged())
 
     def test_hook_client_keeps_the_same_snake_case_payload_claude(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
@@ -701,6 +738,26 @@ class RowKeepsResultAndNameTest(Base):
         self.assertEqual((rows["xd"]["name"], rows["xf"]["name"], rows["xe"]["name"]),
                          ("delta", "foxtrot", "echo"))
 
+    def test_late_bind_on_a_stopped_row_never_doubles_a_running_name(self):
+        # Fuzz seed 58: x3 stops before its bind; its late bind must not swap a running row
+        # onto a name another running row already has.
+        heads = ["subagent: delta / repo: api / change: c / task 1: t",
+                 "subagent: delta / repo: api / change: c / task 2: t",
+                 "subagent: delta / repo: api / change: c / task 3: t",
+                 "subagent: foxtrot / repo: api / change: c / task 4: t"]
+        for i, head in enumerate(heads):
+            self.launch(head, "task %d" % (i + 1))
+        self.ev(type="start", agent="x3", agent_type="build")
+        self.ev(type="stop", agent="x3", ok=True, kind="done", inferred=False, result="r", detail=[])
+        for i in (1, 0, 2):
+            self.ev(type="start", agent="x%d" % i, agent_type="build")
+            self.bind("x%d" % i, heads[i], "task %d" % (i + 1))
+        self.bind("x3", heads[3], "task 4")
+        rows = self.rows()
+        running = [c["name"] for c in rows.values() if c["status"] == "running"]
+        self.assertEqual(len(running), len(set(running)), running)
+        self.assertEqual(rows["x3"]["name"], "foxtrot")
+
     def test_rename_moves_a_blocked_helper_card_to_the_new_name(self):
         one = "subagent: delta / repo: api / change: c / task 1: a"
         two = "subagent: foxtrot / repo: api / change: c / task 2: b"
@@ -717,6 +774,21 @@ class RowKeepsResultAndNameTest(Base):
         card = next(it for it in agentdeck.fold("acme")[1] if it.get("agent") == "h1")
         self.assertEqual((card["id"], card["task"]), ("foxtrot", "task 2: b"))
         self.assertTrue(card["detail"][0].startswith("foxtrot II wants to"), card["detail"])
+
+    def test_bind_rebuilds_a_blocked_helper_cards_text(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: web / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="xf", agent_type="build")  # takes task 1's launch: repo api
+        self.ev(type="sublaunch", parent="xf", description="h", task="help")
+        self.ev(type="start", agent="h1", agent_type="")
+        self.ev(type="blocked", agent="h1", tool="mcp__x__write", what="writing x",
+                why="not an allowed connector")
+        self.bind("xf", two, "task 2")
+        card = next(it for it in agentdeck.fold("acme")[1] if it.get("agent") == "h1")
+        self.assertEqual((card["repo"], card["text"]),
+                         ("web", "web was blocked from writing x (not an allowed connector)"))
 
     def test_bind_leaves_helper_names_alone(self):
         self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")

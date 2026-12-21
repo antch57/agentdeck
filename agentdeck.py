@@ -811,7 +811,7 @@ def install_copilot_hooks(home=None):
     """Install the AgentDeck hook in the selected Copilot home."""
     destination = (home or copilot_home()) / "hooks" / "agentdeck.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    command = "python3 %s hook-auto" % str(agentdeck_script())
+    command = "python3 %s hook-auto --copilot" % str(agentdeck_script())
     hooks = {event: [{"type": "command", "command": command,
                       **({"matcher": ".*"} if event == "PreToolUse" else {}),
                       "timeoutSec": 10}]
@@ -835,7 +835,9 @@ def client_for_path(path):
     return max(matches)[1] if matches else None
 
 
-def handle_auto_hook(raw):
+def handle_auto_hook(raw, copilot=False):
+    """Handle a plugin hook. copilot is set only by Copilot's own hook files (`hook-auto
+    --copilot`); the Claude plugin calls bare `hook-auto`, and payload shape decides."""
     data = json.loads(raw)
     if isinstance(data, str):
         try:
@@ -847,8 +849,8 @@ def handle_auto_hook(raw):
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
         return None
-    # hook-auto is installed only by install_copilot_hooks(); Claude calls `hook <client>`.
-    data["_copilot"] = True
+    if copilot:
+        data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
 
 
@@ -1718,8 +1720,13 @@ def fold(client):
         elif holder.get("want") and holder["want"] != want:
             mine = c["name"]
             rename(c, want)
-            rename(holder, mine)
-            claim(holder)  # terminates: every swap satisfies one more row's bind
+            # A late bind on a stopped row: its old name may be a running row's by now, and
+            # is then never handed to the holder (two running rows would share it).
+            if not any(x is not c and x is not holder and not x.get("parent")
+                       and x["status"] == "running" and x["name"] == mine
+                       for x in subagent.values()):
+                rename(holder, mine)
+                claim(holder)  # terminates: every swap satisfies one more row's bind
 
     for e in read_events(client):
         t = e.get("type")
@@ -1803,7 +1810,8 @@ def fold(client):
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
                     elif (not c.get("parent") and it["kind"] == "blocked" and it.get("agent") in subagent
                             and it["agent"] != c["id"] and top_of(subagent[it["agent"]]) is c):
-                        it.update(repo=c["repo"], change=c["change"], task=c["task"])
+                        it.update(repo=c["repo"], change=c["change"], task=c["task"],
+                                  text=(c["repo"] or "sub-agent") + it["text"][len(it["repo"] or "sub-agent"):])
                 if not c.get("parent") and not e.get("parent") and e.get("subagent"):
                     c["want"] = e["subagent"]  # the head's name for this row; helpers keep theirs
                     claim(c)
@@ -3479,7 +3487,7 @@ def main(argv):
     if cmd == "hook-auto":
         raw = sys.stdin.read()
         try:
-            out = handle_auto_hook(raw)
+            out = handle_auto_hook(raw, copilot="--copilot" in argv[2:])
             if out:
                 print(json.dumps(out))
         except Exception as exc:
