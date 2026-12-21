@@ -284,6 +284,9 @@ BUILTIN_DEFAULTS = {
     # Keep working without stopping to ask: Copilot's --autopilot, Claude's
     # auto permission mode (a classifier approves safe actions).
     "autopilot": True,
+    # The guard decides Bash commands from the programs they run, not their text.
+    # false brings back the raw-text matching (the rollback).
+    "guard_shell_parser": True,
     "models": {
         # The orchestrator mostly coordinates; judgment-heavy groups get opus.
         "orchestrator": "sonnet", "subagents": "sonnet",
@@ -1555,6 +1558,612 @@ def gh_write(cmd):
     return False
 AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
 AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
+
+
+def text_reason(cmd):
+    """The raw-text rules: the fallback when a command can't be parsed, the rules for
+    interpreter code, and everything when guard_shell_parser is false."""
+    for pat, why in BASH_BLOCKS:
+        if re.search(pat, cmd):
+            return why
+    if gh_write(cmd):
+        return "GitHub write"
+    for svc, op in AWS_OP.findall(cmd):
+        if not (AWS_READ.match(op) or (svc == "sts" and op == "get-caller-identity")):
+            return "AWS change"
+    return None
+
+
+# ---------- guard: shell parsing ----------
+#
+# A Bash command becomes a list of invocations: {"argv", "env", "cwd", "redirects"},
+# plus "code" (strings the raw-text rules check) for interpreter -c/-e code and for
+# programs that run commands we do not unwrap. Quoted arguments, heredoc bodies and
+# comments are data; $(…), backticks, wrappers, bash -c and eval run, so they are
+# parsed. Anything the parser does not model raises ShellParseError, and the guard
+# falls back to text_reason() over the whole command, so a parse failure never loosens.
+
+class ShellParseError(ValueError):
+    pass
+
+
+SHELL_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+SHELL_WORD_END = set(" \t\n;&|<>()")
+SHELL_REDIRECT = re.compile(r"\d*(<<<|<<-|<<|<>|<&|<\(|<|>>|>\||>&|>\(|>|&>>|&>)")
+SHELL_RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+INTERPRETERS = re.compile(r"^(python[\d.]*|node|nodejs|ruby|perl)$")
+# Programs that run another command we do not unwrap: their whole argv gets the text rules.
+TEXT_WRAPPERS = {"ssh", "watch", "parallel", "su", "flock", "script", "unbuffer", "chronic", "caffeinate",
+                 "uv", "uvx", "poetry", "pipx", "npx", "bunx", "pnpx", "docker", "podman", "kubectl", "tmux",
+                 "screen", "osascript", "expect", "arch", "nix-shell", "direnv", "op", "aws-vault", "dotenv",
+                 "doas", "sem", "entr"}
+# Wrapper programs: options that take a value, per wrapper.
+WRAPPERS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-P"},
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--host",
+             "--prompt", "--chdir", "--role", "--type", "--other-user", "--close-from", "--command-timeout",
+             "--chroot"},
+    "nohup": set(), "command": set(), "exec": {"-a"}, "time": {"-o", "-f", "--output", "--format"},
+    "nice": {"-n", "--adjustment"}, "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R", "-S", "--max-args", "--max-procs",
+              "--delimiter", "--arg-file", "--max-lines", "--max-chars", "--eof", "--replace"},
+}
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+def shell_dir(base, d):
+    """Where `cd d` (or `git -C d`) lands from base; None when it can't be known."""
+    if not d or "$" in d or "`" in d:
+        return None
+    d = os.path.expanduser(d)
+    if os.path.isabs(d):
+        return os.path.normpath(d)
+    return os.path.normpath(os.path.join(base, d)) if base else None
+
+
+def skip_options(args, with_value):
+    """Drop leading options (and the values of those in with_value)."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return args[i + 1:]
+        if not a.startswith("-") or a == "-":
+            break
+        i += 2 if a in with_value else 1
+    return args[i:]
+
+
+class ShellParser:
+    def __init__(self, s, cwd=None, depth=0):
+        if depth > 12:
+            raise ShellParseError("nested too deep")
+        self.s, self.i, self.depth, self.cwd = s, 0, depth, cwd
+        self.stops, self.out = [], []
+
+    def parse(self):
+        self.parse_list(None)
+        return self.out
+
+    def nested(self, text, cwd):
+        return ShellParser(text, cwd, self.depth + 1).parse()
+
+    def sub(self, stop):
+        saved = self.cwd
+        self.stops.append(stop)
+        try:
+            self.parse_list(stop)
+        finally:
+            self.stops.pop()
+            self.cwd = saved
+
+    def parse_list(self, stop):
+        s = self.s
+        words, redirects, heredocs = [], [], []
+        while True:
+            if self.i >= len(s):
+                if stop or heredocs:
+                    raise ShellParseError("unterminated " + (stop or "heredoc"))
+                self.finish(words, redirects)
+                return
+            c = s[self.i]
+            if c in " \t":
+                self.i += 1
+            elif s.startswith("\\\n", self.i):
+                self.i += 2
+            elif c == "#":
+                nl = s.find("\n", self.i)
+                self.i = len(s) if nl < 0 else nl
+            elif stop and c == stop:
+                if heredocs:
+                    raise ShellParseError("heredoc without its end line")
+                self.i += 1
+                self.finish(words, redirects)
+                return
+            elif c == "\n":
+                self.i += 1
+                self.finish(words, redirects)
+                words, redirects = [], []
+                for h in heredocs:
+                    self.heredoc(*h)
+                heredocs = []
+            elif SHELL_REDIRECT.match(s, self.i):
+                m = SHELL_REDIRECT.match(s, self.i)
+                op = m.group(1)
+                self.i = m.end()
+                if op in ("<(", ">("):
+                    self.sub(")")
+                    words.append(("<(…)", "<(…)"))
+                    continue
+                while self.i < len(s) and s[self.i] in " \t":
+                    self.i += 1
+                if self.i >= len(s) or s[self.i] in SHELL_WORD_END:
+                    raise ShellParseError("redirect without a target")
+                val, raw = self.read_word()
+                if op in ("<<", "<<-"):
+                    heredocs.append((val, op == "<<-", not any(q in raw for q in "'\"\\")))
+                elif op in (">", ">>", ">|", "&>", "&>>", "<>") or (op == ">&" and not (val.isdigit() or val == "-")):
+                    redirects.append(val)
+            elif c in ";&|":
+                op = next(o for o in ("&&", "||", "|&", ";;", ";", "&", "|") if s.startswith(o, self.i))
+                self.i += len(op)
+                self.finish(words, redirects)
+                words, redirects = [], []
+            elif c == "(":
+                if words:
+                    raise ShellParseError("( inside a command")
+                self.i += 1
+                self.sub(")")
+            elif c == ")":
+                raise ShellParseError("unmatched )")
+            else:
+                words.append(self.read_word())
+
+    def heredoc(self, delim, dash, expands):
+        s, start = self.s, self.i
+        while self.i < len(s):
+            nl = s.find("\n", self.i)
+            end = len(s) if nl < 0 else nl
+            line = s[self.i:end]
+            if (line.lstrip("\t") if dash else line) == delim:
+                body, self.i = s[start:self.i], min(end + 1, len(s))
+                if expands:  # an unquoted heredoc still runs its $(…) and backticks
+                    p = ShellParser(body, self.cwd, self.depth + 1)
+                    p.read_dq(None)
+                    self.out.extend(p.out)
+                return
+            self.i = end + 1
+        raise ShellParseError("heredoc without its end line")
+
+    def read_word(self):
+        s, start, buf = self.s, self.i, []
+        while self.i < len(s):
+            c = s[self.i]
+            if c in SHELL_WORD_END:
+                break
+            if c == "`":
+                if self.stops and self.stops[-1] == "`":
+                    break
+                self.i += 1
+                self.sub("`")
+                buf.append("`…`")
+            elif c == "\\":
+                nxt = s[self.i + 1:self.i + 2]
+                if nxt != "\n":
+                    buf.append(nxt)
+                self.i += 2
+            elif c == "'":
+                end = s.find("'", self.i + 1)
+                if end < 0:
+                    raise ShellParseError("unbalanced '")
+                buf.append(s[self.i + 1:end])
+                self.i = end + 1
+            elif c == '"':
+                self.i += 1
+                buf.append(self.read_dq('"'))
+            elif c == "$":
+                buf.append(self.read_dollar())
+            else:
+                buf.append(c)
+                self.i += 1
+        return "".join(buf), s[start:self.i]
+
+    def read_dq(self, end):
+        """Double-quoted text (end '"'), or an unquoted heredoc body (end None)."""
+        s, buf = self.s, []
+        while True:
+            if self.i >= len(s):
+                if end is None:
+                    return "".join(buf)
+                raise ShellParseError('unbalanced "')
+            c = s[self.i]
+            if end and c == end:
+                self.i += 1
+                return "".join(buf)
+            if c == "\\":
+                nxt = s[self.i + 1:self.i + 2]
+                buf.append(nxt if nxt in ('$', '`', '"', '\\') else "" if nxt == "\n" else "\\" + nxt)
+                self.i += 2
+            elif c == "`":
+                self.i += 1
+                self.sub("`")
+                buf.append("`…`")
+            elif c == "$":
+                buf.append(self.read_dollar())
+            else:
+                buf.append(c)
+                self.i += 1
+
+    def read_dollar(self):
+        s, i = self.s, self.i
+        if s.startswith("$((", i):
+            depth, j = 0, i + 1
+            while j < len(s):
+                depth += {"(": 1, ")": -1}.get(s[j], 0)
+                j += 1
+                if depth == 0:
+                    break
+            if depth:
+                raise ShellParseError("unbalanced $((")
+            self.i = j
+            return s[i:j]
+        if s.startswith("$(", i):
+            self.i += 2
+            self.sub(")")
+            return "$(…)"
+        if s.startswith("${", i):
+            end = s.find("}", i)
+            if end < 0:
+                raise ShellParseError("unbalanced ${")
+            self.i = end + 1
+            return s[i:end + 1]
+        if s.startswith("$'", i):
+            j = i + 2
+            while j < len(s) and s[j] != "'":
+                j += 2 if s[j] == "\\" else 1
+            if j >= len(s):
+                raise ShellParseError("unbalanced $'")
+            self.i = j + 1
+            return s[i + 2:j]
+        self.i += 1
+        return "$"
+
+    def finish(self, words, redirects):
+        env, k = {}, 0
+        while k < len(words) and SHELL_ASSIGN.match(words[k][1]):
+            name, _, val = words[k][0].partition("=")
+            env[name] = val
+            k += 1
+        if k < len(words) or env or redirects:
+            self.add([w[0] for w in words[k:]], env, redirects)
+
+    def add(self, argv, env, redirects, cwd=None):
+        cwd = self.cwd if cwd is None else cwd
+        while argv and argv[0] in SHELL_RESERVED:
+            argv = argv[1:]
+        if argv and argv[0] in ("for", "select"):
+            return  # a loop header: its $(…) were parsed already
+        if argv and argv[0] in ("case", "function", "coproc"):
+            raise ShellParseError(argv[0] + " is not modelled")
+        env = dict(env)
+        while argv and os.path.basename(argv[0]) in WRAPPERS:
+            prog, rest = os.path.basename(argv[0]), argv[1:]
+            if prog == "env" and any(a.startswith(("-S", "--split-string")) for a in rest):
+                raise ShellParseError("env -S is not modelled")
+            if prog == "command" and any(a in ("-v", "-V") for a in rest[:2]):
+                argv = []  # a lookup, not a run
+                break
+            chdir = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(prog, ())
+            for j, a in enumerate(rest[:-1]):
+                if a in chdir:
+                    cwd = shell_dir(cwd, rest[j + 1])
+            rest = skip_options(rest, WRAPPERS[prog])
+            if prog in ("env", "sudo"):
+                while rest and (SHELL_ASSIGN.match(rest[0]) or rest[0] == "-"):
+                    name, _, val = rest.pop(0).partition("=")
+                    if name != "-":
+                        env[name] = val
+            elif prog == "timeout":
+                rest = rest[1:]  # the duration
+            argv = rest
+        inv = {"argv": argv, "env": env, "cwd": cwd, "redirects": list(redirects)}
+        self.out.append(inv)
+        if not argv:
+            return
+        prog, rest = os.path.basename(argv[0]), argv[1:]
+        if prog in ("cd", "pushd"):
+            target = next((a for a in rest if not a.startswith("-")), "~")
+            self.cwd = shell_dir(cwd, target)
+        elif prog in SHELLS:
+            self.out.extend(self.nested(self.shell_code(rest), cwd))
+        elif prog == "eval":
+            self.out.extend(self.nested(" ".join(rest), cwd))
+        elif INTERPRETERS.match(prog):
+            inv["code"] = self.interpreter_code(prog, rest, env, redirects, cwd)
+        elif prog == "find":
+            sub = None
+            for a in rest:
+                if sub is None and a in ("-exec", "-execdir", "-ok", "-okdir"):
+                    sub = []
+                elif sub is not None and a in (";", "+"):
+                    self.add(sub, {}, [], cwd)
+                    sub = None
+                elif sub is not None:
+                    sub.append(a)
+            if sub:
+                self.add(sub, {}, [], cwd)
+        elif prog == "git":
+            sub, args, gcwd = git_parts(argv, cwd)
+            for j, a in enumerate(argv[:-1]):
+                if a == "-c" and argv[j + 1].startswith("alias.") and "!" in argv[j + 1]:
+                    inv.setdefault("code", []).append(argv[j + 1])
+            if sub == "rebase":
+                for j, a in enumerate(args):
+                    if a in ("-x", "--exec") and j + 1 < len(args):
+                        self.out.extend(self.nested(args[j + 1], gcwd))
+                    elif a.startswith("--exec="):
+                        self.out.extend(self.nested(a[7:], gcwd))
+            elif sub == "bisect" and args[:1] == ["run"]:
+                self.add(args[1:], {}, [], gcwd)
+        elif prog in TEXT_WRAPPERS:
+            import shlex
+            inv["code"] = [shlex.join(argv)]
+
+    def shell_code(self, rest):
+        """The -c string of a shell; a shell reading stdin is not modelled."""
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--":
+                i += 1
+                break
+            if a == "-":
+                break
+            if a in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                i += 2
+            elif a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+                if i + 1 >= len(rest):
+                    raise ShellParseError("shell -c without code")
+                return rest[i + 1]
+            elif a.startswith(("-", "+")):
+                i += 1
+            else:
+                return ""  # a script file: not analysed
+        if i < len(rest) and rest[i] != "-":
+            return ""
+        raise ShellParseError("a shell reading its commands from stdin")
+
+    def interpreter_code(self, prog, rest, env, redirects, cwd):
+        code, i = [], 0
+        python, node = prog.startswith("python"), prog in ("node", "nodejs")
+        while i < len(rest):
+            a = rest[i]
+            nxt = rest[i + 1] if i + 1 < len(rest) else None
+            if a == "-" or a == "--":
+                break
+            if not a.startswith("-"):
+                return code  # a script file: only the code given inline is checked
+            if node:
+                if a in ("-e", "--eval", "-p", "--print"):
+                    code.append(nxt or "")
+                    i += 2
+                    continue
+                if a.startswith(("--eval=", "--print=")):
+                    code.append(a.split("=", 1)[1])
+                elif a in ("-r", "--require", "--import", "--loader"):
+                    i += 1
+                i += 1
+                continue
+            if python and a == "-m":
+                if nxt:
+                    self.add(rest[i + 1:], env, redirects, cwd)
+                return code
+            letters = a[1:] if not a.startswith("--") else ""
+            if not python:  # ruby/perl: -I, -r, -M, -C take the rest of the word as their value
+                letters = re.split(r"[IrMC]", letters, maxsplit=1)[0]
+            key = "c" if python else "eE"
+            hit = next((j for j, ch in enumerate(letters) if ch in key), None)
+            if hit is not None:
+                tail = letters[hit + 1:]
+                code.append(tail or nxt or "")
+                i += 1 if tail else 2
+                if python:
+                    return code
+                continue
+            if python and a in ("-W", "-X"):
+                i += 1
+            i += 1
+        if code:
+            return code
+        raise ShellParseError("an interpreter reading its code from stdin")
+
+
+def parse_command(cmd, cwd=None):
+    """The invocations a Bash command runs (see ShellParser). Raises ShellParseError."""
+    return ShellParser(cmd, cwd).parse()
+
+
+def git_parts(argv, cwd=None):
+    """(subcommand, its args, effective cwd) of a git argv, past git's global options."""
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a in GIT_VALUE_OPTS:
+            if a == "-C" and i + 1 < len(argv):
+                cwd = shell_dir(cwd, argv[i + 1])
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            return a, argv[i + 1:], cwd
+    return None, [], cwd
+
+
+def inv_prog(inv):
+    return os.path.basename(inv["argv"][0]) if inv["argv"] else ""
+
+
+def first_arg(args):
+    return next((a for a in args if not a.startswith("-")), None)
+
+
+def rule_git_push(inv):
+    return inv_prog(inv) == "git" and git_parts(inv["argv"])[0] == "push"
+
+
+def rule_js_install(inv):
+    return inv_prog(inv) in ("npm", "pnpm", "yarn", "bun") and \
+        first_arg(inv["argv"][1:]) in ("i", "install", "add", "ci", "publish")
+
+
+def rule_py_install(inv):
+    prog, args = inv_prog(inv), [a for a in inv["argv"][1:] if not a.startswith("-")]
+    return (re.fullmatch(r"pip[\d.]*", prog) and args[:1] == ["install"]) or \
+        (prog == "uv" and (args[:1] == ["add"] or args[:2] == ["pip", "install"])) or \
+        (prog == "poetry" and args[:1] == ["add"])
+
+
+def rule_tool_install(inv):
+    prog, sub = inv_prog(inv), first_arg(inv["argv"][1:])
+    return sub in {"brew": ("install", "upgrade", "reinstall", "uninstall"), "gem": ("install",),
+                   "cargo": ("install", "add"), "go": ("get", "install")}.get(prog, ())
+
+
+def rule_migration(inv):
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    return prog in ("flyway", "liquibase", "migrate") or (prog == "alembic" and "upgrade" in args) or \
+        any(re.fullmatch(r"(?:[\w.-]+:)?migrate(?::[\w.-]+)?", a) for a in args)
+
+
+CURL_VALUE_LETTERS = set("oHuAeXdFTwbcxmrKECYyzUQtP")
+
+
+def rule_http_write(inv):
+    if inv_prog(inv) != "curl":
+        return False
+    args = inv["argv"][1:]
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a.startswith("--"):
+            name, _, val = a.partition("=")
+            if name.startswith(("--data", "--form", "--json", "--upload-file")):
+                return True
+            if name == "--request" and (val or nxt).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+                return True
+        elif a.startswith("-") and len(a) > 1:
+            for j, ch in enumerate(a[1:], 1):
+                if ch in "dFT":
+                    return True
+                if ch in CURL_VALUE_LETTERS:
+                    if ch == "X" and (a[j + 1:] or nxt).upper() in ("POST", "PUT", "PATCH", "DELETE"):
+                        return True
+                    break
+    return False
+
+
+def rule_infra(inv):
+    prog, args = inv_prog(inv), set(inv["argv"][1:])
+    return bool({"kubectl": {"apply", "delete", "create", "edit", "patch", "scale", "rollout"},
+                 "terraform": {"apply", "destroy", "import"}, "docker": {"push"}}.get(prog, set()) & args)
+
+
+AWS_WRITE_PROFILE = re.compile(r"(?!fsprod-read\b)\S*(fsprod|dev-fs-prod)")
+
+
+def rule_aws_profile(inv):
+    args = inv["argv"][1:]
+    values = [inv["env"].get("AWS_PROFILE", "")]
+    for i, a in enumerate(args):
+        if a == "--profile" and i + 1 < len(args):
+            values.append(args[i + 1])
+        elif a.startswith("--profile="):
+            values.append(a[10:])
+        elif a.startswith("AWS_PROFILE=") and inv_prog(inv) in ("export", "declare", "typeset", "local", "readonly"):
+            values.append(a[12:])
+    return any(AWS_WRITE_PROFILE.match(v) for v in values)
+
+
+def rule_fcli_sudo(inv):
+    args = inv["argv"][1:]
+    if inv_prog(inv) != "fcli" or first_arg(args) != "sudo":
+        return False
+    return not any(a == "-r" and b == "ReadOnlySafe" for a, b in zip(args, args[1:]))
+
+
+def rule_gh_write(inv):
+    args = inv["argv"][1:]
+    if inv_prog(inv) != "gh" or not args:
+        return False
+    if args[:1] == ["api"]:
+        for i, a in enumerate(args[1:], 1):
+            if a in ("-X", "--method"):
+                method = args[i + 1] if i + 1 < len(args) else ""
+            elif a.startswith("--method="):
+                method = a[9:]
+            elif a.startswith("-X"):
+                method = a[2:]
+            else:
+                if a.startswith(("-f", "-F", "--field", "--raw-field", "--input")):
+                    return True
+                continue
+            if method != "GET":
+                return True
+        return False
+    reads = len(args) >= 2 and re.fullmatch(r"\w+", args[0]) and args[1] in ("view", "list", "status", "diff", "checks")
+    return not (reads or args[:2] == ["auth", "status"])
+
+
+def rule_aws_change(inv):
+    if inv_prog(inv) != "aws":
+        return False
+    args, i = inv["argv"][1:], 0
+    flags = {"--debug", "--no-cli-pager", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
+             "--no-cli-auto-prompt", "--cli-auto-prompt"}
+    while i < len(args) and args[i].startswith("--"):
+        i += 1 if (args[i] in flags or "=" in args[i]) else 2
+    if i + 1 >= len(args):
+        return False
+    svc, op = args[i], args[i + 1]
+    return not (AWS_READ.match(op) or (svc == "sts" and op == "get-caller-identity"))
+
+
+# The parsed form of BASH_BLOCKS, gh_write() and AWS_OP, in the same order.
+BASH_RULES = [
+    (rule_git_push, "git push"),
+    (rule_js_install, "package install or publish"),
+    (rule_py_install, "package install"),
+    (rule_tool_install, "tool install"),
+    (rule_migration, "database migration"),
+    (rule_http_write, "HTTP write"),
+    (rule_infra, "infrastructure change"),
+    (rule_aws_profile, "AWS write-capable profile"),
+    (rule_fcli_sudo, "AWS role other than ReadOnlySafe"),
+    (rule_gh_write, "GitHub write"),
+    (rule_aws_change, "AWS change"),
+]
+
+
+def bash_reason(cmd, shell_parser=True):
+    """Why a Bash command is an outside-the-machine action, or None."""
+    if not shell_parser:
+        return text_reason(cmd)
+    try:
+        invs = parse_command(cmd)
+    except ShellParseError:
+        return text_reason(cmd)
+    for rule, why in BASH_RULES:
+        if any(rule(inv) for inv in invs):
+            return why
+    for inv in invs:
+        for code in inv.get("code", ()):
+            why = text_reason(code)
+            if why:
+                return why
+    return None
+
+
 TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 
 
@@ -1581,8 +2190,9 @@ def under(path, base):
     return None
 
 
-def guard(tool, inp, is_subagent, allowed_prefixes, ws):
-    """Return a reason string to block, or None to allow."""
+def guard(tool, inp, is_subagent, allowed_prefixes, ws, shell_parser=True):
+    """Return a reason string to block, or None to allow. shell_parser=False is the
+    guard_shell_parser rollback: Bash commands are matched as raw text."""
     if tool.startswith("mcp__"):
         if not any(tool.startswith(p) for p in allowed_prefixes):
             return PROFILE_BLOCK
@@ -1597,16 +2207,7 @@ def guard(tool, inp, is_subagent, allowed_prefixes, ws):
     if not is_subagent:
         return None
     if tool == "Bash":
-        cmd = inp.get("command", "")
-        for pat, why in BASH_BLOCKS:
-            if re.search(pat, cmd):
-                return why
-        if gh_write(cmd):
-            return "GitHub write"
-        for svc, op in AWS_OP.findall(cmd):
-            if not (AWS_READ.match(op) or (svc == "sts" and op == "get-caller-identity")):
-                return "AWS change"
-        return None
+        return bash_reason(inp.get("command", ""), shell_parser)
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         path = edit_path(inp)
         rel = under(path, ws)
@@ -1735,7 +2336,7 @@ HEAD_ASKS = [
 ]
 
 
-def head_needs_yes(tool, inp, allowed_prefixes, ws):
+def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True):
     """Outward or hard-to-undo actions by the user require confirmation, whatever the
     permission mode. The subagent rules decide what they would be; the head may do them, with a yes."""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
@@ -1748,7 +2349,7 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws):
             if re.search(pat, inp.get("command", "")):
                 return why
     if tool == "Bash" or tool.startswith("mcp__"):
-        return guard(tool, inp, True, allowed_prefixes, ws)
+        return guard(tool, inp, True, allowed_prefixes, ws, shell_parser)
     return None
 
 
@@ -1897,9 +2498,10 @@ def handle_hook(client, d):
                         "permissionDecisionReason": "AgentDeck rule: at most %d helpers a job, and you have had "
                         "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
-        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client))
+        parser = setting(client, "guard_shell_parser") is not False
+        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser)
         if not aid and not reason:
-            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client))
+            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser)
             if why:
                 if consume_head_authorization(client, tool, inp):
                     why = None

@@ -2270,6 +2270,167 @@ class GitPushFormsTest(unittest.TestCase):
             self.assertIsNone(agentdeck.guard("Bash", {"command": c}, True, [], "/ws"), c)
 
 
+class GuardParseTest(Base):
+    """guard-command-parsing: decide from the programs a command runs, not from its text."""
+
+    def hook(self, cmd, agent="a1"):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        out = run_hook(self.root, payload, as_sent=True)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def assert_allowed(self, cmd):
+        d = self.hook(cmd)
+        self.assertTrue(d is None or d["permissionDecision"] != "deny", (cmd, d))
+
+    def assert_denied(self, cmd, why):
+        d = self.hook(cmd)
+        self.assertIsNotNone(d, cmd)
+        self.assertEqual(d["permissionDecision"], "deny", cmd)
+        self.assertIn("Blocked by agentdeck: %s." % why, d["permissionDecisionReason"], cmd)
+
+    def check(self, cmd, parser=True):
+        return agentdeck.guard("Bash", {"command": cmd}, True, [], "/ws", shell_parser=parser)
+
+    # -- the parser itself
+
+    def test_invocations_carry_argv_env_cwd_and_redirects(self):
+        invs = agentdeck.parse_command("cd /a && FOO=1 git -C r push origin x > /tmp/o 2>&1")
+        self.assertEqual([i["argv"] for i in invs], [["cd", "/a"], ["git", "-C", "r", "push", "origin", "x"]])
+        self.assertEqual(invs[1]["env"], {"FOO": "1"})
+        self.assertEqual(invs[1]["cwd"], "/a")
+        self.assertEqual(invs[1]["redirects"], ["/tmp/o"])
+        self.assertEqual(agentdeck.parse_command("ls", cwd="/w")[0]["cwd"], "/w")
+
+    def test_heredoc_bodies_and_comments_are_dropped(self):
+        invs = agentdeck.parse_command("cat > /tmp/n.md <<'EOF'\ngh pr merge 3\nEOF\necho hi # gh pr merge 4")
+        self.assertEqual([i["argv"] for i in invs], [["cat"], ["echo", "hi"]])
+
+    def test_substitutions_wrappers_and_nested_shells_are_parsed(self):
+        def progs(cmd):
+            return [i["argv"][0] for i in agentdeck.parse_command(cmd) if i["argv"]]
+        self.assertIn("gh", progs('echo "`gh pr merge 3`"'))
+        self.assertIn("gh", progs('x="$(gh pr merge 3)"'))
+        self.assertIn("git", progs("timeout 5 nice -n 3 nohup git push"))
+        self.assertIn("git", progs("eval 'git push'"))
+        self.assertIn("git", progs("sh -lc 'cd x; git push'"))
+        self.assertIn("gh", progs("echo 1 | xargs -n 1 gh pr merge"))
+
+    def test_unbalanced_quotes_raise(self):
+        with self.assertRaises(agentdeck.ShellParseError):
+            agentdeck.parse_command('git push origin "x')
+
+    def test_every_text_rule_has_a_parsed_rule(self):
+        parsed = {why for _, why in agentdeck.BASH_RULES}
+        self.assertLessEqual({why for _, why in agentdeck.BASH_BLOCKS} | {"GitHub write", "AWS change"}, parsed)
+
+    # -- Guard matches executed invocations only
+
+    def test_commit_message_mentioning_a_gh_write_is_allowed(self):
+        self.assert_allowed("git commit -m \"$(cat <<'EOF'\nfix: x\nrun gh workflow run release.yml after merge\n"
+                            "EOF\n)\"")
+
+    def test_commit_message_mentioning_push_and_upgrade_is_allowed(self):
+        self.assertIsNone(self.check("git commit -m \"$(cat <<'EOF'\nfix: don't git push yet\n"
+                                     "then brew upgrade agentdeck\nEOF\n)\""))
+
+    def test_ledger_note_mentioning_brew_upgrade_is_allowed(self):
+        self.assert_allowed('python3 /opt/homebrew/opt/agentdeck/libexec/agentdeck.py thread agentdeck save '
+                            '"after merge: brew upgrade agentdeck"')
+
+    def test_feedback_text_mentioning_git_push_is_allowed(self):
+        self.assert_allowed('python3 agentdeck.py feedback agentdeck delta bravo "task 2 needs git push to a bare repo"')
+
+    def test_heredoc_written_to_a_file_is_allowed(self):
+        self.assert_allowed("cat > /tmp/notes.md <<EOF\ngh pr merge 3\nEOF")
+
+    def test_echoed_command_text_is_allowed(self):
+        self.assert_allowed('echo "git push origin main"')
+
+    def test_head_is_not_asked_for_quoted_text(self):
+        self.assertIsNone(self.hook('git commit -m "note: gh pr create later"', agent=None))
+        self.assertFalse([e for e in agentdeck.read_events("acme") if e["type"] == "head_approval"])
+
+    # -- Guard still catches real invocations in any position
+
+    def test_push_behind_a_cd_chain_is_denied(self):
+        self.assert_denied("cd /ws/projects/p/worktrees/r/b && git push origin feat/x", "git push")
+
+    def test_push_with_git_global_options_is_denied(self):
+        self.assert_denied("git -C repo -c user.name=x --no-pager push origin x", "git push")
+
+    def test_gh_write_inside_a_command_substitution_is_denied(self):
+        self.assert_denied("x=$(gh pr merge 3)", "GitHub write")
+
+    def test_push_inside_bash_c_is_denied(self):
+        self.assert_denied('bash -c "git push origin x"', "git push")
+
+    def test_install_behind_sudo_and_env_is_denied(self):
+        self.assert_denied("sudo env FOO=1 brew install jq", "tool install")
+
+    def test_gh_write_after_a_semicolon_is_denied(self):
+        self.assert_denied("echo ok; gh pr create -t x -b y", "GitHub write")
+
+    def test_aws_write_profile_in_an_env_assignment_is_denied(self):
+        self.assert_denied("AWS_PROFILE=fsprod-admin aws s3 ls", "AWS write-capable profile")
+
+    def test_other_hiding_places_are_still_caught(self):
+        cases = [("echo `gh pr merge 3`", "GitHub write"), ('echo "$(gh pr merge 3)"', "GitHub write"),
+                 ("cat <<EOF\n$(git push)\nEOF", "git push"), ("(cd x && git push)", "git push"),
+                 ("{ git push; }", "git push"), ("if true; then git push; fi", "git push"),
+                 ("nohup git push &", "git push"), ("timeout 30 git push", "git push"),
+                 ("echo 3 | xargs gh pr merge", "GitHub write"), ("find . -name x -exec git push \\;", "git push"),
+                 ("command git push", "git push"), ("exec git push", "git push"), ("time git push", "git push"),
+                 ("eval 'git push origin x'", "git push"), ("zsh -c 'gh pr merge 1'", "GitHub write"),
+                 ("export AWS_PROFILE=fsprod-admin; aws s3 ls", "AWS write-capable profile"),
+                 ("AWS_PROFILE=fsprod-admin\naws s3 ls", "AWS write-capable profile"),
+                 ("aws --profile fsprod-admin s3 ls", "AWS write-capable profile"),
+                 ("echo ok\naws s3 rm s3://b/k", "AWS change"), ("python3 -m pip install x", "package install"),
+                 ("curl -sSd @body https://x", "HTTP write"), ("curl -XPOST https://x", "HTTP write"),
+                 ("fcli sudo -r Admin", "AWS role other than ReadOnlySafe"),
+                 ("git rebase --exec 'git push' main", "git push"), ("ssh host 'git push'", "git push"),
+                 ("uv run python -c \"import os; os.system('git push')\"", "git push"),
+                 ("npx prisma migrate deploy", "database migration"), ("bin/rails db:migrate", "database migration"),
+                 ("terraform -chdir=x apply", "infrastructure change"), ("docker push img", "infrastructure change")]
+        for cmd, why in cases:
+            self.assertEqual(self.check(cmd), why, cmd)
+
+    def test_reads_and_local_work_stay_allowed(self):
+        for cmd in ["ls db/migrations", "git log --grep push", "fcli sudo -r ReadOnlySafe", "gh pr view 3",
+                    "aws s3 ls --profile fsprod-read", "aws sts get-caller-identity", "echo 'brew install jq'",
+                    "grep -r 'gh pr merge' .", "curl -sS https://x -o out", "for f in a b; do echo $f; done",
+                    "printf '%s\\n' \"npm install\" >> notes.txt"]:
+            self.assertIsNone(self.check(cmd), cmd)
+
+    # -- Unparseable commands fall back to text matching
+
+    def test_unbalanced_quote_falls_back_and_denies(self):
+        self.assert_denied('git push origin "x', "git push")
+
+    def test_interpreter_code_is_checked_as_text(self):
+        self.assert_denied("python3 -c \"import os; os.system('git push origin x')\"", "git push")
+        self.assertEqual(self.check("node -e \"require('child_process').execSync('gh pr merge 1')\""), "GitHub write")
+        self.assertEqual(self.check("perl -ne 'system(\"git push\")'"), "git push")
+
+    def test_shell_or_interpreter_reading_stdin_falls_back_to_text(self):
+        for cmd in ['echo "git push" | bash', "bash <<'EOF'\ngit push\nEOF", "python3 - <<'EOF'\nos.system('git push')\nEOF",
+                    "sh <<< 'git push'"]:
+            self.assertEqual(self.check(cmd), "git push", cmd)
+
+    # -- Parser can be switched off
+
+    def test_switched_off_quoted_text_is_matched_again(self):
+        profile = self.client / "agentdeck.settings.json"
+        profile.write_text(json.dumps(dict(json.loads(profile.read_text()), guard_shell_parser=False)))
+        self.assert_denied('echo "git push origin main"', "git push")
+
+    def test_parser_is_on_by_default(self):
+        self.assertIs(agentdeck.BUILTIN_DEFAULTS["guard_shell_parser"], True)
+        self.assertIsNone(self.check('echo "git push origin main"'))
+        self.assertEqual(self.check('echo "git push origin main"', parser=False), "git push")
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)
