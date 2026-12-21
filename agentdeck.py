@@ -811,7 +811,7 @@ def install_copilot_hooks(home=None):
     """Install the AgentDeck hook in the selected Copilot home."""
     destination = (home or copilot_home()) / "hooks" / "agentdeck.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    command = "python3 %s hook-auto" % str(agentdeck_script())
+    command = "python3 %s hook-auto --copilot" % str(agentdeck_script())
     hooks = {event: [{"type": "command", "command": command,
                       **({"matcher": ".*"} if event == "PreToolUse" else {}),
                       "timeoutSec": 10}]
@@ -835,7 +835,9 @@ def client_for_path(path):
     return max(matches)[1] if matches else None
 
 
-def handle_auto_hook(raw):
+def handle_auto_hook(raw, copilot=False):
+    """Handle a plugin hook. copilot is set only by Copilot's own hook files (`hook-auto
+    --copilot`); the Claude plugin calls bare `hook-auto`, and payload shape decides."""
     data = json.loads(raw)
     if isinstance(data, str):
         try:
@@ -847,6 +849,8 @@ def handle_auto_hook(raw):
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
         return None
+    if copilot:
+        data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
 
 
@@ -984,6 +988,19 @@ def _agent_for_session(client, session_id):
     return ""
 
 
+COPILOT_KEYS = ("toolCalls", "toolName", "toolArgs", "sessionId", "hookEventName",
+                "agentType", "lastAssistantMessage", "_copilot")
+
+
+def is_copilot_payload(d):
+    """True for a Copilot hook envelope; Claude's snake_case payloads never match.
+
+    Normalization keeps the original keys, so the answer is the same after a
+    second pass (main() and handle_hook() both normalize).
+    """
+    return isinstance(d, dict) and any(key in d for key in COPILOT_KEYS)
+
+
 def normalize_hook_payload(client, payload):
     """Translate Copilot hook envelopes into the Claude-shaped hook contract."""
     if not isinstance(payload, dict):
@@ -1047,7 +1064,9 @@ def normalize_hook_payload(client, payload):
             d["hook_event_name"] = "SubagentStop"
         elif d.get("agentType") or d.get("agent_type"):
             d["hook_event_name"] = "SubagentStart"
-    session_id = _session_id(d)
+    # Claude shares one session_id between the head and its sub-agents, so the
+    # session fallback would pin head calls on a sub-agent: Copilot only.
+    session_id = _session_id(d) if is_copilot_payload(d) else ""
     if session_id and not lifecycle_id(d):
         known = _agent_for_session(client, session_id)
         if known:
@@ -1099,7 +1118,7 @@ def correlate_lifecycle_id(client, payload, event):
     found = lifecycle_id(payload)
     if found:
         return found
-    session_id = _session_id(payload)
+    session_id = _session_id(payload) if is_copilot_payload(payload) else ""
     if session_id:
         found = _agent_for_session(client, session_id)
         if found:
@@ -1493,7 +1512,8 @@ def handle_hook(client, d):
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
     if (not aid and ev in ("PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop")
-            and (ev == "SubagentStop" or lifecycle_id(d) or _session_id(d))):
+            and (ev == "SubagentStop" or lifecycle_id(d)
+                 or (is_copilot_payload(d) and _session_id(d)))):
         aid = correlate_lifecycle_id(client, d, "start" if ev == "SubagentStart" else
                                      "stop" if ev == "SubagentStop" else "")
     if ev == "SubagentStop" and not aid:
@@ -1658,6 +1678,56 @@ def fold(client):
         queue.remove(chosen)
         return chosen
 
+    def top_of(x):
+        while x.get("parent") in subagent:
+            x = subagent[x["parent"]]
+        return x
+
+    def rename(c, name):
+        """A top-level row takes a new name; its helpers' names and its and their cards follow."""
+        old, c["name"] = c["name"], name
+        for x in subagent.values():
+            if x is not c and x.get("parent") and x["name"].startswith(old + " ") and top_of(x) is c:
+                x["name"] = name + x["name"][len(old):]
+        for it in items:
+            if it.get("agent") == c["id"]:
+                it["id"] = name
+            elif it.get("agent") in subagent and it["agent"] != c["id"] and top_of(subagent[it["agent"]]) is c:
+                it["id"] = name  # a helper's blocked card names its top row and the helper
+                it["detail"] = [name + d[len(old):] if d.startswith(old + " ") else d
+                                for d in it.get("detail", [])]
+
+    def claim(c):
+        """Give a top-level row the name its bind carried, unless another running row holds it.
+        A holder whose own bind asked for a different name was mislabelled (starts can arrive
+        out of launch order), so the two swap."""
+        want = c.get("want")
+        if not want or c["name"] == want:
+            return
+        holder = next((x for x in subagent.values() if x is not c and not x.get("parent")
+                       and x["status"] == "running" and x["name"] == want), None)
+        if holder is None:
+            freed = c["name"]
+            rename(c, want)
+            # A row whose bind wanted the freed name was left on a guess: it takes it now.
+            # Terminates: every rename satisfies one more row's bind, and a satisfied row is
+            # never swapped away (a claimant only swaps with a holder that wants another name).
+            waiting = next((x for x in subagent.values() if x is not c and not x.get("parent")
+                            and x["status"] == "running" and x.get("want") == freed
+                            and x["name"] != freed), None)
+            if waiting is not None:
+                claim(waiting)
+        elif holder.get("want") and holder["want"] != want:
+            mine = c["name"]
+            rename(c, want)
+            # A late bind on a stopped row: its old name may be a running row's by now, and
+            # is then never handed to the holder (two running rows would share it).
+            if not any(x is not c and x is not holder and not x.get("parent")
+                       and x["status"] == "running" and x["name"] == mine
+                       for x in subagent.values()):
+                rename(holder, mine)
+                claim(holder)  # terminates: every swap satisfies one more row's bind
+
     for e in read_events(client):
         t = e.get("type")
         if t == "launch":
@@ -1706,9 +1776,13 @@ def fold(client):
                  "end": None, "status": "running", "now": "starting", "feed": [], "repo": lab.get("repo", ""),
                  "change": lab.get("change", ""), "task": lab.get("task", "") or agent_type,
                  "parent": boss["id"] if boss else "", "last": e["ts"]}
+            if lab.get("type") == "bind" and not boss and lab.get("subagent"):
+                c["want"] = lab["subagent"]  # an early bind already said who this is
             subagent[e["agent"]] = c
             touch(subagent, c, e["ts"])
             order.append(e["agent"])
+            if c.get("want"):
+                claim(c)  # its name may be held by a row whose own bind wanted another
             if c["repo"] and not boss:
                 for it in items:
                     # The next task starting means the finished one got its go. Questions and
@@ -1734,8 +1808,17 @@ def fold(client):
                 for it in items:
                     if it.get("agent") == c["id"]:
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
+                    elif (not c.get("parent") and it["kind"] == "blocked" and it.get("agent") in subagent
+                            and it["agent"] != c["id"] and top_of(subagent[it["agent"]]) is c):
+                        it.update(repo=c["repo"], change=c["change"], task=c["task"],
+                                  text=(c["repo"] or "sub-agent") + it["text"][len(it["repo"] or "sub-agent"):])
+                if not c.get("parent") and not e.get("parent") and e.get("subagent"):
+                    c["want"] = e["subagent"]  # the head's name for this row; helpers keep theirs
+                    claim(c)
         elif t == "tool" and e.get("agent") in subagent:
             c = subagent[e["agent"]]
+            if c["status"] != "running":
+                continue  # a late call must not overwrite a stopped row's result
             touch(subagent, c, e["ts"])
             c["now"] = e["now"]
             c["feed"] = ([{"now": e["now"], "ts": e["ts"]}] + c["feed"])[:3]
@@ -3404,7 +3487,7 @@ def main(argv):
     if cmd == "hook-auto":
         raw = sys.stdin.read()
         try:
-            out = handle_auto_hook(raw)
+            out = handle_auto_hook(raw, copilot="--copilot" in argv[2:])
             if out:
                 print(json.dumps(out))
         except Exception as exc:

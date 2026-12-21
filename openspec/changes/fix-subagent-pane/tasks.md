@@ -1,0 +1,6 @@
+# Tasks
+
+- [x] 1. Add Claude-shaped fixtures (with `session_id` and `transcript_path`) to `tests/test_agentdeck.py` for the "Claude head calls are never attributed to a sub-agent" scenarios and confirm they fail on the current code. Record the baseline in `brief.md`.
+- [x] 2. Add `is_copilot_payload()` and gate the session lookup and per-session `copilot-N` synthesis in `normalize_hook_payload()`, the `_agent_for_session()` lookup in `correlate_lifecycle_id()`, and the session-only correlation trigger in `handle_hook()` to Copilot payloads. Make task 1's tests and the "Shape detection survives double normalization" scenario pass; all existing Copilot tests stay green. Run the full suite.
+- [x] 3. In `fold()`, skip `tool` events for rows that are not running, and let a `bind` set a top-level row's name from its `subagent` tag when no other running row holds it (update that row's card `id`). Tests for the "Rows keep their own result and name" scenarios. Run the full suite.
+- [x] 4. Manual check, no real client state touched: in a temp `AGENTDECK_ROOT`, replay the lifecycle sequence from the live log (head launches with a shared `session_id`, starts, binds, stops) through `agentdeck.py hook acme` and run `agentdeck.py sub_agents acme --once`; record that names match the `subagent:` tags and stopped rows show their results.

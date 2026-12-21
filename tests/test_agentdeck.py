@@ -507,6 +507,299 @@ class HookFlowTest(Base):
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
 
+class ClaudeSessionTest(Base):
+    """Claude sends session_id and transcript_path on every hook, head and sub-agent alike."""
+
+    SESSION = "S"
+
+    def claude(self, payload):
+        return run_hook(self.root, dict(payload, session_id=self.SESSION,
+                                        transcript_path="/tmp/claude/%s.jsonl" % self.SESSION))
+
+    def launch(self, header, description="task"):
+        return self.claude({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                            "tool_input": {"description": description, "prompt": header + "\n..."}})
+
+    def start(self, aid):
+        self.claude({"hook_event_name": "SubagentStart", "agent_id": aid, "agent_type": "build"})
+
+    def events(self):
+        return agentdeck.read_events("acme")
+
+    def test_head_launch_after_subagent_started_is_a_launch(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.start("x1")
+        before = len(self.events())
+        self.launch("subagent: foxtrot / repo: api / change: c / task 2: b", "task 2")
+        new = self.events()[before:]
+        self.assertEqual([e["type"] for e in new if e["type"] in ("launch", "sublaunch")], ["launch"])
+        self.assertEqual([e for e in new if e["type"] == "tool" and e.get("agent") == "x1"], [])
+
+    def test_head_call_before_any_subagent_gets_no_synthetic_id(self):
+        self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                     "tool_input": {"command": "ls"}})
+        synthetic = [e for e in self.events()
+                     if str(e.get("agent", "")).startswith("copilot-")]
+        self.assertEqual(synthetic, [])
+
+    def test_head_outside_action_asks_instead_of_being_blocked(self):
+        self.start("x1")
+        push = "git" + " push"
+        out = self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": push + " origin main"}})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertEqual([e for e in self.events() if e["type"] == "blocked"], [])
+
+    def test_head_launches_do_not_count_toward_subagent_helper_limit(self):
+        self.start("x1")
+        for n in range(1, 5):
+            out = self.claude({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                               "tool_input": {"description": "task %d" % n, "subagent_type": "build",
+                                              "prompt": "subagent: delta / repo: api / change: c / "
+                                                        "task %d: t%d\n..." % (n, n)}})
+            decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else ""
+            self.assertNotEqual(decision, "deny", "launch %d was denied" % n)
+        self.assertEqual(len([e for e in self.events() if e["type"] == "launch"]), 4)
+
+    def test_subagent_tool_calls_still_reach_their_row(self):
+        self.start("x1")
+        self.start("x2")
+        self.claude({"hook_event_name": "PreToolUse", "agent_id": "x2", "tool_name": "Bash",
+                     "tool_input": {"command": "pytest"}})
+        tools = [e for e in self.events() if e["type"] == "tool"]
+        self.assertEqual([e["agent"] for e in tools], ["x2"])
+        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
+        self.assertIn("pytest", rows["x2"]["now"])
+
+    def test_shape_detection_survives_double_normalization(self):
+        copilot = {"sessionId": "s1", "agentType": "build"}
+        claude = {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                  "transcript_path": "/tmp/claude/S.jsonl", "tool_name": "Bash",
+                  "tool_input": {"command": "ls"}}
+        for payload, expected in ((copilot, True), (claude, False)):
+            once = agentdeck.normalize_hook_payload("acme", payload)
+            twice = agentdeck.normalize_hook_payload("acme", once)
+            self.assertEqual(agentdeck.is_copilot_payload(once), expected)
+            self.assertEqual(agentdeck.is_copilot_payload(twice), expected)
+        self.assertFalse(agentdeck.lifecycle_id(agentdeck.normalize_hook_payload(
+            "acme", agentdeck.normalize_hook_payload("acme", claude))))
+
+
+    def run_entry(self, command, payload):
+        """Run a plugin hook command line as its harness would, with the plugin root filled in."""
+        repo = str(AGENTDECK.parent)
+        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo).replace("$COPILOT_HOOK_DIR", repo)
+        env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
+                   AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
+                   AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
+                   AGENTDECK_POPUP_LOG=str(self.root / "popup.log"))
+        env.pop("AGENTDECK_HARNESS", None)
+        p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
+                           text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def head_payloads(self):
+        base = {"session_id": self.SESSION, "transcript_path": "/tmp/claude/S.jsonl"}
+        return [dict(base, hook_event_name="PreToolUse", tool_name="Agent",
+                     tool_input={"subagent_type": "build", "description": "task 1",
+                                 "prompt": "subagent: delta / repo: api / change: c / task 1: a\nx"}),
+                dict(base, hook_event_name="SubagentStart", agent_id="a1", agent_type="build"),
+                dict(base, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"})]
+
+    def copilot_tagged(self):
+        return [e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")
+                or str(e.get("parent", "")).startswith("copilot-")]
+
+    def test_claude_plugin_entry_keeps_the_head_on_the_head(self):
+        hooks = json.loads((AGENTDECK.parent / "hooks" / "hooks.json").read_text())["hooks"]
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        for payload in self.head_payloads():
+            self.run_entry(command, payload)
+        self.assertEqual(self.copilot_tagged(), [])
+        types = [e["type"] for e in self.events()]
+        self.assertIn("launch", types)  # the head's own launch, not a helper's sublaunch
+        self.assertNotIn("sublaunch", types)
+
+    def test_copilot_plugin_entry_marks_a_snake_case_payload_copilot(self):
+        hooks = json.loads((AGENTDECK.parent / "hooks.json").read_text())["hooks"]
+        command = hooks["PreToolUse"][0]["command"]
+        self.run_entry(command, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertTrue(self.copilot_tagged())
+
+    def test_installed_copilot_hook_marks_a_snake_case_payload_copilot(self):
+        data = json.loads(agentdeck.install_copilot_hooks(self.root / "copilot-home").read_text())
+        commands = {entry["command"] for entries in data["hooks"].values() for entry in entries}
+        self.assertEqual(len(commands), 1)
+        self.run_entry(commands.pop(), {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                                        "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertTrue(self.copilot_tagged())
+
+    def test_hook_client_keeps_the_same_snake_case_payload_claude(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
+                             "tool_name": "Bash", "tool_input": {"command": "ls"}})
+        self.assertEqual([e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")], [])
+
+
+class RowKeepsResultAndNameTest(Base):
+    """fold(): a stopped row keeps its result, and a bind's subagent tag names its row."""
+
+    def setUp(self):
+        super().setUp()
+        self.ts = 1000.0
+
+    def ev(self, **e):
+        self.ts += 1
+        agentdeck.append("acme", dict(e, ts=self.ts))
+
+    def launch(self, header, description):
+        self.ev(type="launch", description=description, **agentdeck.parse_label(description, header))
+
+    def bind(self, aid, header, description):
+        self.ev(type="bind", agent=aid, parent="", description=description,
+                **agentdeck.parse_label(description, header))
+
+    def rows(self):
+        return {c["id"]: c for c in agentdeck.fold("acme")[0]}
+
+    def test_tool_event_after_stop_does_not_overwrite_the_result(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="stop", agent="x1", ok=True, kind="done", inferred=False,
+                result="task 1 committed", detail=[])
+        self.ev(type="tool", agent="x1", now="sending a helper: task 2")
+        c = self.rows()["x1"]
+        self.assertEqual((c["status"], c["now"]), ("done", "task 1 committed"))
+        self.assertEqual(c["feed"], [])
+
+    def test_bind_corrects_a_guessed_name(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")  # x2 starts first: gets delta's launch
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.bind("x1", one, "task 1")
+        self.bind("x2", two, "task 2")
+        rows = self.rows()
+        self.assertEqual((rows["x1"]["name"], rows["x1"]["task"]), ("delta", "task 1: a"))
+        self.assertEqual((rows["x2"]["name"], rows["x2"]["task"]), ("foxtrot", "task 2: b"))
+
+    def test_bind_renames_the_rows_cards(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="quiet", agent="x1", since=self.ts)
+        self.bind("x1", one, "task 1")
+        self.bind("x2", two, "task 2")
+        cards = [it for it in agentdeck.fold("acme")[1] if it.get("agent") == "x1"]
+        self.assertEqual([it["id"] for it in cards], ["delta"])
+
+    def test_bind_does_not_steal_a_running_name(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.launch("subagent: alpha / repo: api / change: c / task 2: b", "task 2")
+        self.ev(type="start", agent="x2", agent_type="build")
+        self.bind("x2", "subagent: delta / repo: api / change: c / task 2: b", "task 2")
+        rows = self.rows()
+        self.assertEqual((rows["x1"]["name"], rows["x2"]["name"]), ("delta", "alpha"))
+
+    def test_early_bind_takes_its_name_once_the_guess_holder_moves_off(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="xf", agent_type="build")  # takes delta's launch: named delta
+        self.bind("xd", one, "task 1")  # early: xd has not started yet
+        self.ev(type="start", agent="xd", agent_type="build")  # delta is held: guessed name
+        self.bind("xf", two, "task 2")  # xf moves to foxtrot and frees delta
+        rows = self.rows()
+        self.assertEqual((rows["xd"]["name"], rows["xf"]["name"]), ("delta", "foxtrot"))
+
+    def test_early_bind_swaps_with_a_holder_that_wants_another_name(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        three = "subagent: echo / repo: api / change: c / task 3: c"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.launch(three, "task 3")
+        self.ev(type="start", agent="xf", agent_type="build")  # named delta
+        self.ev(type="start", agent="xe", agent_type="build")  # named foxtrot
+        self.bind("xf", two, "task 2")  # wants foxtrot; xe holds it with no bind yet
+        self.bind("xd", one, "task 1")  # early
+        self.ev(type="start", agent="xd", agent_type="build")
+        rows = self.rows()
+        self.assertEqual(rows["xd"]["name"], "delta")
+        self.bind("xe", three, "task 3")  # xe moves to echo and frees foxtrot for xf
+        rows = self.rows()
+        self.assertEqual((rows["xd"]["name"], rows["xf"]["name"], rows["xe"]["name"]),
+                         ("delta", "foxtrot", "echo"))
+
+    def test_late_bind_on_a_stopped_row_never_doubles_a_running_name(self):
+        # Fuzz seed 58: x3 stops before its bind; its late bind must not swap a running row
+        # onto a name another running row already has.
+        heads = ["subagent: delta / repo: api / change: c / task 1: t",
+                 "subagent: delta / repo: api / change: c / task 2: t",
+                 "subagent: delta / repo: api / change: c / task 3: t",
+                 "subagent: foxtrot / repo: api / change: c / task 4: t"]
+        for i, head in enumerate(heads):
+            self.launch(head, "task %d" % (i + 1))
+        self.ev(type="start", agent="x3", agent_type="build")
+        self.ev(type="stop", agent="x3", ok=True, kind="done", inferred=False, result="r", detail=[])
+        for i in (1, 0, 2):
+            self.ev(type="start", agent="x%d" % i, agent_type="build")
+            self.bind("x%d" % i, heads[i], "task %d" % (i + 1))
+        self.bind("x3", heads[3], "task 4")
+        rows = self.rows()
+        running = [c["name"] for c in rows.values() if c["status"] == "running"]
+        self.assertEqual(len(running), len(set(running)), running)
+        self.assertEqual(rows["x3"]["name"], "foxtrot")
+
+    def test_rename_moves_a_blocked_helper_card_to_the_new_name(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: api / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="xf", agent_type="build")
+        self.ev(type="start", agent="xd", agent_type="build")
+        self.ev(type="sublaunch", parent="xf", description="h", task="help")
+        self.ev(type="start", agent="h1", agent_type="")
+        self.ev(type="blocked", agent="h1", tool="mcp__x__write", what="writing x",
+                why="not an allowed connector")
+        self.bind("xd", one, "task 1")
+        self.bind("xf", two, "task 2")
+        card = next(it for it in agentdeck.fold("acme")[1] if it.get("agent") == "h1")
+        self.assertEqual((card["id"], card["task"]), ("foxtrot", "task 2: b"))
+        self.assertTrue(card["detail"][0].startswith("foxtrot II wants to"), card["detail"])
+
+    def test_bind_rebuilds_a_blocked_helper_cards_text(self):
+        one = "subagent: delta / repo: api / change: c / task 1: a"
+        two = "subagent: foxtrot / repo: web / change: c / task 2: b"
+        self.launch(one, "task 1")
+        self.launch(two, "task 2")
+        self.ev(type="start", agent="xf", agent_type="build")  # takes task 1's launch: repo api
+        self.ev(type="sublaunch", parent="xf", description="h", task="help")
+        self.ev(type="start", agent="h1", agent_type="")
+        self.ev(type="blocked", agent="h1", tool="mcp__x__write", what="writing x",
+                why="not an allowed connector")
+        self.bind("xf", two, "task 2")
+        card = next(it for it in agentdeck.fold("acme")[1] if it.get("agent") == "h1")
+        self.assertEqual((card["repo"], card["text"]),
+                         ("web", "web was blocked from writing x (not an allowed connector)"))
+
+    def test_bind_leaves_helper_names_alone(self):
+        self.launch("subagent: delta / repo: api / change: c / task 1: a", "task 1")
+        self.ev(type="start", agent="x1", agent_type="build")
+        self.ev(type="sublaunch", parent="x1", description="h", task="help")
+        self.ev(type="start", agent="h1", agent_type="")
+        self.ev(type="bind", agent="h1", parent="x1", description="h",
+                **agentdeck.parse_label("h", "subagent: foxtrot / repo: api / change: c / task: help"))
+        self.assertEqual(self.rows()["h1"]["name"], "delta II")
+
+
 class DispatcherTest(Base):
     def start(self, aid, header):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
