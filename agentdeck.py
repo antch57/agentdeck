@@ -287,6 +287,8 @@ BUILTIN_DEFAULTS = {
     # The guard decides Bash commands from the programs they run, not their text.
     # false brings back the raw-text matching (the rollback).
     "guard_shell_parser": True,
+    # GitHub owners (accounts or orgs) the guard denies outright, for everyone. Case-insensitive.
+    "blocked_owners": [],
     "models": {
         # The orchestrator mostly coordinates; judgment-heavy groups get opus.
         "orchestrator": "sonnet", "subagents": "sonnet",
@@ -2132,6 +2134,148 @@ def local_push(inv, invs):
     return bool(urls) and bool(push) and all(local_url(u) for u in urls + push)
 
 
+# ---------- guard: blocked owners (design D11) ----------
+#
+# A gh or git push|fetch|pull|clone invocation that touches a repo whose owner is in
+# blocked_owners is denied for everyone, before any authorization or card. Owners come only
+# from what the command names (or the folder's remotes for a bare gh / remote name), never
+# from loose text. No owner found means no opinion: the normal rules decide.
+
+BLOCKED_OWNER_REASON = "AgentDeck: %s is a blocked owner; this is never done. Do not retry."
+BLOCKED_OWNER_MARK = " is a blocked owner; "
+# github.com as the host (not api.github.com), an optional ssh port, then the owner.
+GITHUB_URL_OWNER = re.compile(r"(?<![\w.-])github\.com(?::\d+(?=/))?[:/]+([A-Za-z0-9][\w.-]*)", re.I)
+GH_API_OWNER = re.compile(r"(?:^|/)(?:repos|orgs|users)/([^/?#\s]+)")
+GH_QUALIFIER = re.compile(r"(?:^|\s)(?:org|user|owner):([\w.-]+)|(?:^|\s)repo:([\w.-]+)/", re.I)
+# gh commands that do not act on the folder's repo, so its remotes say nothing about them.
+GH_REPO_FREE = {"auth", "search", "config", "extension", "extensions", "alias", "completion", "help",
+                "version", "status", "gist", "ssh-key", "gpg-key", "codespace", "org", "api", "copilot"}
+GIT_FETCH_VALUE_OPTS = {"-o", "--push-option", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
+                        "-j", "--jobs", "--upload-pack", "--receive-pack", "--negotiation-tip", "--refmap",
+                        "-s", "--strategy", "-X", "--strategy-option", "--server-option",
+                        "--recurse-submodules-default"}
+
+
+def repo_spec_owner(spec):
+    """Owner of an `OWNER/REPO`, `HOST/OWNER/REPO` or GitHub URL repo argument."""
+    if not spec or "$" in spec or "`" in spec:
+        return None
+    m = GITHUB_URL_OWNER.search(spec)
+    if m:
+        return m.group(1)
+    parts = spec.strip("/").split("/")
+    return parts[0] if len(parts) == 2 else parts[1] if len(parts) == 3 else None
+
+
+def remote_owners(cwd, names=None):
+    """GitHub owners of the named remotes (all remotes when names is None), insteadOf applied,
+    push URLs included. Any lookup failure gives fewer owners, never a guess."""
+    if names is None:
+        names = git_lookup(["remote"], cwd) or []
+    owners = []
+    for name in names:
+        if not name or "$" in name or "`" in name:
+            continue
+        urls = (git_lookup(["ls-remote", "--get-url", name], cwd) or []) + \
+            (git_lookup(["remote", "get-url", "--push", "--all", name], cwd) or [])
+        owners += [m.group(1) for m in map(GITHUB_URL_OWNER.search, urls) if m]
+    return owners
+
+
+def gh_owners(inv):
+    args = inv["argv"][1:]
+    owners = [repo_spec_owner(inv["env"].get("GH_REPO", ""))] if inv["env"].get("GH_REPO") else []
+    sub = first_arg(args)
+    for i, a in enumerate(args):
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-R", "--repo"):
+            owners.append(repo_spec_owner(nxt))
+        elif a.startswith("--repo="):
+            owners.append(repo_spec_owner(a[7:]))
+        elif a.startswith("-R") and len(a) > 2:
+            owners.append(repo_spec_owner(a[2:]))
+        elif a == "--owner":
+            owners.append(nxt)
+        elif a.startswith("--owner="):
+            owners.append(a[8:])
+        else:
+            m = GITHUB_URL_OWNER.search(a)
+            if m:
+                owners.append(m.group(1))
+        if sub == "search":
+            owners += [o or r for o, r in GH_QUALIFIER.findall(a)]
+    placeholder = False
+    if sub == "api":
+        for a in args[args.index("api") + 1:]:
+            for o in GH_API_OWNER.findall(a):
+                if o == "{owner}":
+                    placeholder = True
+                else:
+                    owners.append(o)
+    rest = args[args.index(sub) + 1:] if sub else []
+    sub2 = first_arg(rest)
+    if sub == "repo" and sub2:
+        plain = [a for a in rest[rest.index(sub2) + 1:] if not a.startswith("-")]
+        if sub2 == "list":
+            owners += [a for a in plain if not a.isdigit()]
+        else:
+            owners += [repo_spec_owner(a) for a in plain if a.count("/") in (1, 2)]
+    owners = [o for o in owners if o]
+    if owners:
+        return owners
+    repo_free = sub in GH_REPO_FREE or (sub == "repo" and sub2 in ("list", "create"))
+    if placeholder or (sub and not repo_free):
+        return remote_owners(inv["cwd"])
+    return []
+
+
+def git_owners(inv):
+    sub, args, cwd = git_parts(inv["argv"], inv["cwd"])
+    if sub not in ("push", "fetch", "pull", "clone"):
+        return []
+    owners = [m.group(1) for m in map(GITHUB_URL_OWNER.search, args) if m]
+    if owners or sub == "clone":
+        return owners
+    if "--all" in args or "--multiple" in args:
+        return remote_owners(cwd)
+    remote, j = None, 0
+    while j < len(args):
+        a = args[j]
+        if a == "--":
+            remote = args[j + 1] if j + 1 < len(args) else None
+            break
+        if not a.startswith("-"):
+            remote = a
+            break
+        j += 2 if a in GIT_FETCH_VALUE_OPTS else 1
+    if remote is None:
+        remote = default_push_remote(cwd)
+    return remote_owners(cwd, [remote]) if remote else []
+
+
+def blocked_owner(client, tool, inp, cwd=None):
+    """The blocked_owners entry this Bash call touches, or None (design D11)."""
+    if tool != "Bash":
+        return None
+    listed = setting(client, "blocked_owners")
+    if not isinstance(listed, list):
+        return None
+    names = {b.strip().lower(): b.strip() for b in listed if isinstance(b, str) and b.strip()}
+    if not names:
+        return None
+    try:
+        invs = parse_command(inp.get("command", "") or "", cwd)
+        for inv in invs:
+            prog = inv_prog(inv)
+            owners = gh_owners(inv) if prog == "gh" else git_owners(inv) if prog == "git" else []
+            for o in owners:
+                if o.lower() in names:
+                    return names[o.lower()]
+    except Exception:  # unparseable or unexpected: no owner, the normal rules decide
+        return None
+    return None
+
+
 def rule_js_install(inv):
     return inv_prog(inv) in ("npm", "pnpm", "yarn", "bun") and \
         first_arg(inv["argv"][1:]) in ("i", "install", "add", "ci", "publish")
@@ -2686,8 +2830,13 @@ def handle_hook(client, d):
         clear_response_cards(client, d.get("prompt") or d.get("user_prompt"))
         return None
     if ev == "PreToolUse":
-        parser = setting(client, "guard_shell_parser") is not False
         cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
+        # Blocked owners first, for everyone: no card, no approval, no authorization consumed.
+        owner = blocked_owner(client, tool, inp, cwd)
+        if owner:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": BLOCKED_OWNER_REASON % owner}}
+        parser = setting(client, "guard_shell_parser") is not False
         protected = agentdeck_write(client, tool, inp, parser, cwd)
         if not aid and protected:
             if consume_head_authorization(client, tool, inp):
@@ -3796,8 +3945,8 @@ PROFILE_BLOCK = "this connector is not in this client's profile"
 
 
 def needs_you(tool, why):
-    """A blocked call is worth asking about unless it is a profile rule."""
-    return why != PROFILE_BLOCK
+    """A blocked call is worth asking about unless it is a profile rule or a blocked owner."""
+    return why != PROFILE_BLOCK and BLOCKED_OWNER_MARK not in (why or "")
 
 
 def item_text(c, it):

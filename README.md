@@ -251,6 +251,11 @@ as outward. Direct writes into the client's state directory or AgentDeck's
 own files (Edit/Write, redirects, `tee`, `cp`/`mv`/`install`/`ln`, `rm`,
 `truncate`, `touch`, `sed -i`) ask the head and are denied for sub-agents;
 running `python3 agentdeck.py …` and reading those files are fine.
+Before any of that, a command touching a `blocked_owners` repo is denied
+outright. The owner comes from `-R`/`--repo`, GitHub URLs, `gh api`
+`repos/`/`orgs/`/`users/` paths, `--owner`, the remote of a `git push`,
+`fetch`, `pull` or `clone`, or the folder's remotes for a bare `gh` command.
+A command whose owner can't be found goes through the normal rules.
 
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for

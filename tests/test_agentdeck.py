@@ -2714,6 +2714,183 @@ class LocalPushTest(Base):
         self.assertIsNone(self.check("git push ./x main && git push origin main", r))
 
 
+class BlockedOwnerTest(Base):
+    """guard-command-parsing: Blocked owners are denied outright. Real repos, nothing leaves
+    the machine: the hook denies before anything runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.block(["fluentstream", "fluentstream-sandbox"])
+
+    def block(self, owners):
+        f = self.client / "agentdeck.settings.json"
+        cfg = json.loads(f.read_text())
+        if owners is None:
+            cfg.pop("blocked_owners", None)
+        else:
+            cfg["blocked_owners"] = owners
+        f.write_text(json.dumps(cfg))
+
+    def repo(self, origin, name="r"):
+        path = self.root / name
+        subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", origin], check=True, capture_output=True)
+        return path
+
+    def hook(self, cmd, cwd=None, agent=None):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        if cwd:
+            payload["cwd"] = str(cwd)
+        out = run_hook(self.root, payload, as_sent=True)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def types(self):
+        return [e["type"] for e in agentdeck.read_events("acme")]
+
+    def assert_blocked(self, cmd, owner, cwd=None, agent=None):
+        d = self.hook(cmd, cwd, agent)
+        self.assertIsNotNone(d, cmd)
+        self.assertEqual(d["permissionDecision"], "deny", (cmd, d))
+        self.assertIn("%s is a blocked owner" % owner, d["permissionDecisionReason"], cmd)
+        self.assertIn("Do not retry", d["permissionDecisionReason"])
+        for t in ("blocked", "head_approval", "consume_authorization"):
+            self.assertNotIn(t, self.types(), cmd)
+
+    def owner(self, cmd, cwd=None):
+        return agentdeck.blocked_owner("acme", "Bash", {"command": cmd}, str(cwd) if cwd else None)
+
+    # -- the spec scenarios
+
+    def test_subagent_push_to_a_blocked_owner_is_denied_without_a_card(self):
+        r = self.repo("git@github.com:fluentstream/api.git")
+        self.assert_blocked("git push origin feat/x", "fluentstream", cwd=r, agent="a1")
+        _, items = agentdeck.fold("acme")
+        self.assertFalse([it for it in items if it.get("kind") == "blocked"])
+
+    def test_head_push_to_a_blocked_owner_is_denied_without_asking(self):
+        self.block(["fluentstream"])
+        r = self.repo("https://github.com/FluentStream/api.git")
+        self.assert_blocked("git push origin feat/x", "fluentstream", cwd=r)
+
+    def test_head_pr_on_a_blocked_owner_is_denied(self):
+        self.block(["fluentstream"])
+        self.assert_blocked("gh pr create -R fluentstream/api --base main -t t -b b", "fluentstream")
+
+    def test_gh_api_write_on_a_blocked_owner_is_denied(self):
+        self.block(["fluentstream-sandbox"])
+        self.assert_blocked("gh api repos/fluentstream-sandbox/x/issues -f title=t", "fluentstream-sandbox")
+
+    def test_read_naming_a_blocked_owner_is_denied(self):
+        self.block(["fluentstream"])
+        self.assert_blocked("gh pr list -R fluentstream/api", "fluentstream")
+
+    def test_owner_search_for_a_blocked_owner_is_denied(self):
+        self.block(["fluentstream"])
+        self.assert_blocked("gh search repos --owner fluentstream agent", "fluentstream", agent="a1")
+
+    def test_a_yes_cannot_override_a_blocked_owner(self):
+        self.block(["fluentstream"])
+        inp = {"command": "gh pr merge 3 -R fluentstream/api"}
+        key = agentdeck.request_head_approval("acme", "Bash", inp, "GitHub write")
+        agentdeck.append("acme", {"type": "authorize", "approval_key": "head:" + key, "action_key": key})
+        d = self.hook(inp["command"])
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertNotIn("consume_authorization", self.types())
+        _, authorized = agentdeck.pending_head_approvals("acme")
+        self.assertIn(key, authorized)
+
+    def test_owner_on_no_list_keeps_the_per_action_prompt(self):
+        self.block(["fluentstream"])
+        d = self.hook("gh pr create -R someone-else/tool --base main -t t -b b")
+        self.assertEqual(d["permissionDecision"], "ask")
+
+    def test_empty_blocklist_changes_nothing(self):
+        self.block(None)
+        self.assertEqual(agentdeck.BUILTIN_DEFAULTS["blocked_owners"], [])
+        self.assertIsNone(self.hook("gh pr list -R fluentstream/api"))
+
+    # -- owner sources and forms
+
+    def test_owner_names_compare_case_insensitively(self):
+        r = self.repo("git@github.com:FluentStream/api.git")
+        self.assertEqual(self.owner("git push origin main", r), "fluentstream")
+        self.block(["FLUENTSTREAM"])
+        self.assertEqual(self.owner("gh pr list -R fluentstream/api"), "FLUENTSTREAM")
+
+    def test_remote_url_forms(self):
+        for url in ("git@github.com:fluentstream/api.git", "git@github.com:fluentstream/api",
+                    "https://github.com/fluentstream/api.git", "https://github.com/fluentstream/api",
+                    "ssh://git@github.com/fluentstream/api.git", "ssh://git@github.com:22/fluentstream/api.git",
+                    "https://user@github.com/fluentstream/api", "git://github.com/fluentstream/api.git"):
+            self.assertEqual(self.owner("git push %s main" % url, self.root), "fluentstream", url)
+            r = self.repo(url, name="r-%d" % abs(hash(url)))
+            self.assertEqual(self.owner("git push origin main", r), "fluentstream", url)
+
+    def test_git_fetch_pull_clone_and_bare_push(self):
+        r = self.repo("git@github.com:fluentstream/api.git")
+        for cmd in ("git push", "git fetch", "git pull", "git fetch origin", "git pull --rebase origin main",
+                    "git push -u origin HEAD", "git fetch --all"):
+            self.assertEqual(self.owner(cmd, r), "fluentstream", cmd)
+        self.assertEqual(self.owner("git clone https://github.com/fluentstream-sandbox/x.git /tmp/x"),
+                         "fluentstream-sandbox")
+        self.assertEqual(self.owner("git clone --depth 1 git@github.com:fluentstream/api.git"), "fluentstream")
+
+    def test_cd_chains_git_c_wrappers_and_substitutions(self):
+        r = self.repo("git@github.com:fluentstream/api.git")
+        for cmd in ("cd %s && git push origin main" % r, "git -C %s push origin main" % r,
+                    "env FOO=1 git -C %s push" % r, "sudo -u me git -C %s fetch" % r,
+                    "echo $(git -C %s push origin main)" % r, "bash -c 'cd %s && git push'" % r,
+                    "true; git -C %s push origin main" % r):
+            self.assertEqual(self.owner(cmd, self.root), "fluentstream", cmd)
+
+    def test_bare_gh_uses_the_folders_remote(self):
+        r = self.repo("git@github.com:fluentstream/api.git")
+        self.assert_blocked("gh pr create --base main -t t -b b", "fluentstream", cwd=r)
+        self.assertEqual(self.owner("cd %s && gh issue list" % r, self.root), "fluentstream")
+        self.assertEqual(self.owner("gh api repos/{owner}/{repo}/pulls", r), "fluentstream")
+        # Commands that do not act on the folder's repo are not tied to it.
+        self.assertIsNone(self.owner("gh auth status", r))
+        self.assertIsNone(self.owner("gh search repos agent", r))
+
+    def test_gh_explicit_repo_wins_over_the_folder(self):
+        r = self.repo("git@github.com:fluentstream/api.git")
+        self.assertIsNone(self.owner("gh pr list -R antch57/agentdeck", r))
+        self.assertIsNone(self.owner("gh pr list --repo=antch57/agentdeck", r))
+
+    def test_gh_owner_sources(self):
+        for cmd in ("gh pr view https://github.com/fluentstream/api/pull/3",
+                    "gh repo view fluentstream/api", "gh repo clone fluentstream/api",
+                    "gh repo list fluentstream", "gh repo list --owner=fluentstream",
+                    "gh api /orgs/fluentstream/repos", "gh api users/fluentstream",
+                    "gh api https://api.github.com/repos/fluentstream/api/pulls",
+                    "gh search code --repo fluentstream/api foo", "gh search issues org:fluentstream bug",
+                    "gh pr list --repo github.com/fluentstream/api", "GH_REPO=fluentstream/api gh pr list",
+                    "gh pr list -Rfluentstream/api"):
+            self.assertEqual(self.owner(cmd, self.root), "fluentstream", cmd)
+
+    def test_no_owner_falls_through_to_the_normal_rules(self):
+        self.assertIsNone(self.owner("git push origin main", None))  # no cwd: no remote lookup
+        self.assertIsNone(self.owner("git push origin main", self.root))  # not a repo
+        self.assertIsNone(self.owner("git push $REMOTE main", self.root))
+        self.assertIsNone(self.owner("gh pr list", self.root))
+        self.assertIsNone(self.owner("echo fluentstream/api github.com/fluentstream/api"))
+        self.assertIsNone(self.owner("git commit -m 'see github.com/fluentstream/api'"))
+        r = self.repo("git@github.com:antch57/agentdeck.git")
+        d = self.hook("git push origin main", cwd=r, agent="a1")
+        self.assertIn("Blocked by agentdeck: git push.", d["permissionDecisionReason"])
+        self.assertIn("blocked", self.types())  # the normal ALLOW card path
+
+    def test_blocked_owner_runs_before_the_state_protection(self):
+        state = self.client / "state"
+        self.assert_blocked("gh pr list -R fluentstream/api > %s/x.txt" % state, "fluentstream")
+
+    def test_needs_you_is_false_for_a_blocked_owner(self):
+        self.assertFalse(agentdeck.needs_you("Bash", agentdeck.BLOCKED_OWNER_REASON % "fluentstream"))
+        self.assertTrue(agentdeck.needs_you("Bash", "git push"))
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)
