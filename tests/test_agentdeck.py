@@ -2431,6 +2431,204 @@ class GuardParseTest(Base):
         self.assertEqual(self.check('echo "git push origin main"', parser=False), "git push")
 
 
+GITHUB_ORIGIN = "git@github.com:antch57/agentdeck.git"
+
+
+class LocalPushTest(Base):
+    """guard-command-parsing: Local pushes are not guarded. Real repos, nothing is pushed:
+    the hook only decides, and in the guarded cases it denies first."""
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git"] + list(args), cwd=str(cwd or self.root), check=True, capture_output=True)
+
+    def bare(self, name="remote.git", where=None):
+        path = Path(where or self.root) / name
+        self.git("init", "-q", "--bare", str(path))
+        return path
+
+    def repo(self, origin=None, name="r", where=None):
+        path = Path(where or self.root) / name
+        self.git("init", "-q", "-b", "main", str(path))
+        if origin:
+            self.git("remote", "add", "origin", str(origin), cwd=path)
+        return path
+
+    def hook(self, cmd, cwd=None, agent="a1"):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        if cwd:
+            payload["cwd"] = str(cwd)
+        out = run_hook(self.root, payload, as_sent=True)
+        return json.loads(out)["hookSpecificOutput"] if out.strip() else None
+
+    def assert_allowed(self, cmd, cwd=None, agent="a1"):
+        d = self.hook(cmd, cwd, agent)
+        self.assertTrue(d is None or d["permissionDecision"] != "deny", (cmd, d))
+
+    def assert_denied(self, cmd, cwd=None):
+        d = self.hook(cmd, cwd)
+        self.assertIsNotNone(d, cmd)
+        self.assertEqual(d["permissionDecision"], "deny", (cmd, d))
+        self.assertIn("Blocked by agentdeck: git push.", d["permissionDecisionReason"], cmd)
+
+    def check(self, cmd, cwd):
+        return agentdeck.guard("Bash", {"command": cmd}, True, [], "/ws", cwd=str(cwd) if cwd else None)
+
+    # -- the spec scenarios
+
+    def test_push_to_a_local_bare_repo_path_is_allowed(self):
+        x = self.root / "x"
+        x.mkdir()
+        self.assert_allowed("cd %s && git init --bare remote.git && git push ./remote.git HEAD:main" % x, cwd=self.root)
+
+    def test_push_to_a_file_url_is_allowed(self):
+        self.assert_allowed("git push file:///tmp/r.git main", cwd=self.root)
+
+    def test_named_remote_with_a_local_url_is_allowed(self):
+        r = self.repo(origin=self.bare())
+        self.assert_allowed("git push origin main", cwd=r)
+        self.assert_allowed("git push", cwd=r)  # no remote argument: origin
+        self.assert_allowed("git -C %s push origin main" % r, cwd=self.root)
+        self.assert_allowed("cd %s && git push origin main" % r, cwd=self.root)
+
+    def test_named_remote_with_a_file_url_is_allowed(self):
+        r = self.repo(origin="file://%s" % self.bare())
+        self.assert_allowed("git push origin main", cwd=r)
+
+    def test_push_to_a_github_remote_stays_guarded(self):
+        r = self.repo(origin=GITHUB_ORIGIN)
+        self.assert_denied("git push origin feat/x", cwd=r)
+        self.assert_denied("git push", cwd=r)
+
+    def test_temp_working_directory_alone_does_not_exempt_a_push(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            r = self.repo(origin=GITHUB_ORIGIN, where=tmp)
+            self.assert_denied("git -C %s push origin main" % r, cwd=tmp)
+            self.assert_denied("git push origin main", cwd=r)
+
+    def test_head_local_push_is_not_asked(self):
+        self.assertIsNone(self.hook("git push file:///tmp/r.git main", cwd=self.root, agent=None))
+        r = self.repo(origin=self.bare())
+        self.assertIsNone(self.hook("git push origin main", cwd=r, agent=None))
+
+    def test_head_github_push_still_asks(self):
+        r = self.repo(origin=GITHUB_ORIGIN)
+        d = self.hook("git push origin main", cwd=r, agent=None)
+        self.assertEqual(d["permissionDecision"], "ask")
+
+    # -- failing closed
+
+    def test_remote_urls_with_a_host_stay_guarded(self):
+        for url in (GITHUB_ORIGIN, "ssh://git@github.com/a/b.git", "https://github.com/a/b.git",
+                    "http://example.com/r.git", "file://github.com/tmp/r.git", "host:/tmp/r.git", "git://h/r"):
+            self.assert_denied("git push %s main" % url, cwd=self.root)
+            r = self.repo(origin=url, name="r-%d" % abs(hash(url)))
+            self.assertEqual(self.check("git push origin main", r), "git push", url)
+
+    def test_unknown_or_unreadable_remotes_stay_guarded(self):
+        r = self.repo(origin=self.bare())
+        self.assert_denied("git push nosuch main", cwd=r)
+        self.assertEqual(self.check("git push origin main", self.root / "missing"), "git push")
+        self.assertEqual(self.check("git push origin main", self.root), "git push")  # not a repo
+        self.assertEqual(self.check("cd $HOME/r && git push origin main", r), "git push")
+        self.assertEqual(self.check("git push $(echo origin) main", r), "git push")
+        self.assertEqual(self.check("git push ./$X main", r), "git push")
+
+    def test_without_a_cwd_nothing_is_local(self):
+        self.assertEqual(self.check("git push file:///tmp/r.git main", None), "git push")
+        self.assertEqual(self.check("git push origin main", None), "git push")
+        self.assert_denied("git push file:///tmp/r.git main")  # payload without cwd
+
+    def test_lookup_timeout_or_error_stays_guarded(self):
+        r = self.repo(origin=self.bare())
+        with patch.object(agentdeck.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 2)):
+            self.assertEqual(self.check("git push origin main", r), "git push")
+        with patch.object(agentdeck.subprocess, "run", side_effect=OSError("no git")):
+            self.assertEqual(self.check("git push origin main", r), "git push")
+
+    def test_lookup_uses_a_two_second_timeout_and_no_push_flag_first(self):
+        r = self.repo(origin=self.bare())
+        calls = []
+        real = subprocess.run
+
+        def spy(args, **kw):
+            calls.append((list(args), kw.get("timeout")))
+            return real(args, **kw)
+        with patch.object(agentdeck.subprocess, "run", side_effect=spy):
+            self.assertIsNone(self.check("git push origin main", r))
+        self.assertTrue(calls)
+        self.assertTrue(all(t == 2 for _, t in calls), calls)
+        self.assertIn(["git", "-C", str(r), "remote", "get-url", "origin"], [c for c, _ in calls])
+
+    def test_push_url_to_github_stays_guarded(self):
+        r = self.repo(origin=self.bare())
+        self.git("config", "remote.origin.pushurl", GITHUB_ORIGIN, cwd=r)
+        self.assert_denied("git push origin main", cwd=r)
+
+    def test_push_instead_of_rewrite_to_github_stays_guarded(self):
+        b = self.bare()
+        r = self.repo(origin=b)
+        self.git("config", "url.%s.pushInsteadOf" % GITHUB_ORIGIN, str(b), cwd=r)
+        self.assert_denied("git push origin main", cwd=r)
+        self.assert_denied("git push %s main" % b, cwd=r)  # rewrites apply to path arguments too
+
+    def test_push_instead_of_rewrite_to_a_local_path_stays_guarded(self):
+        # Design D2: the lookup has no --push, so the hook sees GitHub (task 5.3 relies on it).
+        b = self.bare()
+        r = self.repo(origin=GITHUB_ORIGIN)
+        self.git("config", "url.%s.pushInsteadOf" % b, GITHUB_ORIGIN, cwd=r)
+        self.assert_denied("git push origin main", cwd=r)
+
+    def test_insteadof_rewrite_of_a_path_argument_stays_guarded(self):
+        b = self.bare()
+        r = self.repo()
+        self.git("config", "url.%s.insteadOf" % GITHUB_ORIGIN, str(b), cwd=r)
+        self.assert_denied("git push %s main" % b, cwd=r)
+
+    def test_default_push_remote_follows_push_remote_settings(self):
+        r = self.repo(origin=self.bare())
+        self.git("remote", "add", "gh", GITHUB_ORIGIN, cwd=r)
+        self.git("config", "remote.pushDefault", "gh", cwd=r)
+        self.assert_denied("git push", cwd=r)
+        self.git("config", "--unset", "remote.pushDefault", cwd=r)
+        self.git("config", "branch.main.remote", "gh", cwd=r)
+        self.assert_denied("git push", cwd=r)
+        self.git("config", "branch.main.pushRemote", "origin", cwd=r)
+        self.assert_allowed("git push", cwd=r)
+
+    def test_options_that_change_where_or_what_is_pushed_stay_guarded(self):
+        r = self.repo(origin=self.bare())
+        for cmd in ("git push --repo=%s" % GITHUB_ORIGIN, "git push --repo %s origin" % GITHUB_ORIGIN,
+                    "git push --receive-pack='ssh github.com git-receive-pack x' origin main",
+                    "git push --exec=x origin main", "git push --recurse-submodules=on-demand origin main",
+                    "git push -uo ./x %s" % GITHUB_ORIGIN, "git -c remote.origin.pushurl=%s push origin" % GITHUB_ORIGIN,
+                    "git --git-dir=/elsewhere/.git push origin", "git --config-env=a.b=C push origin",
+                    "GIT_DIR=/elsewhere/.git git push origin", "env HOME=/x git push origin",
+                    "git remote set-url origin %s && git push origin" % GITHUB_ORIGIN,
+                    "git config remote.origin.pushurl %s; git push origin" % GITHUB_ORIGIN,
+                    "export GIT_DIR=/elsewhere/.git; git push origin",
+                    "echo x >> .git/config && git push origin"):
+            self.assertEqual(self.check(cmd, r), "git push", cmd)
+        for cmd in ("git push -u origin main", "git push -o ci.skip origin main", "git push --force origin main",
+                    "git --no-pager push origin main", "git push --recurse-submodules=check origin main",
+                    "git push -- origin main"):
+            self.assertIsNone(self.check(cmd, r), cmd)
+
+    def test_submodule_recursion_config_stays_guarded(self):
+        r = self.repo(origin=self.bare())
+        self.git("config", "push.recurseSubmodules", "on-demand", cwd=r)
+        self.assertEqual(self.check("git push origin main", r), "git push")
+        self.git("config", "--unset", "push.recurseSubmodules", cwd=r)
+        self.git("config", "submodule.recurse", "true", cwd=r)
+        self.assertEqual(self.check("git push ./x main", r), "git push")
+
+    def test_every_push_in_a_command_must_be_local(self):
+        r = self.repo(origin=self.bare())
+        self.assertEqual(self.check("git push ./x main && git push %s main" % GITHUB_ORIGIN, r), "git push")
+        self.assertIsNone(self.check("git push ./x main && git push origin main", r))
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)

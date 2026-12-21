@@ -2013,6 +2013,125 @@ def rule_git_push(inv):
     return inv_prog(inv) == "git" and git_parts(inv["argv"])[0] == "push"
 
 
+# ---------- guard: local pushes (design D2) ----------
+#
+# A push whose destination is a local path or file:/// URL never leaves the machine, so it
+# is not "git push" for the guard. Everything here fails closed: any doubt (no cwd, a git
+# error or timeout, an unknown remote, a rewrite, an option or env that changes where the
+# push goes) keeps the push guarded. The cwd alone never makes a push local.
+
+GIT_LOOKUP_TIMEOUT = 2
+# Git global options a local push may carry; any other (-c, --git-dir, --exec-path…) keeps it guarded.
+LOCAL_PUSH_GIT_FLAGS = {"--no-pager", "-P", "--no-optional-locks", "--no-replace-objects",
+                        "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"}
+# Shell commands that change the environment later invocations (and git) see.
+ENV_CHANGERS = {"export", "declare", "typeset", "unset", "set", "source", ".", "alias", "local", "readonly"}
+
+
+def local_url(url):
+    """A local path or a file:/// URL (no host). Bare relative names and ~ do not count."""
+    if not url or "$" in url or "`" in url or "…" in url:
+        return False
+    return url in (".", "..") or url.startswith(("/", "./", "../", "file:///"))
+
+
+def git_lookup(args, cwd, ok=(0,)):
+    """Output lines of a local `git -C cwd …` call, or None on any failure."""
+    if not cwd:
+        return None
+    try:
+        p = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True,
+                           timeout=GIT_LOOKUP_TIMEOUT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.splitlines() if p.returncode in ok else None
+
+
+def default_push_remote(cwd):
+    """The remote a bare `git push` uses: pushRemote, pushDefault, the upstream remote, else origin."""
+    branch = git_lookup(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd)
+    if not branch:
+        return None
+    for key in ("branch.%s.pushRemote" % branch[0], "remote.pushDefault", "branch.%s.remote" % branch[0]):
+        val = git_lookup(["config", "--get", key], cwd, ok=(0, 1))
+        if val is None:
+            return None
+        if val:
+            return val[0]
+    return "origin"
+
+
+def changes_git_setup(inv):
+    """Could this invocation change the config, remotes or env a later push in the same command sees?"""
+    prog = inv_prog(inv)
+    if prog in ENV_CHANGERS:
+        return True
+    if prog == "git" and git_parts(inv["argv"])[0] in ("config", "remote", "submodule"):
+        return True
+    return any("config" in t for t in inv["argv"][1:] + list(inv["redirects"]))
+
+
+def local_push(inv, invs):
+    """Is this git push invocation local (design D2)? False whenever it can't be sure."""
+    if inv["env"]:
+        return False
+    argv, cwd, i = inv["argv"], inv["cwd"], 1
+    while i < len(argv) and argv[i] != "push":
+        if argv[i] == "-C" and i + 1 < len(argv):
+            cwd = shell_dir(cwd, argv[i + 1])
+            i += 2
+        elif argv[i] in LOCAL_PUSH_GIT_FLAGS:
+            i += 1
+        else:
+            return False
+    if not cwd or any(changes_git_setup(o) for o in invs if o is not inv):
+        return False
+    args, remote, j = argv[i + 1:], None, 0
+    while j < len(args):
+        a = args[j]
+        if a == "--":
+            remote = args[j + 1] if j + 1 < len(args) else None
+            break
+        if not a.startswith("-") or a == "-":
+            remote = a
+            break
+        name, eq, val = a.partition("=")
+        if name in ("--repo", "--receive-pack", "--exec"):
+            return False
+        if name == "--recurse-submodules" and not (eq and val in ("no", "check")):
+            return False
+        if not a.startswith("--") and "o" in a[1:] and a != "-o":
+            return False  # -o inside a cluster: its value can't be told from the remote
+        j += 2 if a in ("-o", "--push-option") else 1
+    cfg = git_lookup(["config", "--get-regexp",
+                      r"^(url\..*\.(push)?insteadof|push\.recursesubmodules|submodule\.recurse)$"], cwd, ok=(0, 1))
+    if cfg is None:
+        return False
+    rewrites = []
+    for line in cfg:
+        key, _, val = line.partition(" ")
+        key, low = key.lower(), val.strip().lower()
+        if key == "push.recursesubmodules" and low not in ("no", "false", "check"):
+            return False
+        if key == "submodule.recurse" and low in ("true", "yes", "on", "1"):
+            return False
+        if key.endswith("insteadof"):
+            rewrites.append(val)
+    if remote is None:
+        remote = default_push_remote(cwd)
+        if remote is None:
+            return False
+    if local_url(remote):
+        return not any(v and remote.startswith(v) for v in rewrites)
+    if "$" in remote or "`" in remote or "…" in remote:
+        return False
+    # Without --push, as design D2 says (insteadOf applies, pushInsteadOf does not); and the
+    # push URLs too, so a pushurl or pushInsteadOf that really goes elsewhere keeps it guarded.
+    urls = git_lookup(["remote", "get-url", remote], cwd)
+    push = git_lookup(["remote", "get-url", "--push", "--all", remote], cwd)
+    return bool(urls) and bool(push) and all(local_url(u) for u in urls + push)
+
+
 def rule_js_install(inv):
     return inv_prog(inv) in ("npm", "pnpm", "yarn", "bun") and \
         first_arg(inv["argv"][1:]) in ("i", "install", "add", "ci", "publish")
@@ -2145,16 +2264,20 @@ BASH_RULES = [
 ]
 
 
-def bash_reason(cmd, shell_parser=True):
-    """Why a Bash command is an outside-the-machine action, or None."""
+def bash_reason(cmd, shell_parser=True, cwd=None):
+    """Why a Bash command is an outside-the-machine action, or None. cwd is the hook
+    payload's working directory, used to look up remotes for local pushes."""
     if not shell_parser:
         return text_reason(cmd)
     try:
-        invs = parse_command(cmd)
+        invs = parse_command(cmd, cwd)
     except ShellParseError:
         return text_reason(cmd)
     for rule, why in BASH_RULES:
-        if any(rule(inv) for inv in invs):
+        if rule is rule_git_push:
+            if any(rule(inv) and not local_push(inv, invs) for inv in invs):
+                return why
+        elif any(rule(inv) for inv in invs):
             return why
     for inv in invs:
         for code in inv.get("code", ()):
@@ -2190,9 +2313,10 @@ def under(path, base):
     return None
 
 
-def guard(tool, inp, is_subagent, allowed_prefixes, ws, shell_parser=True):
+def guard(tool, inp, is_subagent, allowed_prefixes, ws, shell_parser=True, cwd=None):
     """Return a reason string to block, or None to allow. shell_parser=False is the
-    guard_shell_parser rollback: Bash commands are matched as raw text."""
+    guard_shell_parser rollback: Bash commands are matched as raw text. cwd is the hook
+    payload's working directory (None when the payload has none)."""
     if tool.startswith("mcp__"):
         if not any(tool.startswith(p) for p in allowed_prefixes):
             return PROFILE_BLOCK
@@ -2207,7 +2331,7 @@ def guard(tool, inp, is_subagent, allowed_prefixes, ws, shell_parser=True):
     if not is_subagent:
         return None
     if tool == "Bash":
-        return bash_reason(inp.get("command", ""), shell_parser)
+        return bash_reason(inp.get("command", ""), shell_parser, cwd)
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
         path = edit_path(inp)
         rel = under(path, ws)
@@ -2336,7 +2460,7 @@ HEAD_ASKS = [
 ]
 
 
-def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True):
+def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True, cwd=None):
     """Outward or hard-to-undo actions by the user require confirmation, whatever the
     permission mode. The subagent rules decide what they would be; the head may do them, with a yes."""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
@@ -2349,7 +2473,7 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True):
             if re.search(pat, inp.get("command", "")):
                 return why
     if tool == "Bash" or tool.startswith("mcp__"):
-        return guard(tool, inp, True, allowed_prefixes, ws, shell_parser)
+        return guard(tool, inp, True, allowed_prefixes, ws, shell_parser, cwd)
     return None
 
 
@@ -2499,9 +2623,10 @@ def handle_hook(client, d):
                         "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
         cfg = config(client)
         parser = setting(client, "guard_shell_parser") is not False
-        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser)
+        cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
+        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
         if not aid and not reason:
-            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser)
+            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
             if why:
                 if consume_head_authorization(client, tool, inp):
                     why = None
