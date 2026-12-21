@@ -847,6 +847,8 @@ def handle_auto_hook(raw):
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
         return None
+    # hook-auto is installed only by install_copilot_hooks(); Claude calls `hook <client>`.
+    data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
 
 
@@ -1674,19 +1676,24 @@ def fold(client):
         queue.remove(chosen)
         return chosen
 
+    def top_of(x):
+        while x.get("parent") in subagent:
+            x = subagent[x["parent"]]
+        return x
+
     def rename(c, name):
-        """A top-level row takes a new name; its helpers' names and its cards follow."""
+        """A top-level row takes a new name; its helpers' names and its and their cards follow."""
         old, c["name"] = c["name"], name
         for x in subagent.values():
-            if x is not c and x.get("parent") and x["name"].startswith(old + " "):
-                top = x
-                while top.get("parent") in subagent:
-                    top = subagent[top["parent"]]
-                if top is c:
-                    x["name"] = name + x["name"][len(old):]
+            if x is not c and x.get("parent") and x["name"].startswith(old + " ") and top_of(x) is c:
+                x["name"] = name + x["name"][len(old):]
         for it in items:
             if it.get("agent") == c["id"]:
                 it["id"] = name
+            elif it.get("agent") in subagent and it["agent"] != c["id"] and top_of(subagent[it["agent"]]) is c:
+                it["id"] = name  # a helper's blocked card names its top row and the helper
+                it["detail"] = [name + d[len(old):] if d.startswith(old + " ") else d
+                                for d in it.get("detail", [])]
 
     def claim(c):
         """Give a top-level row the name its bind carried, unless another running row holds it.
@@ -1698,7 +1705,16 @@ def fold(client):
         holder = next((x for x in subagent.values() if x is not c and not x.get("parent")
                        and x["status"] == "running" and x["name"] == want), None)
         if holder is None:
+            freed = c["name"]
             rename(c, want)
+            # A row whose bind wanted the freed name was left on a guess: it takes it now.
+            # Terminates: every rename satisfies one more row's bind, and a satisfied row is
+            # never swapped away (a claimant only swaps with a holder that wants another name).
+            waiting = next((x for x in subagent.values() if x is not c and not x.get("parent")
+                            and x["status"] == "running" and x.get("want") == freed
+                            and x["name"] != freed), None)
+            if waiting is not None:
+                claim(waiting)
         elif holder.get("want") and holder["want"] != want:
             mine = c["name"]
             rename(c, want)
@@ -1758,6 +1774,8 @@ def fold(client):
             subagent[e["agent"]] = c
             touch(subagent, c, e["ts"])
             order.append(e["agent"])
+            if c.get("want"):
+                claim(c)  # its name may be held by a row whose own bind wanted another
             if c["repo"] and not boss:
                 for it in items:
                     # The next task starting means the finished one got its go. Questions and
@@ -1783,6 +1801,9 @@ def fold(client):
                 for it in items:
                     if it.get("agent") == c["id"]:
                         it.update(repo=c["repo"], change=c["change"], text=item_text(c, it))
+                    elif (not c.get("parent") and it["kind"] == "blocked" and it.get("agent") in subagent
+                            and it["agent"] != c["id"] and top_of(subagent[it["agent"]]) is c):
+                        it.update(repo=c["repo"], change=c["change"], task=c["task"])
                 if not c.get("parent") and not e.get("parent") and e.get("subagent"):
                     c["want"] = e["subagent"]  # the head's name for this row; helpers keep theirs
                     claim(c)
