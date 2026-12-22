@@ -245,9 +245,25 @@ normally. `agentdeck --help` prints the same list.
 **Guard.** AgentDeck's hook reads each Bash command as the programs it runs,
 so a quoted word, a heredoc body or a comment no longer trips a rule, while
 `$(…)`, `bash -c`, `eval` and wrappers such as `env` or `sudo` are looked
-inside. A command it cannot parse is matched as raw text, so doubt never
-loosens the guard. Pushes to a local path or `file://` remote are not treated
-as outward. Direct writes into the client's state directory or AgentDeck's
+inside. A command the parser cannot model is matched as raw text, the same
+rules AgentDeck used before the parser. That covers a program name built
+from a variable, `$(…)`, a glob or zsh `=cmd`, an unknown wrapper option,
+`${x:-…}` forms, `$'…'` escapes it cannot decode, and very deep nesting.
+Scripts and embedded code (`bash file`, `source`, `<(…)`, `/dev/stdin`,
+`awk`, `vim -c`, `at`, `php`/`lua`/`deno`/`bun`, `git submodule foreach`,
+`git filter-branch`, command-running `git -c` keys, `alias`) get the raw-text
+rules over the whole command. A `cd` only counts along an unbroken `&&` chain;
+after `;`, `||`, a pipe, `&`, `popd`/`cd -` or inside `if`/loops the folder is
+unknown, so a push is not treated as local, and owner checks look at every
+folder it could be. Pushes to a local path or `file://` remote are not treated
+as outward.
+
+The guard is a safety net, not a sandbox. Raw-text matching has the same
+blind spots as before (for example a program name built at run time). It
+does not see inside script files written earlier (`bash ./x.sh`), a setup
+split across two commands (a remote or alias added in one, used in the
+next), or what `curl` reads, and the `blocked_owners` check covers Bash
+`gh`/`git` only, not MCP GitHub tools. Direct writes into the client's state directory or AgentDeck's
 own files (Edit/Write, redirects, `tee`, `cp`/`mv`/`install`/`ln`, `rm`,
 `truncate`, `touch`, `sed -i`) ask the head and are denied for sub-agents;
 running `python3 agentdeck.py …` and reading those files are fine.

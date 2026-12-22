@@ -2891,6 +2891,202 @@ class BlockedOwnerTest(Base):
         self.assertTrue(agentdeck.needs_you("Bash", "git push"))
 
 
+class GuardFidelityTest(Base):
+    """guard-command-parsing review fixes A: anything the parser cannot model falls back to
+    the text rules (never to allow). Nothing here runs a command: the guard only parses."""
+
+    def check(self, cmd, cwd=None):
+        return agentdeck.guard("Bash", {"command": cmd}, True, [], "/ws", cwd=cwd)
+
+    def raises(self, cmd):
+        with self.assertRaises(agentdeck.ShellParseError, msg=cmd):
+            agentdeck.parse_command(cmd, "/G")
+
+    def progs(self, cmd):
+        return [i["argv"][0] for i in agentdeck.parse_command(cmd, "/G") if i["argv"]]
+
+    def git(self, *args):
+        subprocess.run(["git"] + list(args), check=True, capture_output=True)
+
+    def repo(self, origin, name):
+        path = self.root / name
+        self.git("init", "-q", "-b", "main", str(path))
+        self.git("-C", str(path), "remote", "add", "origin", str(origin))
+        return path
+
+    def block(self, owners):
+        f = self.client / "agentdeck.settings.json"
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), blocked_owners=owners)))
+
+    def owner(self, cmd, cwd):
+        return agentdeck.blocked_owner("acme", "Bash", {"command": cmd}, str(cwd))
+
+    # -- A1: unmodelled program words, wrappers and expansions
+
+    def test_unmodelled_program_words_raise(self):
+        for cmd in ['c="foo bar"; $c', 'c="foo bar"; eval "$c"', 'c="foo bar"; bash -c "$c"',
+                    "$(echo foo) bar", "`echo foo` bar", "/usr/bin/fo? bar", "/usr/bin/f[o]o bar",
+                    "fo* bar", "=foo bar", "${CMD} bar", '"$SHELL" -c "foo bar"', "sudo $X foo"]:
+            self.raises(cmd)
+
+    def test_unmodelled_program_words_get_the_text_rules(self):
+        for cmd in ['c="git push origin main"; $c', 'c="git push origin main"; eval "$c"',
+                    'c="git push origin main"; bash -c "$c"', "=git push origin main",
+                    "$(echo git) push origin main", "/usr/bin/gi? push origin main"]:
+            self.assertEqual(self.check(cmd), agentdeck.text_reason(cmd), cmd)
+        self.assertEqual(self.check('c="git push origin main"; $c'), "git push")
+        self.assertEqual(self.check("=git push origin main"), "git push")
+
+    def test_test_brackets_are_still_programs(self):
+        self.assertEqual(self.progs("[ -f x ] && foo"), ["[", "foo"])
+        self.assertEqual(self.progs("[[ -n x ]] && foo"), ["[[", "foo"])
+
+    def test_wrapper_options_the_parser_does_not_know_raise(self):
+        for cmd in ["sudo -iu root foo bar", "timeout --frobnicate 5 foo", "nice -10 foo", "env -iv foo",
+                    "ionice -p 12 foo", "taskset -p 1 foo", "xcrun --find foo"]:
+            self.raises(cmd)
+        self.assertEqual(self.check("sudo -iu root git push origin main"), "git push")
+
+    def test_known_wrapper_options_still_unwrap(self):
+        for cmd in ["timeout --preserve-status 5 foo", "time -p foo", "xargs -0 foo", "xargs -i foo {}",
+                    "xargs --replace=X foo X", "xargs -n1 foo", "stdbuf -oL foo", "sudo -E -u me foo",
+                    "env -i A=1 foo", "nice -n 5 foo", "command -p foo", "sudo -s foo"]:
+            self.assertEqual(self.progs(cmd)[-1:], ["foo"], cmd)
+
+    def test_new_wrappers_pass_through(self):
+        for cmd in ["noglob foo x", "nocorrect foo x", "builtin foo x", "xcrun foo x", "xcrun --sdk macosx foo x",
+                    "sandbox-exec -n no-network foo x", "sandbox-exec -f p.sb foo x", "setsid -w foo x",
+                    "ionice -c 3 foo x", "chrt -b 0 foo x", "taskset -c 0 foo x", "taskset 0x1 foo x"]:
+            self.assertEqual(self.progs(cmd), ["foo"], cmd)
+        for cmd in ["noglob git push origin main", "xcrun git push origin main", "setsid git push",
+                    "chrt -f 10 git push", "sandbox-exec -p '(version 1)' git push"]:
+            self.assertEqual(self.check(cmd), "git push", cmd)
+        self.assertEqual(agentdeck.parse_command("builtin cd /L && foo", "/G")[-1]["cwd"], "/L")
+
+    def test_expansion_bodies_that_could_run_code_raise(self):
+        for cmd in ["echo ${x:-$(foo bar)}", 'echo "${x:-$(foo bar)}"', "echo ${x:-`foo bar`}",
+                    "echo ${x:=y}", "echo ${x:+y}", "echo ${x:-'}'}", "echo $(( $(foo bar) + 1 ))",
+                    "echo $(( `foo` ))"]:
+            self.raises(cmd)
+        self.assertEqual(self.check("echo ${x:-$(git push origin main)}"), "git push")
+        for cmd in ["echo ${HOME}", "echo ${#x}", "echo ${x//a/b}", "echo $((1 + 2))"]:
+            self.assertEqual(self.progs(cmd), ["echo"], cmd)
+
+    def test_blocked_owner_still_sees_through_unmodelled_words(self):
+        self.block(["fluentstream"])
+        r = self.repo("git@github.com:fluentstream/api.git", "fs")
+        self.assertEqual(self.owner("c=x; $c; git -C %s fetch origin" % r, self.root), "fluentstream")
+        self.assertEqual(self.owner("xcrun git -C %s fetch origin" % r, self.root), "fluentstream")
+        url = "git@github.com:fluentstream/api.git"
+        for cmd in ["echo ${x:-$(git fetch %s)}", "echo $(( $(git fetch %s >/dev/null; echo 0) ))",
+                    "=git fetch %s", "echo \"${x:-`git fetch %s`}\""]:
+            self.assertEqual(self.owner(cmd % url, self.root), "fluentstream", cmd)
+
+    # -- A2: scripts and embedded code get the text rules over the whole command
+
+    def test_shell_and_source_script_operands_get_the_text_rules(self):
+        for cmd in ["bash <(echo git push origin main)", "source <(echo git push origin main)",
+                    ". <(echo git push origin main)", "bash -x /dev/stdin <<< 'git push origin main'",
+                    "sh /dev/stdin <<< 'git push origin main'"]:
+            self.assertEqual(self.check(cmd), "git push", cmd)
+        self.assertIsNone(self.check("bash scripts/test.sh"))
+        self.assertIsNone(self.check("source .venv/bin/activate"))
+        self.assertEqual(self.check("alias p='git push origin main'\np"), "git push")
+        self.assertIsNone(self.check("alias"))
+
+    def test_code_runners_get_the_text_rules(self):
+        for cmd, why in [("awk 'BEGIN{system(\"git push origin main\")}'", "git push"),
+                         ("gawk 'BEGIN{system(\"gh pr merge 1\")}'", "GitHub write"),
+                         ("vim -c ':!git push origin main'", "git push"), ("nvim -c ':!git push'", "git push"),
+                         ("ex -c '!git push'", "git push"), ("at now <<< 'git push origin main'", "git push"),
+                         ("batch <<EOF\ngit push origin main\nEOF", "git push"),
+                         ("deno eval 'Deno.run({cmd:[\"gh\",\"pr\",\"merge\",\"1\"]}); gh pr merge 1'", "GitHub write"),
+                         ("bun -e 'Bun.spawn(\"git push\")'", "git push"),
+                         ("php -r 'system(\"git push origin main\");'", "git push"),
+                         ("lua -e 'os.execute(\"git push\")'", "git push"),
+                         ("echo 'system(\"git push\")' | php", "git push")]:
+            self.assertEqual(self.check(cmd), why, cmd)
+        for cmd in ["awk '{print $1}' f.txt", "git log | awk '{print}'", "vim -c ':wq' notes.txt"]:
+            self.assertIsNone(self.check(cmd), cmd)
+
+    def test_git_commands_that_run_shell_code_get_the_text_rules(self):
+        for cmd, why in [("git submodule foreach 'git push origin main'", "git push"),
+                         ("git submodule foreach git push origin main", "git push"),
+                         ("git filter-branch --tree-filter 'gh pr merge 1'", "GitHub write"),
+                         ("git -c core.sshCommand='gh pr merge 1' fetch", "GitHub write"),
+                         ("git -c core.sshcommand='git push' fetch", "git push")]:
+            self.assertEqual(self.check(cmd), why, cmd)
+        self.assertIsNone(self.check("git submodule update --init"))
+        self.assertIsNone(self.check("git -c user.name=x commit -m 'msg'"))
+
+    # -- A3: cwd only carries along an unconditional && chain
+
+    def test_cd_carries_only_along_an_and_chain(self):
+        def foo_cwd(cmd):
+            return [i["cwd"] for i in agentdeck.parse_command(cmd, "/G") if i["argv"][:1] == ["foo"]][-1]
+        for cmd in ["false && cd /L; foo", "cd /L | cat; foo", "cd /L & foo", "if false; then cd /L; fi; foo",
+                    "pushd /L; popd; foo", "cd /A && cd /L && cd - && foo", "cd /L; foo", "cd /L || exit; foo",
+                    "while x; do cd /L; done; foo", "cd /L && foo2; foo", "pushd /L && popd && foo",
+                    "cat | cd /L && foo"]:
+            self.assertIsNone(foo_cwd(cmd), cmd)
+        self.assertEqual(foo_cwd("cd /L && foo"), "/L")
+        self.assertEqual(foo_cwd("false && cd /L && foo"), "/L")
+        self.assertEqual(foo_cwd("cd /A && cd b && foo"), "/A/b")
+        self.assertEqual(foo_cwd("(cd /L); foo"), "/G")
+        self.assertEqual(foo_cwd("foo"), "/G")
+
+    def test_uncertain_cwd_keeps_every_candidate(self):
+        inv = agentdeck.parse_command("false && cd /L; foo", "/G")[-1]
+        self.assertEqual(set(inv["cwds"]), {"/G", "/L"})
+        inv = agentdeck.parse_command("cd /A && cd /L && cd - && foo", "/G")[-1]
+        self.assertLessEqual({"/G", "/A", "/L"}, set(inv["cwds"]))
+        self.assertEqual(agentdeck.parse_command("cd /L && foo", "/G")[-1]["cwds"], ["/L"])
+
+    def test_conditional_cd_to_a_local_repo_does_not_exempt_a_github_push(self):
+        bare = self.root / "local.git"
+        self.git("init", "-q", "--bare", str(bare))
+        loc = self.repo(bare, "loc")
+        gh = self.repo("git@github.com:antch57/agentdeck.git", "gh")
+        self.assertIsNone(self.check("cd %s && git push origin main" % loc, str(gh)))
+        for cmd in ["false && cd %s; git push origin main", "cd %s | cat; git push origin main",
+                    "cd %s & git push origin main", "if false; then cd %s; fi; git push origin main",
+                    "pushd %s; popd; git push origin main"]:
+            self.assertEqual(self.check(cmd % loc, str(gh)), "git push", cmd)
+
+    def test_owner_checks_use_every_candidate_cwd(self):
+        self.block(["fluentstream"])
+        fs = self.repo("git@github.com:fluentstream/api.git", "fs")
+        an = self.repo("git@github.com:antch57/agentdeck.git", "an")
+        self.assertEqual(self.owner("false && cd %s; git fetch origin" % an, fs), "fluentstream")
+        self.assertEqual(self.owner("cd %s; git fetch origin" % fs, an), "fluentstream")
+        self.assertEqual(self.owner("cd %s | true; gh pr view 1" % an, fs), "fluentstream")
+        self.assertEqual(self.owner("pushd %s; pushd %s; popd; git fetch origin" % (fs, an), an), "fluentstream")
+
+    # -- A4: minors
+
+    def test_deep_nesting_raises_a_parse_error(self):
+        self.raises("(" * 600 + "true" + ")" * 600)
+        self.raises("echo " + "$(" * 300 + "x" + ")" * 300)
+        self.assertEqual(self.check("git push; " + "(" * 600 + "true" + ")" * 600), "git push")
+
+    def test_ansi_c_quotes_are_decoded_or_raise(self):
+        self.assertEqual(agentdeck.parse_command("$'\\x67it' push origin main")[0]["argv"][0], "git")
+        self.assertEqual(self.check("$'\\x67it' push origin main"), "git push")
+        self.assertEqual(self.check("$'\\147it' push origin main"), "git push")
+        self.assertEqual(agentdeck.parse_command("echo $'a\\tb\\n'")[0]["argv"], ["echo", "a\tb\n"])
+        self.assertEqual(agentdeck.parse_command("echo $'foo'")[0]["argv"], ["echo", "foo"])
+        for cmd in ["echo $'\\cA'", "echo $'\\e[1m'", "echo $'\\q'"]:
+            self.raises(cmd)
+
+    def test_flag_only_interpreter_calls_parse(self):
+        for cmd in ["python3 --version", "python3 -V", "python3 -VV", "python3 --help", "node -v",
+                    "node --version", "perl -v", "perl -V", "ruby --version", "ruby -v"]:
+            agentdeck.parse_command(cmd)
+            self.assertIsNone(self.check(cmd), cmd)
+        for cmd in ["python3 -V -", "echo x | python3", "python3 -u"]:
+            self.raises(cmd)
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)

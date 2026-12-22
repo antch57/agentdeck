@@ -1593,26 +1593,71 @@ SHELL_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 SHELL_WORD_END = set(" \t\n;&|<>()")
 SHELL_REDIRECT = re.compile(r"\d*(<<<|<<-|<<|<>|<&|<\(|<|>>|>\||>&|>\(|>|&>>|&>)")
 SHELL_RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
+# Reserved words that open or close a compound command: a cd inside one may not run.
+SHELL_OPENERS, SHELL_CLOSERS = {"if", "while", "until", "{"}, {"fi", "done", "}"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 INTERPRETERS = re.compile(r"^(python[\d.]*|node|nodejs|ruby|perl)$")
+# Interpreter flags that print and exit without reading any code.
+INTERPRETER_EXIT_FLAGS = {
+    "python": {"-V", "-VV", "--version", "-h", "-?", "--help", "--help-all", "--help-env", "--help-xoptions"},
+    "node": {"-v", "--version", "-h", "--help", "--v8-options"},
+    "ruby": {"-v", "--version", "-h", "--help"},
+    "perl": {"-v", "-V", "-h"},
+}
+# Programs whose code we do not model (awk programs, editor commands, at jobs, other
+# interpreters): the text rules check the whole command, here-string and heredoc bodies included.
+CODE_RUNNERS = {"awk", "gawk", "mawk", "nawk", "vim", "nvim", "vi", "ex", "at", "batch", "deno", "bun", "php",
+                "lua", "luajit"}
+# Script operands that are really code handed over by this same command.
+STDIN_SCRIPTS = ("/dev/stdin", "/dev/fd/", "/proc/self/fd/", "<(…)")
+# git -c keys whose value git runs as a command.
+GIT_CODE_CONFIG = re.compile(r"(?i)(core\.(sshcommand|pager|editor|fsmonitor|hookspath)|sequence\.editor"
+                             r"|credential\.(.*\.)?helper|diff\.external|gpg\.(.*\.)?program"
+                             r"|(diff|merge|filter)\..*\.(command|cmd|textconv|driver|clean|smudge|process))=")
 # Programs that run another command we do not unwrap: their whole argv gets the text rules.
 TEXT_WRAPPERS = {"ssh", "watch", "parallel", "su", "flock", "script", "unbuffer", "chronic", "caffeinate",
                  "uv", "uvx", "poetry", "pipx", "npx", "bunx", "pnpx", "docker", "podman", "kubectl", "tmux",
                  "screen", "osascript", "expect", "arch", "nix-shell", "direnv", "op", "aws-vault", "dotenv",
                  "doas", "sem", "entr"}
-# Wrapper programs: options that take a value, per wrapper.
+# Wrapper programs: (options that take a value, options that take none, leading operands
+# before the command). Any other option makes the command unmodelled (text rules).
 WRAPPERS = {
-    "env": {"-u", "--unset", "-C", "--chdir", "-P"},
-    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--host",
-             "--prompt", "--chdir", "--role", "--type", "--other-user", "--close-from", "--command-timeout",
-             "--chroot"},
-    "nohup": set(), "command": set(), "exec": {"-a"}, "time": {"-o", "-f", "--output", "--format"},
-    "nice": {"-n", "--adjustment"}, "timeout": {"-s", "--signal", "-k", "--kill-after"},
-    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
-    "xargs": {"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R", "-S", "--max-args", "--max-procs",
-              "--delimiter", "--arg-file", "--max-lines", "--max-chars", "--eof", "--replace"},
+    "env": ({"-u", "--unset", "-C", "--chdir", "-P"}, {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"},
+            0),
+    "sudo": ({"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--host",
+              "--prompt", "--chdir", "--role", "--type", "--other-user", "--close-from", "--command-timeout",
+              "--chroot"},
+             {"-E", "--preserve-env", "-H", "--set-home", "-n", "--non-interactive", "-k", "--reset-timestamp",
+              "-K", "--remove-timestamp", "-S", "--stdin", "-b", "--background", "-i", "--login", "-s", "--shell",
+              "-P", "--preserve-groups", "-A", "--askpass", "-B", "--bell", "-N", "--no-update"}, 0),
+    "nohup": (set(), set(), 0), "command": (set(), {"-p"}, 0), "exec": ({"-a"}, {"-c", "-l"}, 0),
+    "time": ({"-o", "-f", "--output", "--format"}, {"-p", "-v", "-a", "-q", "--verbose", "--append", "--quiet",
+                                                    "--portability"}, 0),
+    "nice": ({"-n", "--adjustment"}, set(), 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, {"--preserve-status", "--foreground", "-v", "--verbose",
+                                                          "-f", "-p"}, 1),
+    "stdbuf": ({"-i", "-o", "-e", "--input", "--output", "--error"}, set(), 0),
+    "xargs": ({"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-J", "-R", "-S", "--max-args", "--max-procs",
+               "--delimiter", "--arg-file", "--max-lines", "--max-chars", "--eof", "--replace"},
+              {"-0", "--null", "-r", "--no-run-if-empty", "-t", "--verbose", "-p", "--interactive", "-x", "--exit",
+               "-o", "--open-tty"}, 0),
+    "noglob": (set(), set(), 0), "nocorrect": (set(), set(), 0), "builtin": (set(), set(), 0),
+    "xcrun": ({"--sdk", "--toolchain"}, {"-r", "--run", "-l", "--log", "-v", "--verbose", "-n", "--no-cache", "-k",
+                                         "--kill-cache"}, 0),
+    "sandbox-exec": ({"-f", "-n", "-p", "-D"}, set(), 0),
+    "setsid": (set(), {"-c", "--ctty", "-f", "--fork", "-w", "--wait"}, 0),
+    "ionice": ({"-c", "--class", "-n", "--classdata"}, {"-t", "--ignore"}, 0),
+    "chrt": (set(), {"-b", "--batch", "-f", "--fifo", "-o", "--other", "-r", "--rr", "-i", "--idle", "-d",
+                     "--deadline", "-R", "--reset-on-fork", "-v", "--verbose", "-a", "--all-tasks"}, 1),
+    "taskset": (set(), {"-a", "--all-tasks", "-c", "--cpu-list"}, 1),
 }
+# xargs options whose value is optional and only ever attached (-i{}, -e<eof>, -l<n>).
+XARGS_ATTACHED = ("-i", "-e", "-l")
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[abfnrtv\\'\"?])")
+ANSI_C_LETTERS = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+                  "'": "'", '"': '"', "?": "?"}
+_UNSET = object()
 
 
 def shell_dir(base, d):
@@ -1625,41 +1670,104 @@ def shell_dir(base, d):
     return os.path.normpath(os.path.join(base, d)) if base else None
 
 
-def skip_options(args, with_value):
-    """Drop leading options (and the values of those in with_value)."""
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            return args[i + 1:]
-        if not a.startswith("-") or a == "-":
-            break
-        i += 2 if a in with_value else 1
-    return args[i:]
+def shell_dirs(bases, d):
+    """shell_dir from each candidate base, dropping the unknowable ones."""
+    return union([shell_dir(b, d) for b in bases])
+
+
+def union(*lists):
+    """The distinct non-empty entries of lists, first seen first."""
+    out = []
+    for lst in lists:
+        for x in lst or ():
+            if x and x not in out:
+                out.append(x)
+    return out
+
+
+def ansi_c(body):
+    """Decode the body of a $'…' word; escapes we do not model raise."""
+    out, k = [], 0
+    while k < len(body):
+        if body[k] != "\\":
+            out.append(body[k])
+            k += 1
+            continue
+        m = ANSI_C_ESCAPE.match(body, k)
+        if not m:
+            raise ShellParseError("$'…' escape not modelled")
+        e = m.group(1)
+        if e[0] in "xuU":
+            code = int(e[1:], 16)
+            if code > 0x10FFFF:
+                raise ShellParseError("$'…' escape out of range")
+            out.append(chr(code))
+        elif e[0] in "01234567":
+            out.append(chr(int(e, 8) & 0xFF))
+        else:
+            out.append(ANSI_C_LETTERS[e])
+        k = m.end()
+    return "".join(out)
 
 
 class ShellParser:
-    def __init__(self, s, cwd=None, depth=0):
+    """strict=False keeps what can be seen of an unmodelled command instead of raising: only
+    blocked_owner() uses it, so an owner named in the rest of the command is still found."""
+
+    def __init__(self, s, cwd=None, depth=0, root=None, strict=True, cands=None):
         if depth > 12:
             raise ShellParseError("nested too deep")
         self.s, self.i, self.depth, self.cwd = s, 0, depth, cwd
+        self.root = s if root is None else root
+        self.strict = strict
+        # cands: every directory the next command may run in (just cwd when it is certain).
+        # fallback: the candidates once the && chain after the last cd breaks (the cd may have failed).
+        self.cands = list(cands) if cands is not None else union([cwd])
+        self.seen = list(self.cands)
+        self.fallback, self.prev_op, self.nest = None, None, 0
         self.stops, self.out = [], []
 
     def parse(self):
         self.parse_list(None)
         return self.out
 
-    def nested(self, text, cwd):
-        return ShellParser(text, cwd, self.depth + 1).parse()
+    def unmodelled(self, why):
+        if self.strict:
+            raise ShellParseError(why)
+
+    def parser(self, text, cwd, cands):
+        return ShellParser(text, cwd, self.depth + 1, self.root, self.strict, cands)
+
+    def nested(self, text, cwd, cands):
+        p = self.parser(text, cwd, cands)
+        p.parse()
+        return p
+
+    def scan(self, text):
+        """Lenient only (strict raised already): keep the $(…) and backticks inside a form we
+        do not model, so an owner they name is still seen."""
+        try:
+            p = self.parser(text, self.cwd, self.cands)
+            p.read_dq(None)
+            self.out.extend(p.out)
+        except ShellParseError:
+            pass
+
+    def uncertain(self, *more):
+        """From here on the cwd is unknown; it may be any directory seen so far or given."""
+        self.cwd = None
+        self.cands = union(self.cands, self.fallback, *more)
+        self.fallback = None
 
     def sub(self, stop):
-        saved = self.cwd
+        saved = (self.cwd, self.cands, self.fallback, self.prev_op, self.nest)
         self.stops.append(stop)
+        self.prev_op, self.nest = None, 0
         try:
             self.parse_list(stop)
         finally:
             self.stops.pop()
-            self.cwd = saved
+            self.cwd, self.cands, self.fallback, self.prev_op, self.nest = saved
 
     def parse_list(self, stop):
         s = self.s
@@ -1668,7 +1776,7 @@ class ShellParser:
             if self.i >= len(s):
                 if stop or heredocs:
                     raise ShellParseError("unterminated " + (stop or "heredoc"))
-                self.finish(words, redirects)
+                self.finish(words, redirects, None)
                 return
             c = s[self.i]
             if c in " \t":
@@ -1682,11 +1790,12 @@ class ShellParser:
                 if heredocs:
                     raise ShellParseError("heredoc without its end line")
                 self.i += 1
-                self.finish(words, redirects)
+                self.finish(words, redirects, None)
                 return
             elif c == "\n":
                 self.i += 1
-                self.finish(words, redirects)
+                self.finish(words, redirects, "\n")
+                self.prev_op = "\n"
                 words, redirects = [], []
                 for h in heredocs:
                     self.heredoc(*h)
@@ -1711,7 +1820,8 @@ class ShellParser:
             elif c in ";&|":
                 op = next(o for o in ("&&", "||", "|&", ";;", ";", "&", "|") if s.startswith(o, self.i))
                 self.i += len(op)
-                self.finish(words, redirects)
+                self.finish(words, redirects, op)
+                self.prev_op = op
                 words, redirects = [], []
             elif c == "(":
                 if words:
@@ -1732,7 +1842,7 @@ class ShellParser:
             if (line.lstrip("\t") if dash else line) == delim:
                 body, self.i = s[start:self.i], min(end + 1, len(s))
                 if expands:  # an unquoted heredoc still runs its $(…) and backticks
-                    p = ShellParser(body, self.cwd, self.depth + 1)
+                    p = self.parser(body, self.cwd, self.cands)
                     p.read_dq(None)
                     self.out.extend(p.out)
                 return
@@ -1809,6 +1919,10 @@ class ShellParser:
                     break
             if depth:
                 raise ShellParseError("unbalanced $((")
+            body = s[i + 3:j - 2]
+            if "$(" in body or "`" in body:
+                self.unmodelled("a substitution inside $((…))")
+                self.scan(body)
             self.i = j
             return s[i:j]
         if s.startswith("$(", i):
@@ -1819,6 +1933,12 @@ class ShellParser:
             end = s.find("}", i)
             if end < 0:
                 raise ShellParseError("unbalanced ${")
+            body = s[i + 2:end]
+            # Quotes, substitutions or a default/assign/alternate form: the first } may not be
+            # the end, and the value may run code. Not modelled.
+            if any(ch in body for ch in "$`'\"\\") or re.match(r"[#!]?\w+(\[[^]]*\])?:?[-=+?]", body):
+                self.unmodelled("${…} with an operator or substitution")
+                self.scan(body)
             self.i = end + 1
             return s[i:end + 1]
         if s.startswith("$'", i):
@@ -1828,30 +1948,86 @@ class ShellParser:
             if j >= len(s):
                 raise ShellParseError("unbalanced $'")
             self.i = j + 1
-            return s[i + 2:j]
+            try:
+                return ansi_c(s[i + 2:j])
+            except ShellParseError:
+                if self.strict:
+                    raise
+                return s[i + 2:j]
         self.i += 1
         return "$"
 
-    def finish(self, words, redirects):
+    def finish(self, words, redirects, next_op):
         env, k = {}, 0
         while k < len(words) and SHELL_ASSIGN.match(words[k][1]):
             name, _, val = words[k][0].partition("=")
             env[name] = val
             k += 1
         if k < len(words) or env or redirects:
-            self.add([w[0] for w in words[k:]], env, redirects)
+            self.add([w[0] for w in words[k:]], env, redirects, top=True, next_op=next_op)
 
-    def add(self, argv, env, redirects, cwd=None):
-        cwd = self.cwd if cwd is None else cwd
+    def check_prog(self, word):
+        """A program word the rules can judge: no expansion, glob, brace or zsh =cmd form."""
+        if word in ("[", "[["):
+            return
+        if "$" in word or "`" in word or "…" in word or word.startswith("=") or set("*?[") & set(word) \
+                or ("{" in word and "}" in word):
+            self.unmodelled("program word %r is not modelled" % word)
+
+    def unwrap(self, prog, rest):
+        """The words after a wrapper's options and leading operands."""
+        with_value, flags, operands = WRAPPERS[prog]
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--":
+                i += 1
+                break
+            if not a.startswith("-") or a == "-":
+                break
+            name = a.split("=", 1)[0]
+            if a in with_value:
+                i += 2
+            elif a in flags or (a.startswith("--") and "=" in a and name in with_value) or \
+                    (not a.startswith("--") and len(a) > 2 and a[:2] in with_value) or \
+                    (prog == "xargs" and a[:2] in XARGS_ATTACHED):
+                i += 1
+            else:
+                self.unmodelled("%s option %s is not modelled" % (prog, a))
+                i += 1
+        rest = rest[i:]
+        if operands:
+            if len(rest) < operands:
+                return []
+            rest = rest[operands:]
+        return rest
+
+    def add(self, argv, env, redirects, cwd=_UNSET, top=False, next_op=None):
+        if cwd is _UNSET:
+            cwd, cands = self.cwd, list(self.cands)
+        else:
+            cands = [cwd] if cwd else list(self.cands)
+        if top and self.fallback is not None and self.prev_op != "&&":
+            self.uncertain()  # the && chain after a cd broke: the cd may not have happened
+            cwd, cands = self.cwd, list(self.cands)
         while argv and argv[0] in SHELL_RESERVED:
+            if top:
+                self.nest += (argv[0] in SHELL_OPENERS) - (argv[0] in SHELL_CLOSERS)
             argv = argv[1:]
         if argv and argv[0] in ("for", "select"):
+            if top:
+                self.nest += 1
             return  # a loop header: its $(…) were parsed already
         if argv and argv[0] in ("case", "function", "coproc"):
             raise ShellParseError(argv[0] + " is not modelled")
         env = dict(env)
-        while argv and os.path.basename(argv[0]) in WRAPPERS:
+        while argv:
+            self.check_prog(argv[0])
+            if argv[0].startswith("=") and len(argv[0]) > 1:
+                argv = [argv[0][1:]] + argv[1:]  # lenient: zsh =cmd runs cmd
             prog, rest = os.path.basename(argv[0]), argv[1:]
+            if prog not in WRAPPERS:
+                break
             if prog == "env" and any(a.startswith(("-S", "--split-string")) for a in rest):
                 raise ShellParseError("env -S is not modelled")
             if prog == "command" and any(a in ("-v", "-V") for a in rest[:2]):
@@ -1860,28 +2036,43 @@ class ShellParser:
             chdir = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(prog, ())
             for j, a in enumerate(rest[:-1]):
                 if a in chdir:
-                    cwd = shell_dir(cwd, rest[j + 1])
-            rest = skip_options(rest, WRAPPERS[prog])
+                    cwd, cands = shell_dir(cwd, rest[j + 1]), shell_dirs(cands, rest[j + 1])
+            rest = self.unwrap(prog, rest)
             if prog in ("env", "sudo"):
                 while rest and (SHELL_ASSIGN.match(rest[0]) or rest[0] == "-"):
                     name, _, val = rest.pop(0).partition("=")
                     if name != "-":
                         env[name] = val
-            elif prog == "timeout":
-                rest = rest[1:]  # the duration
             argv = rest
-        inv = {"argv": argv, "env": env, "cwd": cwd, "redirects": list(redirects)}
+        inv = {"argv": argv, "env": env, "cwd": cwd, "cwds": [cwd] if cwd else cands, "redirects": list(redirects)}
         self.out.append(inv)
         if not argv:
             return
         prog, rest = os.path.basename(argv[0]), argv[1:]
-        if prog in ("cd", "pushd"):
-            target = next((a for a in rest if not a.startswith("-")), "~")
-            self.cwd = shell_dir(cwd, target)
+        if prog in ("cd", "pushd", "popd"):
+            if top:
+                self.change_dir(prog, rest, cwd, next_op)
         elif prog in SHELLS:
-            self.out.extend(self.nested(self.shell_code(rest), cwd))
+            code = self.shell_code(rest)
+            if code is None:
+                inv["code"] = [self.root]  # a script operand: the whole command gets the text rules
+            else:
+                self.out.extend(self.nested(code, cwd, cands).out)
+        elif prog == "alias":
+            if rest:
+                inv["code"] = [self.root]  # a later word may run the alias: not modelled
+        elif prog in ("source", "."):
+            if rest:
+                inv["code"] = [self.root]
+                if top:
+                    self.uncertain()  # a sourced script may cd anywhere
         elif prog == "eval":
-            self.out.extend(self.nested(" ".join(rest), cwd))
+            p = self.nested(" ".join(rest), cwd, cands)
+            self.out.extend(p.out)
+            if top and (p.cwd != cwd or p.fallback is not None or set(p.cands) != set(cands)):
+                self.uncertain(p.cands, p.fallback, p.seen)  # eval runs in this shell: its cd sticks
+        elif prog in CODE_RUNNERS:
+            inv["code"] = [self.root]
         elif INTERPRETERS.match(prog):
             inv["code"] = self.interpreter_code(prog, rest, env, redirects, cwd)
         elif prog == "find":
@@ -1898,23 +2089,54 @@ class ShellParser:
                 self.add(sub, {}, [], cwd)
         elif prog == "git":
             sub, args, gcwd = git_parts(argv, cwd)
+            if sub and ("$" in sub or "`" in sub or "…" in sub):
+                self.unmodelled("git subcommand %r is not modelled" % sub)
             for j, a in enumerate(argv[:-1]):
                 if a == "-c" and argv[j + 1].startswith("alias.") and "!" in argv[j + 1]:
                     inv.setdefault("code", []).append(argv[j + 1])
-            if sub == "rebase":
+                elif a == "-c" and GIT_CODE_CONFIG.match(argv[j + 1]):
+                    inv.setdefault("code", []).append(self.root)
+            if sub == "filter-branch" or (sub == "submodule" and "foreach" in args):
+                inv.setdefault("code", []).append(self.root)
+            elif sub == "rebase":
                 for j, a in enumerate(args):
                     if a in ("-x", "--exec") and j + 1 < len(args):
-                        self.out.extend(self.nested(args[j + 1], gcwd))
+                        self.out.extend(self.nested(args[j + 1], gcwd, [gcwd] if gcwd else cands).out)
                     elif a.startswith("--exec="):
-                        self.out.extend(self.nested(a[7:], gcwd))
+                        self.out.extend(self.nested(a[7:], gcwd, [gcwd] if gcwd else cands).out)
             elif sub == "bisect" and args[:1] == ["run"]:
                 self.add(args[1:], {}, [], gcwd)
+        elif prog == "gh":
+            sub = first_arg(rest)
+            if sub and ("$" in sub or "`" in sub or "…" in sub):
+                self.unmodelled("gh subcommand %r is not modelled" % sub)
         elif prog in TEXT_WRAPPERS:
             import shlex
             inv["code"] = [shlex.join(argv)]
 
+    def change_dir(self, prog, rest, cwd, next_op):
+        """Carry a cd forward only along an unconditional && chain at this level (design D1).
+        A cd in a pipeline, in the background, in a compound body, or followed by ; || or a
+        newline leaves the cwd unknown, with every directory it might be as candidates."""
+        args = [a for a in rest if a == "-" or not a.startswith("-")]
+        if prog == "popd" or (prog == "pushd" and not args) or args[:1] == ["-"] or \
+                (args and args[0].startswith("+")):
+            new_cwd, new = None, list(self.seen)  # back to some earlier directory
+        else:
+            target = args[0] if args else "~"
+            new_cwd, new = shell_dir(cwd, target), shell_dirs(self.cands, target)
+        self.seen = union(self.seen, new)
+        if self.nest > 0 or self.prev_op in ("|", "|&") or next_op in ("|", "|&", "&"):
+            self.uncertain(new)
+        elif next_op == "&&":
+            self.fallback = union(self.fallback, self.cands, new)
+            self.cwd = new_cwd
+            self.cands = [new_cwd] if new_cwd else union(self.cands, new)
+        else:
+            self.uncertain(new)
+
     def shell_code(self, rest):
-        """The -c string of a shell; a shell reading stdin is not modelled."""
+        """The -c string of a shell, or None for a script operand; a shell reading stdin is not modelled."""
         i = 0
         while i < len(rest):
             a = rest[i]
@@ -1932,21 +2154,34 @@ class ShellParser:
             elif a.startswith(("-", "+")):
                 i += 1
             else:
-                return ""  # a script file: not analysed
+                return None  # a script operand (a file, /dev/stdin, <(…)): not analysed
         if i < len(rest) and rest[i] != "-":
-            return ""
+            return None
         raise ShellParseError("a shell reading its commands from stdin")
 
     def interpreter_code(self, prog, rest, env, redirects, cwd):
-        code, i = [], 0
+        code, i, exits, dash = [], 0, False, False
         python, node = prog.startswith("python"), prog in ("node", "nodejs")
+        exit_flags = INTERPRETER_EXIT_FLAGS["python" if python else "node" if node else prog]
         while i < len(rest):
             a = rest[i]
             nxt = rest[i + 1] if i + 1 < len(rest) else None
             if a == "-" or a == "--":
+                dash = a == "-" or not rest[i + 1:]
+                if a == "--" and rest[i + 1:]:
+                    a = rest[i + 1]
+                    if a.startswith(STDIN_SCRIPTS):
+                        return code + [self.root]
+                    return code
                 break
             if not a.startswith("-"):
+                if a.startswith(STDIN_SCRIPTS):
+                    return code + [self.root]  # code handed over by this command: text rules over all of it
                 return code  # a script file: only the code given inline is checked
+            if a in exit_flags or (prog == "perl" and a.startswith("-V:")):
+                exits = True
+                i += 1
+                continue
             if node:
                 if a in ("-e", "--eval", "-p", "--print"):
                     code.append(nxt or "")
@@ -1979,12 +2214,18 @@ class ShellParser:
             i += 1
         if code:
             return code
+        if exits and not dash:
+            return []  # --version, --help and the like print and exit
         raise ShellParseError("an interpreter reading its code from stdin")
 
 
-def parse_command(cmd, cwd=None):
-    """The invocations a Bash command runs (see ShellParser). Raises ShellParseError."""
-    return ShellParser(cmd, cwd).parse()
+def parse_command(cmd, cwd=None, strict=True):
+    """The invocations a Bash command runs (see ShellParser). Raises ShellParseError, also
+    for input nested too deep for Python's stack."""
+    try:
+        return ShellParser(cmd, cwd, strict=strict).parse()
+    except RecursionError:
+        raise ShellParseError("nested too deep")
 
 
 def git_parts(argv, cwd=None):
@@ -2225,19 +2466,26 @@ def gh_owners(inv):
         return owners
     repo_free = sub in GH_REPO_FREE or (sub == "repo" and sub2 in ("list", "create"))
     if placeholder or (sub and not repo_free):
-        return remote_owners(inv["cwd"])
+        return [o for d in inv_dirs(inv) for o in remote_owners(d)]
     return []
 
 
+def inv_dirs(inv):
+    """Every directory an invocation may run in: its cwd when certain, else each candidate
+    (the payload cwd and any cd target the parser could not rule out)."""
+    return [inv["cwd"]] if inv["cwd"] else list(inv.get("cwds") or [])
+
+
 def git_owners(inv):
-    sub, args, cwd = git_parts(inv["argv"], inv["cwd"])
+    sub, args, _ = git_parts(inv["argv"])
     if sub not in ("push", "fetch", "pull", "clone"):
         return []
     owners = [m.group(1) for m in map(GITHUB_URL_OWNER.search, args) if m]
     if owners or sub == "clone":
         return owners
+    dirs = union([git_parts(inv["argv"], d)[2] for d in inv_dirs(inv)])
     if "--all" in args or "--multiple" in args:
-        return remote_owners(cwd)
+        return [o for d in dirs for o in remote_owners(d)]
     remote, j = None, 0
     while j < len(args):
         a = args[j]
@@ -2248,9 +2496,10 @@ def git_owners(inv):
             remote = a
             break
         j += 2 if a in GIT_FETCH_VALUE_OPTS else 1
-    if remote is None:
-        remote = default_push_remote(cwd)
-    return remote_owners(cwd, [remote]) if remote else []
+    for d in dirs:
+        name = remote if remote is not None else default_push_remote(d)
+        owners += remote_owners(d, [name]) if name else []
+    return owners
 
 
 def blocked_owner(client, tool, inp, cwd=None):
@@ -2264,7 +2513,8 @@ def blocked_owner(client, tool, inp, cwd=None):
     if not names:
         return None
     try:
-        invs = parse_command(inp.get("command", "") or "", cwd)
+        # Lenient: an unmodelled word elsewhere must not hide an owner this command names.
+        invs = parse_command(inp.get("command", "") or "", cwd, strict=False)
         for inv in invs:
             prog = inv_prog(inv)
             owners = gh_owners(inv) if prog == "gh" else git_owners(inv) if prog == "git" else []
