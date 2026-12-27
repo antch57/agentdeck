@@ -225,6 +225,10 @@ class GuardTest(unittest.TestCase):
         self.assertIsNotNone(self.check("Edit", {"file_path": "/other/projects/p/worktrees/x/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
+    def test_copilot_edit_path_is_checked_like_file_path(self):
+        self.assertIsNone(self.check("Edit", {"path": "/ws/projects/p/worktrees/sms/feat-x/src/a.py"}))
+        self.assertIsNotNone(self.check("Edit", {"path": "/ws/projects/p/repos/sms/src/a.py"}))
+
     def test_agentdeck_itself_not_guarded_except_profile(self):
         self.assertIsNone(self.check("Bash", {"command": "git push"}, subagent=False))
         self.assertIsNotNone(self.check("mcp__claude_ai_Apollo_io__apollo_contacts_search", {}, subagent=False))
@@ -391,6 +395,11 @@ class HookFlowTest(Base):
 
     def test_copilot_role_agents_pass_the_role_guard(self):
         self.assertNotIn("deny", json.dumps(self.copilot_task("agentdeck-research")))
+
+    def test_role_agent_name_counts_even_when_the_payload_is_not_recognised_as_copilot(self):
+        self.assertTrue(agentdeck.is_role_launch({}, {"agent_type": "agentdeck-build"}))
+        self.assertFalse(agentdeck.is_role_launch({}, {"agent_type": "research"}))
+        self.assertTrue(agentdeck.is_role_launch({}, {"subagent_type": "build"}))
 
     def test_copilot_built_in_agents_are_sent_back_as_a_role(self):
         reason = self.copilot_task("research")["hookSpecificOutput"]["permissionDecisionReason"]

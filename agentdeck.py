@@ -1221,6 +1221,13 @@ def gh_write(cmd):
 AWS_OP = re.compile(r"\baws\s+(?:--\S+\s+\S+\s+)*([\w-]+)\s+([\w-]+)")
 AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan|query|search|wait|tail)")
 TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+
+
+def edit_path(inp):
+    """The file an edit tool call targets: Claude sends file_path, Copilot's edit sends path."""
+    return inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
+
+
 WORKTREE = re.compile(r"^/projects/[^/]+/worktrees/")
 OPENSPEC_CHANGE = re.compile(r"/openspec/changes/[^/]+/")
 
@@ -1266,7 +1273,7 @@ def guard(tool, inp, is_subagent, allowed_prefixes, ws):
                 return "AWS change"
         return None
     if tool in ("Edit", "Write", "NotebookEdit", "MultiEdit"):
-        path = inp.get("file_path") or inp.get("notebook_path") or ""
+        path = edit_path(inp)
         rel = under(path, ws)
         if path.startswith(TEMP_DIRS):
             return None
@@ -1283,7 +1290,7 @@ def describe_now(tool, inp):
     if tool == "Bash":
         return "running " + " ".join(inp.get("command", "").split())
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        return "editing " + Path(inp.get("file_path") or inp.get("notebook_path") or "?").name
+        return "editing " + Path(edit_path(inp) or "?").name
     if tool == "Read":
         return "reading " + Path(inp.get("file_path", "?")).name
     if tool in ("Grep", "Glob"):
@@ -1396,7 +1403,7 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws):
     """Outward or hard-to-undo actions by the user require confirmation, whatever the
     permission mode. The subagent rules decide what they would be; the head may do them, with a yes."""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        rel = (under(inp.get("file_path") or inp.get("notebook_path") or "", ws) or "").lstrip("/")
+        rel = (under(edit_path(inp), ws) or "").lstrip("/")
         if re.match(r"projects/[^/]+/(repos|worktrees)/", rel) and not OPENSPEC_CHANGE.search(rel):
             return "editing repo code yourself (that is subagent work)"
         return None
@@ -1480,7 +1487,7 @@ def edits_agentdeck(tool, inp):
     """Is the head about to change AgentDeck's own files (anything beyond running agentdeck.py)?"""
     roots = {str(Path(__file__).resolve().parent), str(agentdeck_script().parent)}
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        target = inp.get("file_path") or inp.get("notebook_path") or ""
+        target = edit_path(inp)
         return any(target.startswith(r + "/") for r in roots)
     if tool == "Bash":
         cmd = inp.get("command", "")
@@ -1496,9 +1503,11 @@ def is_role_launch(d, inp):
     Copilot's task tool names the agent in agent_type, and there only the
     agentdeck-<group> names are ours: a bare `research` is Copilot's built-in agent.
     """
-    if d.get("_copilot") and inp.get("agent_type"):
-        name = str(inp["agent_type"])
-        return name.startswith(COPILOT_ROLE_PREFIX) and copilot_role(name) != name
+    name = str(inp.get("agent_type") or "")
+    if name.startswith(COPILOT_ROLE_PREFIX) and copilot_role(name) != name:
+        return True  # Copilot payloads are not always recognised as such, so trust the name itself
+    if d.get("_copilot") and name:
+        return False
     return inp.get("subagent_type", "general-purpose") in TEAMS
 
 
