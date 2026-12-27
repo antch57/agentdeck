@@ -3579,6 +3579,32 @@ class SettingsFlagsTest(Base):
         self.assertNotEqual(out.returncode, 0)
         self.assertIn("unknown flag --nope", out.stderr)
 
+    def test_boolean_flag_rejects_an_inline_value(self):
+        for arg in ("--autopilot=false", "--autopilot=true"):
+            with self.assertRaisesRegex(RuntimeError, "^--autopilot takes no value; use "
+                                        "--autopilot or --no-autopilot$"):
+                agentdeck.parse_cli_flags([arg, "clients"])
+            out = self.run_cli(arg, "clients")
+            self.assertEqual(out.returncode, 1)
+            self.assertEqual(out.stderr.strip().splitlines(),
+                             ["--autopilot takes no value; use --autopilot or --no-autopilot"])
+
+    def test_bad_config_file_is_one_line_not_a_traceback(self):
+        broken = self.root / "broken.json"
+        broken.write_text("{not json")
+        wrong = self.root / "wrong.json"
+        wrong.write_text(json.dumps({"autopilot": "false"}))
+        for path, expect in ((self.root / "missing.json", "invalid AgentDeck config"),
+                             (broken, "invalid AgentDeck config"),
+                             (wrong, "invalid autopilot false from global")):
+            out = subprocess.run([sys.executable, str(AGENTDECK), "--config", str(path),
+                                  "config", "acme"], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 1, out.stdout)
+            self.assertNotIn("Traceback", out.stderr)
+            lines = out.stderr.strip().splitlines()
+            self.assertEqual(len(lines), 1, out.stderr)
+            self.assertIn(expect, lines[0])
+
     def test_flags_command_lists_every_flag(self):
         out = self.run_cli("flags")
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -4166,6 +4192,15 @@ class DocsParityTest(unittest.TestCase):
             self.assertIn("default: %s]" % agentdeck.doc_default(e), entry)
         self.assertIn("--claude", out.stdout)
         self.assertIn("--copilot", out.stdout)
+
+    def test_help_says_where_flags_go(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        text = " ".join(out.stdout.split())
+        self.assertIn("Running agentdeck.py directly, put them before the subcommand", text)
+        self.assertIn("never --x=false", text)
+
+    def test_readme_warns_about_string_booleans(self):
+        self.assertIn('`"autopilot": "false"` stops the run', " ".join(self.README.split()))
 
     def test_upgrading_table_matches_the_retired_variables(self):
         rows = table_rows(self.README, "upgrading-table")

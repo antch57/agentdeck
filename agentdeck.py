@@ -389,8 +389,11 @@ def doc_default(entry):
 
 def settings_help():
     """The settings part of --help, built from SETTINGS_SCHEMA."""
-    lines = ["Settings flags (before the subcommand; agentdeck <client> takes them anywhere",
-             "after the client). Each wins over every settings file for that run:"]
+    lines = ["Settings flags. Each wins over every settings file for that run.",
+             "Running agentdeck.py directly, put them before the subcommand",
+             "(agentdeck.py --style far config acme); the agentdeck launcher also takes",
+             "them after the client (agentdeck acme --style far). A boolean takes no",
+             "value: use --x or --no-x, never --x=false."]
     for e in SETTINGS_SCHEMA:
         if e["type"] == "bool":
             usage = flag_text(e)
@@ -440,6 +443,11 @@ def settings_flag_names():
     return names
 
 
+def bool_flag_takes_no_value(entry):
+    """The error for a boolean flag given an inline value (--x=false)."""
+    return "%s takes no value; use %s or --no-%s" % (entry["flag"], entry["flag"], entry["flag"][2:])
+
+
 def parse_cli_flags(args):
     """Parse settings flags at the front of args. Returns (values, sources, rest);
     parsing stops at the first argument that is not a flag, so free text after
@@ -452,6 +460,8 @@ def parse_cli_flags(args):
         i += 1
         name, eq, inline = arg.partition("=")
         if name in ("--claude", "--copilot"):
+            if eq:
+                raise RuntimeError("%s takes no value; use --harness %s" % (name, name[2:]))
             values["harness"], sources["harness"] = name[2:], name
             continue
         entry = by_flag.get(name)
@@ -460,12 +470,16 @@ def parse_cli_flags(args):
             if entry is None or entry["type"] != "bool":
                 entry = None
             else:
+                if eq:
+                    raise RuntimeError(bool_flag_takes_no_value(entry))
                 values[entry["key"]], sources[entry["key"]] = False, name
                 continue
         if entry is None:
             raise RuntimeError("unknown flag %s" % arg)
         key, kind = entry["key"], entry["type"]
         if kind == "bool":
+            if eq:   # --x=false must never turn x on
+                raise RuntimeError(bool_flag_takes_no_value(entry))
             values[key], sources[key] = True, name
             continue
         if eq:
@@ -3974,5 +3988,21 @@ def main(argv):
     return 0
 
 
+def cli_main(argv):
+    """main() for the command line: a settings or config error is one stderr line
+    and exit 1, never a traceback. Hooks keep their own error handling."""
+    try:
+        cmd = parse_cli_flags(argv[1:])[2][:1]
+    except RuntimeError:
+        cmd = []   # main() reports a bad flag itself
+    if cmd in (["hook"], ["hook-auto"]):
+        return main(argv)
+    try:
+        return main(argv)
+    except RuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(cli_main(sys.argv))

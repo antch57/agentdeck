@@ -305,6 +305,13 @@ flag or the settings key:
 | `AGENTDECK_NOTIFIER_APP` | `--notifier-app`, or the `notifier_app` key |
 <!-- upgrading-table:end -->
 
+Settings files are now checked strictly: a true/false setting must be a JSON
+boolean, not a string. `"autopilot": "false"` stops the run with
+`invalid autopilot false from global ~/.agentdeck/agentdeck.settings.json:
+expected true or false`; write `"autopilot": false`. On the command line a
+boolean flag takes no value: use `--autopilot` or `--no-autopilot`, not
+`--autopilot=false`.
+
 ## Choose a personality
 
 A personality is voice and tone only: how AgentDeck talks, not what it does.
