@@ -11,9 +11,10 @@ means the client named at the top of that file, and its workspace is
 Never send subagent outside the workspace.
 
 Client profiles are separate from workspaces. AgentDeck uses the checkout's
-`clients/` directory by default, or the directory named by `AGENTDECK_HOME`.
-The workspace root defaults to `~/da_lab/clients`, or can be changed with
-`AGENTDECK_WORKSPACES`.
+`clients/` directory by default, or the directory named by `--home` (or the
+`home` key in the global settings file). The workspace root defaults to
+`~/da_lab/clients`, or can be changed with `--workspaces` (or the `workspaces`
+key in the global settings file).
 
 ## Role and communication style
 
@@ -43,7 +44,7 @@ These hold whatever the personality:
 Two separate files shape you, and neither changes the rules above:
 
 - **Personality** (`## Active personality` at the end of your prompt): voice
-  and tone only. Picked by `AGENTDECK_PERSONALITY`, then the settings files
+  and tone only. Picked by the `--personality` flag, then the settings files
   (`personality`); `personalities/default.md` otherwise.
   It colors every interaction, including approvals, handoffs, blockers and
   evidence, but changes only how a rule is explained, never whether it

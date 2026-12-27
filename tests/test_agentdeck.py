@@ -4186,6 +4186,16 @@ class DocsParityTest(unittest.TestCase):
             for name in agentdeck.RETIRED_ENV:
                 self.assertFalse(name in text, "%s mentions %s" % (doc, name))
 
+    def test_agent_instructions_name_no_retired_variable(self):
+        # AGENTS.md is generated and git-ignored; check it only where it exists.
+        for doc in ("AGENTDECK.md", "AGENTS.md"):
+            path = HERE.parent / doc
+            if not path.exists():
+                continue
+            text = path.read_text()
+            for name in agentdeck.RETIRED_ENV:
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
+
     def test_internal_log_variables_stay_undocumented(self):
         for doc in ("README.md", "DESIGN.md"):
             text = (HERE.parent / doc).read_text()
