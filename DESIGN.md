@@ -309,8 +309,9 @@ interface to the subagent, not a worker he watches.
 AgentDeck finds a client's workspace by name (override with `workspace` in
 `agentdeck.json`), reads specs from every project's repos, and lets subagent
 write only in that workspace's worktrees and OpenSpec change folders.
-Client workspaces are configurable through `AGENTDECK_WORKSPACES` or
-`.agentdeck/config.json`; no repository or organization paths are built in.
+Client workspaces are configurable through the `workspaces` setting (now
+`--workspaces` or the global settings file, see "Update 2026-12-27"); no
+repository or organization paths are built in.
 
 ## Update 2026-12-16: agentdeck starts in the client workspace
 
@@ -548,7 +549,7 @@ code line together.
 - One file name everywhere: agentdeck.settings.json. Layers, strongest
   first: the client's workspace and each folder above it up to home; the
   client profile folder's own file (workspace, connectors, and any setting);
-  the global ~/.agentdeck/agentdeck.settings.json (or AGENTDECK_CONFIG);
+  the global ~/.agentdeck/agentdeck.settings.json (or `--config FILE`);
   BUILTIN_DEFAULTS in code. No compatibility names: one user, so a rename
   is just a rename. Plain
   values: strongest wins. models/plugins/skills: merged per entry. Merging
@@ -721,3 +722,27 @@ client-routing hook in the same home. This uses Copilot's supported user-level
 custom-agent discovery while keeping generated `.github/agents/*.agent.md`
 files out of tracked repositories. The tradeoff is that client-specific roles
 are available when launched by AgentDeck, not when Copilot is started manually.
+
+## Update 2026-12-27: settings are flags and files
+
+- One table, `SETTINGS_SCHEMA` in agentdeck.py (key, flag, type, default,
+  help, where a file may set it), drives flag parsing, validation, `config
+  <client>`, the settings part of `--help` and `agentdeck.py flags` (which
+  `bin/agentdeck` reads, so the launcher keeps no copy of the list). A test
+  fails when the README settings table or `--help` drifts from it.
+- Layers, strongest first: command-line flags (this run), the workspace and
+  folders above it, the profile file, the global file (`--config FILE`, else
+  ~/.agentdeck/agentdeck.settings.json), BUILTIN_DEFAULTS.
+- Flags go before the subcommand in agentdeck.py (free-text commands such as
+  `wait` and `note` stay safe) and anywhere after the client in
+  bin/agentdeck. They reach panes, the Claude hook command and the
+  `{agentdeck}` prompt placeholder through `cli_flags()`; Copilot's global
+  `hook-auto` carries none.
+- User-facing environment variables are retired (the six names in
+  `RETIRED_ENV`): one still set prints a pointer to its replacement and is
+  ignored. The README "Upgrading" table carries the same mapping, checked by
+  a test. Plumbing and test
+  variables stay internal and undocumented.
+- `home` and `workspaces` belong to the global file, `workspace` to the
+  profile; a nearer file that sets one is ignored with one warning, never an
+  error.

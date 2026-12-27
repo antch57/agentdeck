@@ -1,7 +1,11 @@
+import contextlib
+import io
 import json
+import re
 import time
 import os
 import subprocess
+import shlex
 import shutil
 import sys
 import tempfile
@@ -13,6 +17,18 @@ HERE = Path(__file__).resolve().parent
 AGENTDECK = HERE.parent / "agentdeck.py"
 sys.path.insert(0, str(HERE.parent))
 import agentdeck  # noqa: E402
+
+# Retired settings variables from the shell running the tests would add
+# warning lines to every command's stderr; RetiredEnvTest sets them on purpose.
+for _name in ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY", "AGENTDECK_HOME",
+              "AGENTDECK_WORKSPACES", "AGENTDECK_CONFIG", "AGENTDECK_NOTIFIER_APP"):
+    os.environ.pop(_name, None)
+
+
+def ad(*args):
+    """An agentdeck.py command line carrying the active settings flags (Base sets
+    --config and --workspaces), so subprocesses read the test's files."""
+    return [sys.executable, str(AGENTDECK), *agentdeck.cli_flags(), *args]
 
 
 def make_client(root):
@@ -37,9 +53,8 @@ def run_hook(root, payload, as_sent=False):
             and isinstance(inp, dict) and "subagent_type" not in inp):
         payload = dict(payload, tool_input=dict(inp, subagent_type="build"))
     env = dict(os.environ, AGENTDECK_ROOT=str(root), AGENTDECK_NOTIFY_LOG=str(Path(root) / "notify.log"),
-               AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"),
-               AGENTDECK_POPUP_LOG=str(Path(root) / "popup.log"))
-    p = subprocess.run([sys.executable, str(AGENTDECK), "hook", "acme"], input=json.dumps(payload),
+               AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"))
+    p = subprocess.run(ad("hook", "acme"), input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout
 
@@ -54,21 +69,34 @@ class Base(unittest.TestCase):
         os.environ["AGENTDECK_ROOT"] = str(self.root)
         self.global_config = self.root / "config.json"
         self.global_config.write_text("{}")
-        os.environ["AGENTDECK_CONFIG"] = str(self.global_config)
-        # Never let a test create workspaces under the real ~/da_lab/clients.
-        os.environ["AGENTDECK_WORKSPACES"] = str(self.root / "workspaces-home")
+        # The global file comes from --config, and never let a test create
+        # workspaces under the real ~/da_lab/clients. Subprocesses get the same
+        # flags through ad().
+        self.set_flags("--config", str(self.global_config),
+                       "--workspaces", str(self.root / "workspaces-home"))
+        # How those flags read in a command line, after any flags a test adds.
+        self.base_flags = agentdeck.cli_flags()
+        self.tail = "".join(" " + shlex.quote(a) for a in self.base_flags)
         os.environ["AGENTDECK_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
         os.environ["AGENTDECK_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
+
+    def set_flags(self, *args):
+        """Apply settings flags in-process on top of the active ones, until the test ends."""
+        override = agentdeck.cli_override(args)
+        override.__enter__()
+        self.addCleanup(override.__exit__, None, None, None)
+
+    def drop_flag(self, key):
+        """Forget one active flag (restored when the test ends)."""
+        self.set_flags()
+        agentdeck.CLI["values"].pop(key, None)
+        agentdeck.CLI["sources"].pop(key, None)
 
     def tearDown(self):
         self.tmp.cleanup()
         os.environ.pop("AGENTDECK_ROOT", None)
-        os.environ.pop("AGENTDECK_CONFIG", None)
-        os.environ.pop("AGENTDECK_HOME", None)
         os.environ.pop("AGENTDECK_NOTIFY_LOG", None)
         os.environ.pop("AGENTDECK_DESKTOP_LOG", None)
-        os.environ.pop("AGENTDECK_POPUP_LOG", None)
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
 
 
 class CliTest(unittest.TestCase):
@@ -601,8 +629,9 @@ class ClaudeSessionTest(Base):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
-                   AGENTDECK_POPUP_LOG=str(self.root / "popup.log"))
-        env.pop("AGENTDECK_HARNESS", None)
+                   # A plugin hook line carries no flags: point the global file
+                   # at an empty temporary home instead of the real one.
+                   HOME=str(self.root / "home"))
         p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
                            text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -914,7 +943,7 @@ class StackingTest(Base):
         cfg = json.loads((self.client / "agentdeck.settings.json").read_text())
         del cfg["workspace"]
         (self.client / "agentdeck.settings.json").write_text(json.dumps(cfg))
-        os.environ.pop("AGENTDECK_WORKSPACES")  # only computes the path; creates nothing
+        self.drop_flag("workspaces")  # only computes the path; creates nothing
         self.assertEqual(agentdeck.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
@@ -924,11 +953,7 @@ class NewClientTest(Base):
         self.global_config.write_text(json.dumps({"harness": "copilot"}))
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
-        os.environ["AGENTDECK_WORKSPACES"] = str(self.ws_home)
-
-    def tearDown(self):
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
-        super().tearDown()
+        self.set_flags("--workspaces", str(self.ws_home))
 
     def test_new_copilot_client_writes_no_harness_files_into_the_workspace(self):
         agentdeck.init_client("acme2")
@@ -944,20 +969,20 @@ class NewClientTest(Base):
 
     def test_profiles_can_live_outside_the_repository(self):
         profiles = self.root / "profiles"
-        os.environ["AGENTDECK_HOME"] = str(profiles)
+        self.set_flags("--home", str(profiles))
         agentdeck.init_client("portable")
         self.assertTrue((profiles / "portable" / "agentdeck.settings.json").exists())
         self.assertIn("portable", agentdeck.clients())
         self.assertEqual(agentdeck.client_dir("portable"), profiles / "portable")
 
-    def test_paths_can_come_from_agentdeck_config(self):
+    def test_paths_can_come_from_the_config_file(self):
         profiles = self.root / "configured-profiles"
         workspaces = self.root / "configured-workspaces"
         config = self.root / "settings" / "config.json"
         config.parent.mkdir()
         config.write_text(json.dumps({"home": str(profiles), "workspaces": str(workspaces)}))
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
-        os.environ["AGENTDECK_CONFIG"] = str(config)
+        self.drop_flag("workspaces")
+        self.set_flags("--config", str(config))
         self.assertEqual(agentdeck.profiles_home(), profiles)
         self.assertEqual(agentdeck.workspaces_home(), str(workspaces))
         agentdeck.init_client("configured")
@@ -1080,13 +1105,10 @@ class NewClientTest(Base):
     def test_personality_can_be_selected_from_a_custom_file(self):
         personality = self.root / "custom.md"
         personality.write_text("Be curious, relaxed, and concise.")
-        os.environ["AGENTDECK_PERSONALITY"] = str(personality)
-        try:
+        with agentdeck.cli_override(["--personality", str(personality)]):
             self.assertEqual(agentdeck.personality_text(), "Be curious, relaxed, and concise.")
             agents = json.loads(agentdeck.agents_json("acme"))
             self.assertIn("Be curious, relaxed, and concise.", agents["research"]["prompt"])
-        finally:
-            os.environ.pop("AGENTDECK_PERSONALITY", None)
 
     def test_custom_harness_command_uses_safe_template_arguments(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({
@@ -1668,7 +1690,7 @@ class DesktopTest(Base):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"))
-        p = subprocess.run([sys.executable, str(AGENTDECK), "wait", "acme", "approve", "the", "push"],
+        p = subprocess.run(ad("wait", "acme", "approve", "the", "push"),
                            capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("approve the push", (self.root / "desktop.log").read_text())
@@ -1708,11 +1730,16 @@ class DesktopTest(Base):
         app = self.root / "AgentDeck.app" / "Contents" / "MacOS"
         app.mkdir(parents=True)
         (app / "terminal-notifier").write_text("")
-        os.environ["AGENTDECK_NOTIFIER_APP"] = str(self.root / "AgentDeck.app")
-        try:
-            self.assertEqual(agentdeck.find_notifier(), str(app / "terminal-notifier"))
-        finally:
-            del os.environ["AGENTDECK_NOTIFIER_APP"]
+        self.global_config.write_text(json.dumps({"notifier_app": str(self.root / "AgentDeck.app")}))
+        self.assertEqual(agentdeck.find_notifier("acme"), str(app / "terminal-notifier"))
+
+    def test_notifier_app_flag_wins_over_the_file(self):
+        app = self.root / "Flag.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "terminal-notifier").write_text("")
+        self.global_config.write_text(json.dumps({"notifier_app": str(self.root / "missing.app")}))
+        with agentdeck.cli_override(["--notifier-app", str(self.root / "Flag.app")]):
+            self.assertEqual(agentdeck.find_notifier("acme"), str(app / "terminal-notifier"))
 
     def test_plain_notification_without_the_tool(self):
         cmd = agentdeck.desktop_cmd("acme", "alpha's done", None)
@@ -1767,7 +1794,7 @@ class UpdateTest(Base):
         self.assertGreater(icns.stat().st_size, 0)
 
     def test_desktop_command_from_the_shell(self):
-        p = subprocess.run([sys.executable, str(AGENTDECK), "desktop", "update", "update failed: tests"],
+        p = subprocess.run(ad("desktop", "update", "update failed: tests"),
                            env=dict(os.environ, AGENTDECK_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
         self.assertEqual(p.returncode, 0)
         self.assertIn("AgentDeck: update | update failed: tests", (self.root / "d.log").read_text())
@@ -2006,7 +2033,7 @@ class TeamsTest(Base):
         for a in agents.values():
             self.assertTrue(a["description"])
             self.assertIn("RESULT:", a["prompt"])        # shared subagent rules are included
-            self.assertIn("agentdeck.py feedback", a["prompt"])
+            self.assertIn("agentdeck.py%s feedback" % self.tail, a["prompt"])
         self.assertIn("Edit", agents["review"]["disallowedTools"])
         self.assertNotIn("disallowedTools", agents["build"])
 
@@ -2098,7 +2125,7 @@ class LedgerTest(Base):
         hooks = agentdeck.profile_hooks("acme")
         self.assertEqual(set(hooks), {"PreToolUse", "PostToolUse", "SubagentStart",
                                       "SubagentStop", "SessionStart", "UserPromptSubmit"})
-        command = "python3 %s hook acme" % Path(agentdeck.__file__).resolve()
+        command = "python3 %s%s hook acme" % (Path(agentdeck.__file__).resolve(), self.tail)
         for event, groups in hooks.items():
             self.assertTrue(groups, event)
             for group in groups:
@@ -2325,7 +2352,7 @@ class FeedbackTest(Base):
         agentdeck.add_feedback("acme", "delta", "bravo", "real issue")
         agentdeck.settle_feedback("acme", "1", "note", "keep this lesson")
         self.assertIn("taught note: keep this lesson", "\n".join(
-            subprocess.check_output([sys.executable, str(HERE.parent / "agentdeck.py"), "feedback_items", "acme", "--all"], text=True).splitlines()))
+            subprocess.check_output(ad("feedback_items", "acme", "--all"), text=True).splitlines()))
 
     def test_corrupt_feedback_events_are_ignored(self):
         f = agentdeck.feedback_file("acme")
@@ -2785,7 +2812,7 @@ class UsageDashboardTest(UsageBase):
 
     def cli(self, *args):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), COLUMNS="100")
-        return subprocess.run([sys.executable, str(AGENTDECK), "usage", "acme"] + list(args),
+        return subprocess.run(ad("usage", "acme", *args),
                               capture_output=True, text=True, env=env)
 
     def test_row_format(self):
@@ -2952,9 +2979,11 @@ class UsagePaneTest(unittest.TestCase):
                             'case "$*" in\n'
                             '  *list-sessions*) echo old; echo new ;;\n'
                             '  *"display -p -t old:1.5"*) exit 1 ;;\n'
+                            '  *"show-options -v -t old @agentdeck_flags"*) echo "--harness copilot" ;;\n'
                             'esac\nexit 0\n' % log)
             fake.chmod(0o755)
-            script = 'say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+            script = ('say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+                      + '\necho "after: $AGENTDECK"\n')
             env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]))
             p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -2964,6 +2993,10 @@ class UsagePaneTest(unittest.TestCase):
         self.assertFalse(any("respawn-pane -k -t old:1.5" in c for c in calls), calls)
         self.assertTrue(any("respawn-pane -k -t new:1.5" in c and "usage new" in c for c in calls), calls)
         self.assertFalse(any("split-window" in c and "new:" in c for c in calls), calls)
+        # Each window keeps the flags it was launched with.
+        self.assertIn("-L agentdeck respawn-pane -k -t old:1.2 python3 /x/agentdeck.py --harness copilot sub_agents old", calls)
+        self.assertIn("-L agentdeck respawn-pane -k -t new:1.2 python3 /x/agentdeck.py sub_agents new", calls)
+        self.assertIn("after: python3 /x/agentdeck.py", p.stdout)
 
     def test_scripts_parse(self):
         p = subprocess.run(["bash", "-n", str(HERE.parent / "bin" / "agentdeck"),
@@ -2996,17 +3029,18 @@ class LauncherNoSessionTest(Base):
             "PATH": "%s:%s" % (self.stub_dir, os.environ.get("PATH", "")),
             "TMUX_STUB_LOG": str(self.tmux_log),
             "AGENTDECK_ROOT": str(self.root),
-            "AGENTDECK_HOME": str(self.root / "clients"),
-            "AGENTDECK_WORKSPACES": str(self.root / "ws-home"),
-            "AGENTDECK_CONFIG": str(self.global_config),
             "AGENTDECK_UPDATE_STAMP": str(stamp),
             "COPILOT_HOME": str(self.root / "copilot-home"),
             "TERM": "dumb",
         })
 
+    def launcher_flags(self):
+        """Isolating flags every launch gets, after the test's own."""
+        return ["--config", str(self.global_config), "--workspaces", str(self.root / "ws-home")]
+
     def run_launcher(self, *args):
         launcher = HERE.parent / "bin" / "agentdeck"
-        return subprocess.run([str(launcher), "acme", *args], capture_output=True, text=True,
+        return subprocess.run([str(launcher), "acme", *args, *self.launcher_flags()], capture_output=True, text=True,
                               env=self.env, stdin=subprocess.DEVNULL, timeout=60, check=False)
 
     def new_session_lines(self):
@@ -3035,16 +3069,42 @@ class LauncherNoSessionTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         log = self.tmux_log.read_text()
         start = self.new_session_lines()[0]
-        self.assertIn("AGENTDECK_HARNESS=copilot", start)
+        tail = "".join(" " + shlex.quote(a) for a in self.launcher_flags())
+        self.assertIn("agentdeck.py --harness copilot%s launch-head acme" % tail, start)
+        self.assertNotIn("AGENTDECK_HARNESS", log)
         self.assertTrue(start.rstrip().endswith("--fresh"), start)
         panes = [l for l in log.splitlines() if " split-window " in " %s " % l]
-        self.assertTrue(panes and all("AGENTDECK_HARNESS=copilot" in l for l in panes), log)
+        self.assertTrue(panes and all("agentdeck.py --harness copilot " in l for l in panes), log)
+        self.assertTrue(any("agentdeck.py --harness copilot%s sub_agents acme" % tail in l for l in panes), log)
         self.assertIn("@agentdeck_harness copilot", log)
+        self.assertIn("@agentdeck_flags --harness copilot", log)
 
     def test_short_harness_flags(self):
         p = self.run_launcher("--claude", "restart")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("AGENTDECK_HARNESS=claude", self.new_session_lines()[0])
+        self.assertIn("agentdeck.py --claude --config ", self.new_session_lines()[0])
+        self.assertIn(" launch-head acme", self.new_session_lines()[0])
+
+    def test_any_settings_flag_reaches_every_pane(self):
+        p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
+                              "--notifier-app=My App")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.tmux_log.read_text()
+        lines = [l for l in log.splitlines() if " split-window " in " %s " % l or " new-session " in " %s " % l]
+        self.assertTrue(lines, log)
+        for line in lines:
+            self.assertIn("--model design=opus --no-autopilot --notifier-app=My\\ App ", line)
+
+    def test_flags_reach_a_subcommand(self):
+        p = self.run_launcher("harness", "--copilot")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "copilot")
+
+    def test_bad_flag_value_is_refused(self):
+        p = self.run_launcher("--quiet-minutes", "soon")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("invalid quiet_minutes soon from --quiet-minutes", p.stderr)
+        self.assertEqual(self.new_session_lines(), [])
 
     def test_bad_harness_name_is_refused(self):
         p = self.run_launcher("--harness", "rm -rf")
@@ -3054,16 +3114,12 @@ class LauncherNoSessionTest(Base):
 
 
 class HarnessFlagTest(Base):
-    def tearDown(self):
-        os.environ.pop("AGENTDECK_HARNESS", None)
-        super().tearDown()
-
     def test_flag_wins_over_the_settings_for_this_launch(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
-        os.environ["AGENTDECK_HARNESS"] = "copilot"
-        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
-        row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
-        self.assertEqual(row[1:], ("copilot", "--harness (AGENTDECK_HARNESS)"))
+        with agentdeck.cli_override(["--harness", "copilot"]):
+            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+            row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
+        self.assertEqual(row[1:], ("copilot", "--harness"))
 
     def test_settings_apply_without_the_flag(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
@@ -3071,8 +3127,8 @@ class HarnessFlagTest(Base):
 
     def test_new_client_takes_the_flags_harness(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
-        os.environ["AGENTDECK_HARNESS"] = "copilot"
-        agentdeck.init_client("fresh")
+        with agentdeck.cli_override(["--copilot"]):
+            agentdeck.init_client("fresh")
         self.assertFalse((self.root / "clients" / "fresh" / ".claude").exists())
         profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
         self.assertEqual(profile["harness"], "copilot")
@@ -3129,7 +3185,7 @@ class StablePathTest(Base):
     def test_hooks_permission_and_prompts_use_the_stable_path(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
         ws_home = self.root / "workspaces"
-        os.environ["AGENTDECK_WORKSPACES"] = str(ws_home)
+        self.set_flags("--workspaces", str(ws_home))
         with patch.object(agentdeck, "agentdeck_script", return_value=self.STABLE):
             self.assert_stable(json.dumps(agentdeck.profile_hooks("acme")))
             home = self.root / "copilot-home"
@@ -3161,7 +3217,7 @@ class StablePathTest(Base):
 class ThreadCliTest(Base):
     def run_cli(self, *args):
         return subprocess.run(
-            [sys.executable, str(AGENTDECK), *args],
+            ad(*args),
             capture_output=True,
             text=True,
             check=False,
@@ -3302,10 +3358,10 @@ class ClientConfigTest(Base):
         with self.assertRaisesRegex(RuntimeError, "unknown role.*biuld"):
             agentdeck.agents_json("acme")
         self.set_profile(models={"build": 5})
-        with self.assertRaisesRegex(RuntimeError, "build must be a model name"):
+        with self.assertRaisesRegex(RuntimeError, "invalid models.build 5 from acme profile: expected a model name"):
             agentdeck.agents_json("acme")
         self.set_profile(models={}, skills={"pdf": "maybe"})
-        with self.assertRaisesRegex(RuntimeError, "pdf must be one of"):
+        with self.assertRaisesRegex(RuntimeError, "invalid skills.pdf maybe from acme profile: expected one of"):
             agentdeck.launch_settings("acme")
 
     def test_launch_settings_layer_client_choices_over_its_claude_settings(self):
@@ -3435,16 +3491,467 @@ class ClientConfigTest(Base):
         self.assertEqual(models["review"], "inherit")
         self.assertEqual(models["design"], "opus")
 
-    def test_client_personality_beats_global_but_not_env(self):
+    def test_client_personality_beats_global_but_not_the_flag(self):
         self.global_config.write_text(json.dumps({"personality": "playful"}))
         self.set_profile(personality="focused")
         self.assertEqual(agentdeck.personality_name("acme"), "focused")
         self.assertEqual(agentdeck.personality_name(), "playful")
-        os.environ["AGENTDECK_PERSONALITY"] = "default"
-        try:
+        with agentdeck.cli_override(["--personality", "default"]):
             self.assertEqual(agentdeck.personality_name("acme"), "default")
+
+
+class SettingsFlagsTest(Base):
+    """Every schema setting is a flag; a flag beats every settings file."""
+
+    def set_profile(self, **extra):
+        data = json.loads((self.client / "agentdeck.settings.json").read_text())
+        data.update(extra)
+        (self.client / "agentdeck.settings.json").write_text(json.dumps(data))
+
+    def rows(self):
+        return {key: (value, source) for key, value, source in agentdeck.effective_config("acme")}
+
+    def run_cli(self, *args):
+        return subprocess.run(ad(*args),
+                              capture_output=True, text=True)
+
+    def test_every_schema_key_has_a_unique_flag(self):
+        keys = [e["key"] for e in agentdeck.SETTINGS_SCHEMA]
+        flags = [e["flag"] for e in agentdeck.SETTINGS_SCHEMA]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(len(flags), len(set(flags)))
+        for key in ("harness", "harness_command", "personality", "style", "quiet_minutes",
+                    "desktop_notifications", "notifier_app", "autopilot", "subagent_plugins",
+                    "models", "plugins", "skills", "home", "workspaces", "workspace"):
+            self.assertIn(key, keys)
+        for e in agentdeck.SETTINGS_SCHEMA:
+            if e["key"] in agentdeck.BUILTIN_DEFAULTS and not e["type"].startswith("map:"):
+                self.assertEqual(e["default"], agentdeck.BUILTIN_DEFAULTS[e["key"]], e["key"])
+
+    def test_a_flag_overrides_every_file(self):
+        self.global_config.write_text(json.dumps({"personality": "default"}))
+        self.set_profile(personality="calm")
+        self.assertEqual(agentdeck.personality_name("acme"), "calm")
+        with agentdeck.cli_override(["--personality", "terse"]):
+            self.assertEqual(agentdeck.personality_name("acme"), "terse")
+            self.assertEqual(self.rows()["personality"], ("terse", "--personality"))
+        self.assertEqual(agentdeck.personality_name("acme"), "calm")  # override is restored
+        out = self.run_cli("--personality", "terse", "config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("personality "))
+        self.assertEqual(line.split()[1:], ["terse", "--personality"])
+
+    def test_nearest_layer_wins_per_key(self):
+        self.global_config.write_text(json.dumps({"models": {"build": "sonnet"}}))
+        self.set_profile(models={"review": "opus"})
+        rows = self.rows()
+        self.assertEqual(rows["models.build"], ("sonnet", "global " + str(self.global_config)))
+        self.assertEqual(rows["models.review"], ("opus", "acme profile"))
+
+    def test_repeatable_object_flag(self):
+        self.global_config.write_text(json.dumps({"models": {"build": "sonnet", "qa": "haiku"}}))
+        with agentdeck.cli_override(["--model", "build=opus", "--model", "triage=haiku"]):
+            self.assertEqual(agentdeck.client_model("acme", "build"), "opus")
+            self.assertEqual(agentdeck.client_model("acme", "triage"), "haiku")
+            rows = self.rows()
+            self.assertEqual(rows["models.build"], ("opus", "--model"))
+            self.assertEqual(rows["models.qa"], ("haiku", "global " + str(self.global_config)))
+            self.assertEqual(rows["models.design"], ("opus", "built-in"))
+
+    def test_negated_boolean(self):
+        self.global_config.write_text(json.dumps({"autopilot": True}))
+        with agentdeck.cli_override(["--no-autopilot"]):
+            self.assertIs(agentdeck.setting("acme", "autopilot"), False)
+            self.assertEqual(self.rows()["autopilot"], (False, "--no-autopilot"))
+        with agentdeck.cli_override(["--autopilot"]):
+            self.assertIs(agentdeck.setting("acme", "autopilot"), True)
+
+    def test_harness_shortcuts_and_value_forms(self):
+        with agentdeck.cli_override(["--copilot"]):
+            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+        with agentdeck.cli_override(["--quiet-minutes=7", "--subagent-plugins", "a,b"]):
+            self.assertEqual(agentdeck.setting("acme", "quiet_minutes"), 7)
+            self.assertEqual(agentdeck.setting("acme", "subagent_plugins"), ["a", "b"])
+
+    def test_flags_stop_at_the_subcommand(self):
+        values, sources, rest = agentdeck.parse_cli_flags(
+            ["--style", "far", "note", "acme", "--personality", "x"])
+        self.assertEqual(values, {"style": "far"})
+        self.assertEqual(rest, ["note", "acme", "--personality", "x"])
+
+    def test_unknown_flag_and_missing_value_are_errors(self):
+        with self.assertRaisesRegex(RuntimeError, "unknown flag --nope"):
+            agentdeck.parse_cli_flags(["--nope"])
+        with self.assertRaisesRegex(RuntimeError, "--style needs a value"):
+            agentdeck.parse_cli_flags(["--style"])
+        out = self.run_cli("--nope", "clients")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("unknown flag --nope", out.stderr)
+
+    def test_boolean_flag_rejects_an_inline_value(self):
+        for arg in ("--autopilot=false", "--autopilot=true"):
+            with self.assertRaisesRegex(RuntimeError, "^--autopilot takes no value; use "
+                                        "--autopilot or --no-autopilot$"):
+                agentdeck.parse_cli_flags([arg, "clients"])
+            out = self.run_cli(arg, "clients")
+            self.assertEqual(out.returncode, 1)
+            self.assertEqual(out.stderr.strip().splitlines(),
+                             ["--autopilot takes no value; use --autopilot or --no-autopilot"])
+
+    def test_bad_config_file_is_one_line_not_a_traceback(self):
+        broken = self.root / "broken.json"
+        broken.write_text("{not json")
+        wrong = self.root / "wrong.json"
+        wrong.write_text(json.dumps({"autopilot": "false"}))
+        for path, expect in ((self.root / "missing.json", "invalid AgentDeck config"),
+                             (broken, "invalid AgentDeck config"),
+                             (wrong, "invalid autopilot false from global")):
+            out = subprocess.run([sys.executable, str(AGENTDECK), "--config", str(path),
+                                  "config", "acme"], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 1, out.stdout)
+            self.assertNotIn("Traceback", out.stderr)
+            lines = out.stderr.strip().splitlines()
+            self.assertEqual(len(lines), 1, out.stderr)
+            self.assertIn(expect, lines[0])
+
+    def test_flags_command_lists_every_flag(self):
+        out = self.run_cli("flags")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        listed = dict(line.split() for line in out.stdout.splitlines())
+        for e in agentdeck.SETTINGS_SCHEMA:
+            self.assertEqual(listed[e["flag"]], "none" if e["type"] == "bool" else "value")
+            if e["type"] == "bool":
+                self.assertEqual(listed["--no-" + e["flag"][2:]], "none")
+        self.assertEqual(listed["--claude"], "none")
+        self.assertEqual(listed["--copilot"], "none")
+
+    def test_help_after_flags_still_prints_help(self):
+        out = self.run_cli("--harness", "copilot", "--help")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_bad_number(self):
+        out = self.run_cli("--quiet-minutes", "soon", "clients")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(out.stderr.strip(),
+                         "invalid quiet_minutes soon from --quiet-minutes: expected a number")
+
+    def test_one_validation_function_for_flags_and_files(self):
+        check = agentdeck.validate_setting
+        self.assertEqual(check("quiet_minutes", "7", "--quiet-minutes"), 7)
+        self.assertEqual(check("quiet_minutes", 2.5, "acme profile"), 2.5)
+        self.assertEqual(check("subagent_plugins", "a,b", "--subagent-plugins"), ["a", "b"])
+        self.assertEqual(check("subagent_plugins", ["a"], "acme profile"), ["a"])
+        self.assertEqual(check("plugins", "x=on", "--plugin"), {"x": True})
+        self.assertEqual(check("plugins", {"x": False}, "acme profile"), {"x": False})
+        self.assertEqual(check("harness_command", ["my-ai", "{prompt}"], "acme profile"),
+                         ["my-ai", "{prompt}"])
+        cases = [
+            (("quiet_minutes", True, "acme profile"),
+             "invalid quiet_minutes true from acme profile: expected a number"),
+            (("autopilot", "yes", "g.json"), "invalid autopilot yes from g.json: expected true or false"),
+            (("style", 3, "acme profile"), "invalid style 3 from acme profile: expected text"),
+            (("subagent_plugins", [1], "acme profile"),
+             "invalid subagent_plugins [1] from acme profile: expected a list of names"),
+            (("models", "build", "--model"), "invalid models build from --model: expected NAME=VALUE"),
+            (("models", {"build": 5}, "acme profile"),
+             "invalid models.build 5 from acme profile: expected a model name"),
+            (("plugins", "x=maybe", "--plugin"), "invalid plugins.x maybe from --plugin: expected on or off"),
+            (("plugins", {"x": "on"}, "acme profile"),
+             "invalid plugins.x on from acme profile: expected true or false"),
+            (("plugins", [], "acme profile"), "invalid plugins [] from acme profile: expected an object"),
+            (("skills", "pdf=maybe", "--skill"),
+             "invalid skills.pdf maybe from --skill: expected one of " + ", ".join(agentdeck.SKILL_STATES)),
+        ]
+        for args, message in cases:
+            with self.assertRaises(RuntimeError) as caught:
+                check(*args)
+            self.assertEqual(str(caught.exception), message)
+
+    def test_bad_file_value_names_its_file(self):
+        self.global_config.write_text(json.dumps({"quiet_minutes": "soon"}))
+        with self.assertRaisesRegex(RuntimeError, re.escape(
+                "invalid quiet_minutes soon from global %s: expected a number" % self.global_config)):
+            agentdeck.setting("acme", "quiet_minutes")
+        self.global_config.write_text("{}")
+        self.set_profile(skills={"pdf": "maybe"})
+        with self.assertRaisesRegex(RuntimeError, "invalid skills.pdf maybe from acme profile: expected one of"):
+            agentdeck.launch_settings("acme")
+
+    def test_source_is_shown_for_a_global_value(self):
+        self.global_config.write_text(json.dumps({"quiet_minutes": 15}))
+        self.assertEqual(self.rows()["quiet_minutes"], (15, "global " + str(self.global_config)))
+        out = self.run_cli("config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("quiet_minutes "))
+        self.assertEqual(line.split(None, 2)[1:], ["15", "global " + str(self.global_config)])
+
+    def test_retired_notifier_variable_is_not_read(self):
+        env_app = self.root / "env.app" / "Contents" / "MacOS"
+        env_app.mkdir(parents=True)
+        (env_app / "terminal-notifier").write_text("")
+        file_app = self.root / "file.app"
+        self.global_config.write_text(json.dumps({"notifier_app": str(file_app)}))
+        saved = os.environ.get("AGENTDECK_NOTIFIER_APP")
+        os.environ["AGENTDECK_NOTIFIER_APP"] = str(self.root / "env.app")
+        try:
+            self.assertEqual(self.rows()["notifier_app"],
+                             (str(file_app), "global " + str(self.global_config)))
+            self.assertNotEqual(agentdeck.find_notifier("acme"), str(env_app / "terminal-notifier"))
+            out = subprocess.run(ad("config", "acme"),
+                                 capture_output=True, text=True, env=dict(os.environ))
         finally:
-            os.environ.pop("AGENTDECK_PERSONALITY")
+            if saved is None:
+                os.environ.pop("AGENTDECK_NOTIFIER_APP", None)
+            else:
+                os.environ["AGENTDECK_NOTIFIER_APP"] = saved
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("notifier_app "))
+        self.assertEqual(line.split(None, 2)[1:], [str(file_app), "global " + str(self.global_config)])
+
+    def test_retired_harness_and_personality_variables_are_not_read(self):
+        saved = {k: os.environ.get(k) for k in ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY")}
+        os.environ["AGENTDECK_HARNESS"] = "copilot"
+        os.environ["AGENTDECK_PERSONALITY"] = "terse"
+        try:
+            self.assertEqual(self.rows()["harness"], ("claude", "built-in"))
+            self.assertEqual(self.rows()["personality"], ("default", "built-in"))
+            self.assertEqual(agentdeck.harness_name("acme"), "claude")
+            self.assertEqual(agentdeck.personality_name("acme"), "default")
+            agentdeck.init_client("fresh")
+            profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
+            self.assertEqual(profile["harness"], "claude")
+            out = subprocess.run(ad("config", "acme"),
+                                 capture_output=True, text=True, env=dict(os.environ))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = {l.split(None, 1)[0]: l.split(None, 2)[1:] for l in out.stdout.splitlines() if l.strip()}
+        self.assertEqual(rows["harness"], ["claude", "built-in"])
+        self.assertEqual(rows["personality"], ["default", "built-in"])
+
+    def config_rows(self, out):
+        return {l.split(None, 1)[0]: l.split(None, 2)[1:] for l in out.stdout.splitlines() if l.strip()}
+
+    def test_retired_location_variables_are_not_read(self):
+        env_config = self.root / "env-config.json"
+        env_config.write_text(json.dumps({"quiet_minutes": 99}))
+        home, workspaces = self.root / "global-home", self.root / "global-workspaces"
+        self.global_config.write_text(json.dumps({"home": str(home), "workspaces": str(workspaces)}))
+        self.drop_flag("workspaces")
+        retired = {"AGENTDECK_HOME": str(self.root / "env-home"),
+                   "AGENTDECK_WORKSPACES": str(self.root / "env-workspaces"),
+                   "AGENTDECK_CONFIG": str(env_config)}
+        with patch.dict(os.environ, retired):
+            rows = self.rows()
+            self.assertEqual(agentdeck.profiles_home(), home)
+            self.assertEqual(agentdeck.workspaces_home(), str(workspaces))
+            out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=dict(os.environ))
+        source = "global " + str(self.global_config)
+        self.assertEqual(rows["home"], (str(home), source))
+        self.assertEqual(rows["workspaces"], (str(workspaces), source))
+        self.assertEqual(rows["quiet_minutes"], (10, "built-in"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        cli = self.config_rows(out)
+        self.assertEqual(cli["home"], [str(home), source])
+        self.assertEqual(cli["workspaces"], [str(workspaces), source])
+        self.assertEqual(cli["quiet_minutes"], ["10", "built-in"])
+
+    def test_config_file_comes_from_the_flag(self):
+        other = self.root / "other" / "settings.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"quiet_minutes": 7}))
+        self.set_flags("--config", str(other))
+        self.assertEqual(self.rows()["quiet_minutes"], (7, "global " + str(other)))
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--config", str(other), "config", "acme"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.config_rows(out)["quiet_minutes"], ["7", "global " + str(other)])
+
+    def test_local_file_sets_home(self):
+        local = self.root / "ws" / "agentdeck.settings.json"
+        local.write_text(json.dumps({"home": "/tmp/x"}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, cwd=str(local.parent))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "home", which is ignored there; only the global file or --home sets it'
+            % local])
+        self.assertEqual(self.config_rows(out)["home"], ["(unset)", "built-in"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.rows()["home"], ("(unset)", "built-in"))
+            self.assertEqual(agentdeck.profiles_home(), self.root / "clients")
+
+    def test_local_file_sets_workspace(self):
+        local = self.root / "ws" / "agentdeck.settings.json"
+        local.write_text(json.dumps({"workspace": "/tmp/w", "quiet_minutes": 3}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "workspace", which is ignored there; only the client profile or '
+            '--workspace sets it' % local])
+        rows = self.config_rows(out)
+        self.assertEqual(rows["workspace"], [str(self.root / "ws"), "acme profile"])
+        self.assertEqual(rows["quiet_minutes"], ["3", str(local)])
+
+    def test_profile_file_sets_workspaces(self):
+        self.drop_flag("workspaces")
+        self.set_profile(workspaces=str(self.root / "y"))
+        self.global_config.write_text(json.dumps({"workspaces": str(self.root / "g")}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        profile = self.client / "agentdeck.settings.json"
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "workspaces", which is ignored there; only the global file or '
+            '--workspaces sets it' % profile])
+        source = "global " + str(self.global_config)
+        self.assertEqual(self.config_rows(out)["workspaces"], [str(self.root / "g"), source])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.rows()["workspaces"], (str(self.root / "g"), source))
+            self.assertEqual(agentdeck.workspaces_home(), str(self.root / "g"))
+            self.rows()
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+
+    def test_config_lists_every_schema_key(self):
+        self.drop_flag("workspaces")
+        rows = self.rows()
+        self.assertEqual(rows["config"], (str(self.global_config), "--config"))
+        for e in agentdeck.SETTINGS_SCHEMA:
+            key = e["key"]
+            if e["type"].startswith("map:"):
+                self.assertTrue(key in rows or any(r.startswith(key + ".") for r in rows), key)
+            else:
+                self.assertIn(key, rows)
+        for key in ("harness_command", "notifier_app", "home", "workspaces"):
+            self.assertEqual(rows[key], ("(unset)", "built-in"), key)
+        self.assertEqual(rows["workspace"], (str(self.root / "ws"), "acme profile"))
+        self.assertEqual(rows["skills"], ("(unset)", "built-in"))
+        with agentdeck.cli_override(["--notifier-app", "Alerter", "--skill", "pdf=off"]):
+            rows = self.rows()
+            self.assertEqual(rows["notifier_app"], ("Alerter", "--notifier-app"))
+            self.assertEqual(rows["skills.pdf"], ("off", "--skill"))
+            self.assertNotIn("skills", rows)
+
+
+class FlagsReachSubprocessesTest(Base):
+    """Active settings flags ride along on hook commands and sub-agent prompts."""
+
+    def test_cli_flags_round_trip(self):
+        self.assertEqual(agentdeck.cli_flags(), ["--config", str(self.global_config),
+                                                 "--workspaces", str(self.root / "workspaces-home")])
+        args = ["--copilot", "--model", "design=opus", "--model", "build=haiku", "--no-autopilot",
+                "--quiet-minutes", "15", "--subagent-plugins", "a,b", "--plugin", "x@m=off",
+                "--harness-command", "my harness --fast"]
+        with agentdeck.cli_override(args):
+            flags = agentdeck.cli_flags()
+            self.assertIn("--harness", flags)
+            self.assertEqual(flags[flags.index("--harness") + 1], "copilot")
+            self.assertIn("--no-autopilot", flags)
+            values, sources, rest = agentdeck.parse_cli_flags(flags)
+            self.assertEqual(rest, [])
+            self.assertEqual(values, agentdeck.CLI["values"])
+
+    def test_hook_command_carries_the_flags(self):
+        script = agentdeck.agentdeck_script()
+        with agentdeck.cli_override(["--harness", "copilot", "--personality", "two words"]):
+            hooks = agentdeck.profile_hooks("acme")
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(command, "python3 %s --harness copilot --personality 'two words'%s hook acme"
+                         % (script, self.tail))
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(hooks["PreToolUse"][0]))
+
+    def test_old_hook_text_still_matches(self):
+        old = {"hooks": [{"type": "command", "command": "python3 /old/agentdeck.py hook acme"}]}
+        new = {"hooks": [{"type": "command",
+                          "command": "python3 /old/agentdeck.py --harness copilot --model design=opus hook acme"}]}
+        mine = {"hooks": [{"type": "command", "command": "python3 /x/other.py hook acme"}]}
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(old))
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(new))
+        self.assertFalse(agentdeck.is_agentdeck_hook_group(mine))
+
+    def test_reinstalling_hooks_replaces_the_old_group(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+            "SessionStart": [{"hooks": [{"type": "command", "command": "python3 /old/agentdeck.py hook acme"}]}],
+        }}))
+        with agentdeck.cli_override(["--model", "design=opus"]):
+            data = json.loads(Path(agentdeck.launch_settings("acme")).read_text())
+            self.assertEqual(data["hooks"], agentdeck.profile_hooks("acme"))
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+        self.assertIn("--model design=opus%s hook acme" % self.tail,
+                      data["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+
+    def test_agentdeck_placeholder_carries_the_flags(self):
+        script = str(agentdeck.agentdeck_script())
+        with agentdeck.cli_override(["--harness", "copilot"]):
+            agents = json.loads(agentdeck.agents_json("acme"))
+        self.assertIn("python3 %s --harness copilot%s feedback acme" % (script, self.tail),
+                      agents["build"]["prompt"])
+        agents = json.loads(agentdeck.agents_json("acme"))
+        self.assertIn("python3 %s%s feedback acme" % (script, self.tail), agents["build"]["prompt"])
+
+
+class RetiredEnvTest(Base):
+    """A retired AGENTDECK_* variable still set gets one pointer line and no effect."""
+
+    RETIRED = ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY", "AGENTDECK_HOME",
+               "AGENTDECK_WORKSPACES", "AGENTDECK_CONFIG", "AGENTDECK_NOTIFIER_APP")
+
+    def test_an_old_environment_variable_is_ignored_with_a_pointer(self):
+        env = dict(os.environ, AGENTDECK_HARNESS="copilot")
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.splitlines()
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn("AGENTDECK_HARNESS", lines[0])
+        self.assertIn("--harness", lines[0])
+        self.assertIn('"harness" key', lines[0])
+        harness = next(l for l in out.stdout.splitlines() if l.startswith("harness "))
+        self.assertEqual(harness.split(None, 2)[1:], ["claude", "built-in"])
+
+    def test_every_retired_name_has_a_replacement(self):
+        self.assertEqual(sorted(agentdeck.RETIRED_ENV), sorted(self.RETIRED))
+        for name, key in agentdeck.RETIRED_ENV.items():
+            self.assertIn(key, agentdeck.SCHEMA_BY_KEY, name)
+            line = agentdeck.retired_env_line(name)
+            self.assertIn(name, line)
+            self.assertIn(agentdeck.SCHEMA_BY_KEY[key]["flag"], line)
+
+    def test_each_set_variable_gets_one_line(self):
+        env = dict(os.environ, **{name: "/tmp/x" for name in self.RETIRED})
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.splitlines()
+        self.assertEqual(len(lines), len(self.RETIRED), out.stderr)
+        for name in self.RETIRED:
+            self.assertEqual(sum(name + " " in l for l in lines), 1, name)
+        self.assertIn('"home" key in the global file', out.stderr)
+        self.assertIn("use --config", out.stderr)
+
+    def test_unset_variables_print_nothing(self):
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, "")
+
+    def test_hooks_stay_quiet(self):
+        env = dict(os.environ, AGENTDECK_HARNESS="copilot")
+        payload = {"hook_event_name": "Stop", "session_id": "s1"}
+        for args in (("hook", "acme"), ("hook-auto",)):
+            out = subprocess.run(ad(*args), input=json.dumps(payload), capture_output=True,
+                                 text=True, env=env)
+            self.assertNotIn("AGENTDECK_HARNESS", out.stderr, args)
+
+    def test_launcher_warns_once(self):
+        home = self.root / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), AGENTDECK_HARNESS="copilot")
+        launcher = HERE.parent / "bin" / "agentdeck"
+        out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sum("AGENTDECK_HARNESS" in l for l in out.stderr.splitlines()), 1, out.stderr)
 
 
 class StyleSplitTest(Base):
@@ -3618,6 +4125,126 @@ class HarnessAgnosticSkillsTest(Base):
             {"harness": "other", "harness_command": ["other-cli", "{client}"]}))
         (self.root / "p.md").write_text("prompt")
         self.assertEqual(agentdeck.harness_command("acme", self.root / "p.md"), ["other-cli", "acme"])
+
+
+def table_rows(text, name):
+    """The body rows of the README table between <!-- name:start --> and
+    <!-- name:end -->, as lists of cells with backticks stripped."""
+    m = re.search(r"<!-- %s:start -->(.*?)<!-- %s:end -->" % (name, name), text, re.S)
+    if not m:
+        return None
+    rows = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line.startswith("|") or set(line) <= set("|- "):
+            continue
+        rows.append([c.strip().replace("`", "") for c in line.strip("|").split("|")])
+    return rows[1:]   # drop the header
+
+
+def settings_docs_drift(text, schema):
+    """Every way the README settings table disagrees with the schema, each
+    naming its key; empty when they match."""
+    rows = table_rows(text, "settings-table")
+    if rows is None:
+        return ["README has no settings-table block"]
+    by_key = {r[0]: r for r in rows}
+    problems = []
+    for e in schema:
+        row = by_key.get(e["key"])
+        if row is None:
+            problems.append("%s: no README row" % e["key"])
+            continue
+        flag = row[1]
+        if flag != agentdeck.flag_text(e):
+            problems.append("%s: README flag %r, schema %r" % (e["key"], flag, agentdeck.flag_text(e)))
+        if row[2] != agentdeck.scope_text(e):
+            problems.append("%s: README scope %r, schema %r" % (e["key"], row[2], agentdeck.scope_text(e)))
+        if row[-1] != agentdeck.doc_default(e):
+            problems.append("%s: README default %r, schema %r" % (e["key"], row[-1], agentdeck.doc_default(e)))
+    known = {e["key"] for e in schema}
+    problems += ["%s: README row for a key not in the schema" % k for k in by_key if k not in known]
+    return problems
+
+
+class DocsParityTest(unittest.TestCase):
+    """--help, the README settings table and its Upgrading table follow the schema."""
+
+    README = (HERE.parent / "README.md").read_text()
+
+    def test_readme_settings_table_matches_the_schema(self):
+        self.assertEqual(settings_docs_drift(self.README, agentdeck.SETTINGS_SCHEMA), [])
+
+    def test_drift_is_caught(self):
+        extra = {"key": "brand_new", "flag": "--brand-new", "type": "str", "default": None,
+                 "help": "a key nobody documented", "scope": "any"}
+        problems = settings_docs_drift(self.README, agentdeck.SETTINGS_SCHEMA + [extra])
+        self.assertEqual(problems, ["brand_new: no README row"])
+
+    def test_changed_default_is_caught(self):
+        schema = [dict(e) for e in agentdeck.SETTINGS_SCHEMA]
+        quiet = next(e for e in schema if e["key"] == "quiet_minutes")
+        quiet["default"] = 99
+        problems = settings_docs_drift(self.README, schema)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("quiet_minutes: README default"), problems)
+
+    def test_help_lists_every_setting(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        for e in agentdeck.SETTINGS_SCHEMA:
+            at = [i for i, l in enumerate(lines) if l.split()[:1] == [agentdeck.flag_text(e)]]
+            self.assertEqual(len(at), 1, e["key"])
+            entry = " ".join(lines[at[0]:at[0] + 2])   # flag and help, then key, scope, default
+            self.assertIn("[key %s;" % e["key"], entry)
+            self.assertIn("default: %s]" % agentdeck.doc_default(e), entry)
+        self.assertIn("--claude", out.stdout)
+        self.assertIn("--copilot", out.stdout)
+
+    def test_help_says_where_flags_go(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        text = " ".join(out.stdout.split())
+        self.assertIn("Running agentdeck.py directly, put them before the subcommand", text)
+        self.assertIn("never --x=false", text)
+
+    def test_readme_warns_about_string_booleans(self):
+        self.assertIn('`"autopilot": "false"` stops the run', " ".join(self.README.split()))
+
+    def test_upgrading_table_matches_the_retired_variables(self):
+        rows = table_rows(self.README, "upgrading-table")
+        self.assertIsNotNone(rows, "README has no upgrading-table block")
+        by_name = {r[0]: r for r in rows}
+        self.assertEqual(sorted(by_name), sorted(agentdeck.RETIRED_ENV))
+        for name, key in agentdeck.RETIRED_ENV.items():
+            self.assertIn(agentdeck.SCHEMA_BY_KEY[key]["flag"], by_name[name][1], name)
+            if agentdeck.SCHEMA_BY_KEY[key]["scope"] != "flag":
+                self.assertIn(key, by_name[name][1], name)
+
+    def test_docs_name_no_retired_variable_as_a_setting(self):
+        for doc in ("README.md", "DESIGN.md", "NEXT.md"):
+            text = (HERE.parent / doc).read_text()
+            if doc == "README.md":   # the Upgrading table names them on purpose
+                text = re.sub(r"<!-- upgrading-table:start -->.*?<!-- upgrading-table:end -->", "",
+                              text, flags=re.S)
+            for name in agentdeck.RETIRED_ENV:
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
+
+    def test_agent_instructions_name_no_retired_variable(self):
+        # AGENTS.md is generated and git-ignored; check it only where it exists.
+        for doc in ("AGENTDECK.md", "AGENTS.md"):
+            path = HERE.parent / doc
+            if not path.exists():
+                continue
+            text = path.read_text()
+            for name in agentdeck.RETIRED_ENV:
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
+
+    def test_internal_log_variables_stay_undocumented(self):
+        for doc in ("README.md", "DESIGN.md"):
+            text = (HERE.parent / doc).read_text()
+            for name in ("AGENTDECK_NOTIFY_LOG", "AGENTDECK_DESKTOP_LOG"):
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
 
 
 if __name__ == "__main__":

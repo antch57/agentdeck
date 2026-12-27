@@ -5,8 +5,9 @@
 # agentdeck <client> stop     close that client's agentdeck window
 # agentdeck <client> restart  close it and open it again (AgentDeck picks up his last chat)
 # agentdeck <client> fresh    close it and open it with a brand-new chat
-#   add --harness claude|copilot (or --claude, --copilot) to any of these to pick
-#   the harness for this launch, whatever the settings say
+#   add any settings flag (agentdeck --help lists them; --harness copilot, --claude,
+#   --model ROLE=NAME, ...) after the client to any of these: it wins over every
+#   settings file for this launch, and every pane and hook of the window gets it
 # agentdeck update            update AgentDeck's parts (also runs by itself once a week)
 # agentdeck                   list clients
 set -euo pipefail
@@ -22,25 +23,42 @@ TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
 if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ] || [ "$1" = "--version" ] || [ "$1" = "-V" ]; }; then
   exec python3 "$HOME_DIR/agentdeck.py" "$1"
 fi
-PROFILE_HOME="$($AGENTDECK profile-home)"
-WORKSPACES_HOME="$($AGENTDECK workspace-home)"
+# Retired AGENTDECK_* variables: warn once here, then drop them so the later
+# calls and the window's panes do not repeat it.
+for v in $(python3 "$HOME_DIR/agentdeck.py" retired-env); do unset "$v"; done
+# Direct calls go through ad, so flag values with spaces stay whole; tmux pane
+# commands use $AGENTDECK, which carries the same flags quoted as shell text.
+flags=()
+ad() { python3 "$HOME_DIR/agentdeck.py" ${flags[@]+"${flags[@]}"} "$@"; }
 
 if [ $# -eq 0 ]; then
+  PROFILE_HOME="$(ad profile-home)"
+  WORKSPACES_HOME="$(ad workspace-home)"
   echo "Clients (profiles in $PROFILE_HOME; workspaces in $WORKSPACES_HOME):"; $AGENTDECK clients | sed 's/^/  /'
   echo; echo "Start one with: agentdeck <client>"
   exit 0
 fi
 if [ "$1" = update ]; then exec "$HOME_DIR/bin/update"; fi
-if [ "$1" = personality ]; then exec $AGENTDECK personality "${@:2}"; fi
+if [ "$1" = personality ]; then exec python3 "$HOME_DIR/agentdeck.py" personality "${@:2}"; fi
 client="$1"; shift
-# --harness <name> / --claude / --copilot, anywhere after the client: this launch only.
+# Settings flags, anywhere after the client: this launch only. The names come
+# from `agentdeck.py flags`, so this script keeps no copy of the settings list.
+known=" $($AGENTDECK flags | sed 's/ /:/' | tr '\n' ' ')"
 args=()
 while [ $# -gt 0 ]; do
-  case "$1" in
-    --harness) [ $# -ge 2 ] || { echo "--harness needs a name: claude or copilot"; exit 1; }
-               harness="$2"; shift 2 ;;
-    --harness=*) harness="${1#--harness=}"; shift ;;
-    --claude|--copilot) harness="${1#--}"; shift ;;
+  name="${1%%=*}"
+  case "$known" in
+    *" $name:value "*)
+      if [ "$name" = "$1" ]; then
+        [ $# -ge 2 ] || { echo "$1 needs a value"; exit 1; }
+        flags+=("$1" "$2"); value="$2"; shift 2
+      else
+        flags+=("$1"); value="${1#*=}"; shift
+      fi
+      if [ "$name" = --harness ]; then harness="$value"; fi ;;
+    *" $name:none "*)
+      case "$1" in --claude|--copilot) harness="${1#--}" ;; esac
+      flags+=("$1"); shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -49,24 +67,30 @@ if [ -n "${harness:-}" ]; then
   case "$harness" in
     *[!a-z0-9-]*|"") echo "Unknown harness '$harness': use claude or copilot"; exit 1 ;;
   esac
-  export AGENTDECK_HARNESS="$harness"
-  # Every pane and the status line run through $AGENTDECK, so they all see it.
-  AGENTDECK="env AGENTDECK_HARNESS=$harness $AGENTDECK"
 fi
+pane_flags=""
+if [ ${#flags[@]} -gt 0 ]; then
+  ad flags >/dev/null   # check the values once, so a bad one stops here and not in every pane
+  pane_flags="$(printf '%q ' "${flags[@]}")"; pane_flags="${pane_flags% }"
+  # Every pane, the head and the status line run through $AGENTDECK, so they all get them.
+  AGENTDECK="$AGENTDECK $pane_flags"
+fi
+PROFILE_HOME="$(ad profile-home)"
+WORKSPACES_HOME="$(ad workspace-home)"
 cdir="$PROFILE_HOME/$client"
 if [ ! -f "$cdir/agentdeck.settings.json" ]; then
   ws="$WORKSPACES_HOME/$client"
   if [ ! -d "$ws" ]; then
     echo "No client '$client'. Make its folder first: mkdir -p $ws/projects"; exit 1
   fi
-  $AGENTDECK init "$client" >/dev/null
+  ad init "$client" >/dev/null
   echo "New client '$client': made a default profile (superpowers only, no connectors)."
   echo "Add connectors in $cdir/.mcp.json and agentdeck.settings.json when you need them."
 fi
 # Closing the window cuts off any sub-agents still out: say who, and ask first.
 confirm_close() {
   "${TM[@]}" has-session -t "=$client" 2>/dev/null || return 0
-  out="$($AGENTDECK out "$client" | paste -sd, - | sed 's/,/, /g')"
+  out="$(ad out "$client" | paste -sd, - | sed 's/,/, /g')"
   [ -z "$out" ] && return 0
   printf '%s still out and will be cut off. Close anyway? [y/N] ' "$out"
   read -r ans; [ "$ans" = y ] || [ "$ans" = Y ] || { echo "left it running"; exit 1; }
@@ -76,7 +100,7 @@ case "${1:-}" in
   restart) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null || true; shift ;;
   fresh) confirm_close; "${TM[@]}" kill-session -t "=$client" 2>/dev/null || true; shift; fresh=1 ;;
 esac
-if [ $# -gt 0 ]; then exec $AGENTDECK "$1" "$client" "${@:2}"; fi
+if [ $# -gt 0 ]; then exec python3 "$HOME_DIR/agentdeck.py" ${flags[@]+"${flags[@]}"} "$1" "$client" "${@:2}"; fi
 
 if [ -n "${harness:-}" ] && "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   running="$("${TM[@]}" show-options -v -t "$client" @agentdeck_harness 2>/dev/null || true)"
@@ -87,9 +111,9 @@ fi
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   # Start the agentdeck in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
-  $AGENTDECK mark-lost "$client"   # anyone still marked out from last time was cut off
-  ws="$($AGENTDECK workspace "$client")"
-  prompt="$($AGENTDECK prompt "$client")"
+  ad mark-lost "$client"   # anyone still marked out from last time was cut off
+  ws="$(ad workspace "$client")"
+  prompt="$(ad prompt "$client")"
   # The adapter starts the configured AI harness; Claude Code is the default.
   start="$AGENTDECK launch-head $client '$prompt'${fresh:+ --fresh}"
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
@@ -103,13 +127,14 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   "${TM[@]}" split-window -v -l 50% -t "$client:1.4" -c "$ws" "$AGENTDECK usage $client"
   "${TM[@]}" select-pane -t "$client:1.5" -T "Usage"
   "${TM[@]}" set -g @agentdeck "$HOME_DIR/agentdeck.py"
-  "${TM[@]}" set -t "$client" @agentdeck_harness "$($AGENTDECK harness "$client")"
+  "${TM[@]}" set -t "$client" @agentdeck_harness "$(ad harness "$client")"
+  "${TM[@]}" set -t "$client" @agentdeck_flags "$pane_flags"   # bin/update respawns panes with these
   "${TM[@]}" set -t "$client" status-left "#[bg=#2563EB,fg=#FFFFFF,bold] AGENT#[bg=#1D4ED8,fg=#FFFFFF,bold]DECK #[bg=#1E293B,fg=#FFFFFF,bold] $client #[default] "
   "${TM[@]}" set -t "$client" status-right "#($AGENTDECK status $client) #[fg=#94A3B8]|#[default] %H:%M #[range=user|agentdeckexit]#[bg=#DC2626,fg=#FFFFFF,bold] exit #[norange default]"
   "${TM[@]}" select-pane -t "$client:1.1"
 fi
 # Once a week, update quietly in the background; a problem shows up as a desktop notification.
-if $AGENTDECK update-due x; then
+if ad update-due x; then
   nohup "$HOME_DIR/bin/update" --auto >> "$HOME_DIR/update.log" 2>&1 &
 fi
 if [ -n "${TMUX:-}" ]; then
