@@ -594,7 +594,6 @@ class ClaudeSessionTest(Base):
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
                    AGENTDECK_POPUP_LOG=str(self.root / "popup.log"))
-        env.pop("AGENTDECK_HARNESS", None)
         p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
                            text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -1072,13 +1071,10 @@ class NewClientTest(Base):
     def test_personality_can_be_selected_from_a_custom_file(self):
         personality = self.root / "custom.md"
         personality.write_text("Be curious, relaxed, and concise.")
-        os.environ["AGENTDECK_PERSONALITY"] = str(personality)
-        try:
+        with agentdeck.cli_override(["--personality", str(personality)]):
             self.assertEqual(agentdeck.personality_text(), "Be curious, relaxed, and concise.")
             agents = json.loads(agentdeck.agents_json("acme"))
             self.assertIn("Be curious, relaxed, and concise.", agents["research"]["prompt"])
-        finally:
-            os.environ.pop("AGENTDECK_PERSONALITY", None)
 
     def test_custom_harness_command_uses_safe_template_arguments(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({
@@ -3076,16 +3072,12 @@ class LauncherNoSessionTest(Base):
 
 
 class HarnessFlagTest(Base):
-    def tearDown(self):
-        os.environ.pop("AGENTDECK_HARNESS", None)
-        super().tearDown()
-
     def test_flag_wins_over_the_settings_for_this_launch(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
-        os.environ["AGENTDECK_HARNESS"] = "copilot"
-        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
-        row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
-        self.assertEqual(row[1:], ("copilot", "--harness (AGENTDECK_HARNESS)"))
+        with agentdeck.cli_override(["--harness", "copilot"]):
+            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+            row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
+        self.assertEqual(row[1:], ("copilot", "--harness"))
 
     def test_settings_apply_without_the_flag(self):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
@@ -3093,8 +3085,8 @@ class HarnessFlagTest(Base):
 
     def test_new_client_takes_the_flags_harness(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
-        os.environ["AGENTDECK_HARNESS"] = "copilot"
-        agentdeck.init_client("fresh")
+        with agentdeck.cli_override(["--copilot"]):
+            agentdeck.init_client("fresh")
         self.assertFalse((self.root / "clients" / "fresh" / ".claude").exists())
         profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
         self.assertEqual(profile["harness"], "copilot")
@@ -3457,16 +3449,13 @@ class ClientConfigTest(Base):
         self.assertEqual(models["review"], "inherit")
         self.assertEqual(models["design"], "opus")
 
-    def test_client_personality_beats_global_but_not_env(self):
+    def test_client_personality_beats_global_but_not_the_flag(self):
         self.global_config.write_text(json.dumps({"personality": "playful"}))
         self.set_profile(personality="focused")
         self.assertEqual(agentdeck.personality_name("acme"), "focused")
         self.assertEqual(agentdeck.personality_name(), "playful")
-        os.environ["AGENTDECK_PERSONALITY"] = "default"
-        try:
+        with agentdeck.cli_override(["--personality", "default"]):
             self.assertEqual(agentdeck.personality_name("acme"), "default")
-        finally:
-            os.environ.pop("AGENTDECK_PERSONALITY")
 
 
 class SettingsFlagsTest(Base):
@@ -3481,10 +3470,8 @@ class SettingsFlagsTest(Base):
         return {key: (value, source) for key, value, source in agentdeck.effective_config("acme")}
 
     def run_cli(self, *args):
-        env = dict(os.environ)
-        env.pop("AGENTDECK_HARNESS", None)
         return subprocess.run([sys.executable, str(AGENTDECK)] + list(args),
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True)
 
     def test_every_schema_key_has_a_unique_flag(self):
         keys = [e["key"] for e in agentdeck.SETTINGS_SCHEMA]
@@ -3629,6 +3616,31 @@ class SettingsFlagsTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         line = next(l for l in out.stdout.splitlines() if l.startswith("quiet_minutes "))
         self.assertEqual(line.split(None, 2)[1:], ["15", "global " + str(self.global_config)])
+
+    def test_retired_harness_and_personality_variables_are_not_read(self):
+        saved = {k: os.environ.get(k) for k in ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY")}
+        os.environ["AGENTDECK_HARNESS"] = "copilot"
+        os.environ["AGENTDECK_PERSONALITY"] = "terse"
+        try:
+            self.assertEqual(self.rows()["harness"], ("claude", "built-in"))
+            self.assertEqual(self.rows()["personality"], ("default", "built-in"))
+            self.assertEqual(agentdeck.harness_name("acme"), "claude")
+            self.assertEqual(agentdeck.personality_name("acme"), "default")
+            agentdeck.init_client("fresh")
+            profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
+            self.assertEqual(profile["harness"], "claude")
+            out = subprocess.run([sys.executable, str(AGENTDECK), "config", "acme"],
+                                 capture_output=True, text=True, env=dict(os.environ))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertEqual(out.returncode, 0, out.stderr)
+        rows = {l.split(None, 1)[0]: l.split(None, 2)[1:] for l in out.stdout.splitlines() if l.strip()}
+        self.assertEqual(rows["harness"], ["claude", "built-in"])
+        self.assertEqual(rows["personality"], ["default", "built-in"])
 
     def test_config_lists_every_schema_key(self):
         rows = self.rows()

@@ -120,10 +120,9 @@ USER_PERSONALITIES = Path.home() / ".agentdeck" / "personalities"
 
 
 def personality_name(client=None):
-    """Personalization: env, then the client's own choice, then the global one."""
-    if "personality" in CLI["values"]:
-        return CLI["values"]["personality"]
-    return os.environ.get("AGENTDECK_PERSONALITY") or setting(client, "personality") or "default"
+    """Personalization: the --personality flag, then the client's own choice,
+    then the global one."""
+    return setting(client, "personality") or "default"
 
 
 def personality_path(name=None):
@@ -667,11 +666,9 @@ def role_prompt(client):
 
 
 def harness_name(client):
-    """The AI harness for this client: the launcher's --harness flag
-    (AGENTDECK_HARNESS) for this launch, else the settings, else claude."""
-    if "harness" in CLI["values"]:
-        return CLI["values"]["harness"]
-    return os.environ.get("AGENTDECK_HARNESS") or setting(client, "harness") or "claude"
+    """The AI harness for this client: the --harness flag for this launch,
+    else the settings, else claude."""
+    return setting(client, "harness") or "claude"
 
 
 # ---------- per-client harness config (models, plugins, skills) ----------
@@ -809,12 +806,6 @@ def effective_config(client):
                 rows.append((key, "(unset)", "built-in"))
             continue
         source, value = setting_source(client, key)
-        if key in CLI["values"]:
-            pass
-        elif key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
-            source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
-        elif key == "harness" and os.environ.get("AGENTDECK_HARNESS"):
-            source, value = "--harness (AGENTDECK_HARNESS)", os.environ["AGENTDECK_HARNESS"]
         rows.append((key, "(unset)" if value is None else value, source))
     return rows
 
@@ -1079,7 +1070,7 @@ def init_client(client):
     c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
-    harness = os.environ.get("AGENTDECK_HARNESS") or settings().get("harness") or "claude"
+    harness = CLI["values"].get("harness") or settings().get("harness") or "claude"
     # The profile only; settings go in agentdeck.settings.json files, so improved
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
     profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
