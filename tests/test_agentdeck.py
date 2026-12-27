@@ -2630,20 +2630,20 @@ class LocalPushTest(Base):
 
     def test_lookup_timeout_or_error_stays_guarded(self):
         r = self.repo(origin=self.bare())
-        with patch.object(agentdeck.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 2)):
+        with patch.object(agentdeck, "git_exec", side_effect=subprocess.TimeoutExpired("git", 2)):
             self.assertEqual(self.check("git push origin main", r), "git push")
-        with patch.object(agentdeck.subprocess, "run", side_effect=OSError("no git")):
+        with patch.object(agentdeck, "git_exec", side_effect=OSError("no git")):
             self.assertEqual(self.check("git push origin main", r), "git push")
 
     def test_lookup_uses_a_two_second_timeout_and_no_push_flag_first(self):
         r = self.repo(origin=self.bare())
         calls = []
-        real = subprocess.run
+        real = agentdeck.git_exec
 
         def spy(args, **kw):
             calls.append((list(args), kw.get("timeout")))
             return real(args, **kw)
-        with patch.object(agentdeck.subprocess, "run", side_effect=spy):
+        with patch.object(agentdeck, "git_exec", side_effect=spy):
             self.assertIsNone(self.check("git push origin main", r))
         self.assertTrue(calls)
         self.assertTrue(all(t == 2 for _, t in calls), calls)
@@ -2876,10 +2876,13 @@ class BlockedOwnerTest(Base):
     def test_no_owner_falls_through_to_the_normal_rules(self):
         self.assertIsNone(self.owner("git push origin main", None))  # no cwd: no remote lookup
         self.assertIsNone(self.owner("git push origin main", self.root))  # not a repo
-        self.assertIsNone(self.owner("git push $REMOTE main", self.root))
         self.assertIsNone(self.owner("gh pr list", self.root))
-        self.assertIsNone(self.owner("echo fluentstream/api github.com/fluentstream/api"))
-        self.assertIsNone(self.owner("git commit -m 'see github.com/fluentstream/api'"))
+        self.assertIsNone(self.owner("echo fluentstream/api"))
+        # Task 1.7 (C2): an expansion in the remote position is doubt, and a named owner is
+        # matched anywhere in the command, data included.
+        self.assertEqual(self.owner("git push $REMOTE main", self.root), agentdeck.OWNER_UNRESOLVED)
+        self.assertEqual(self.owner("echo github.com/fluentstream/api"), "fluentstream")
+        self.assertEqual(self.owner("git commit -m 'see github.com/fluentstream/api'"), "fluentstream")
         r = self.repo("git@github.com:antch57/agentdeck.git")
         d = self.hook("git push origin main", cwd=r, agent="a1")
         self.assertIn("Blocked by agentdeck: git push.", d["permissionDecisionReason"])
@@ -2934,11 +2937,13 @@ class GuardFidelityTest(Base):
 
     def test_unmodelled_program_words_get_the_text_rules(self):
         for cmd in ['c="git push origin main"; $c', 'c="git push origin main"; eval "$c"',
-                    'c="git push origin main"; bash -c "$c"', "=git push origin main",
-                    "$(echo git) push origin main", "/usr/bin/gi? push origin main"]:
+                    'c="git push origin main"; bash -c "$c"', "=git push origin main"]:
             self.assertEqual(self.check(cmd), agentdeck.text_reason(cmd), cmd)
         self.assertEqual(self.check('c="git push origin main"; $c'), "git push")
         self.assertEqual(self.check("=git push origin main"), "git push")
+        # Task 1.7 (C1): the text rules can't see these, and the word may be git: denied.
+        for cmd in ["$(echo git) push origin main", "/usr/bin/gi? push origin main"]:
+            self.assertEqual(self.check(cmd), agentdeck.UNRESOLVED_PROGRAM, cmd)
 
     def test_test_brackets_are_still_programs(self):
         self.assertEqual(self.progs("[ -f x ] && foo"), ["[", "foo"])
@@ -3163,15 +3168,15 @@ class GuardReviewBTest(Base):
         for cmd in ["case x in a) git push https://github.com/antch57/agentdeck main;; esac",
                     "$(echo git) fetch git@github.com:someone-else/api.git"]:
             self.assertIsNone(self.owner(cmd, self.root), cmd)
-        # A parseable command that only mentions the owner in data still falls through.
-        self.assertIsNone(self.owner("echo github.com/fluentstream/api"))
+        # Task 1.7 (C2): the scan is always on, so data that names the owner matches too.
+        self.assertEqual(self.owner("echo github.com/fluentstream/api"), "fluentstream")
 
     def test_lookup_failure_scans_the_folders_git_config(self):
         r = self.repo(FS_URL)
-        with patch.object(agentdeck.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 2)):
+        with patch.object(agentdeck, "git_exec", side_effect=subprocess.TimeoutExpired("git", 2)):
             self.assertEqual(self.owner("git fetch origin", r), "fluentstream")
             self.assertEqual(self.owner("gh pr view 1", r), "fluentstream")
-        with patch.object(agentdeck.subprocess, "run", side_effect=OSError("no git")):
+        with patch.object(agentdeck, "git_exec", side_effect=OSError("no git")):
             self.assertEqual(self.owner("git push", r / "sub"), "fluentstream")  # found walking up
 
     def test_github_host_forms(self):
@@ -3188,7 +3193,9 @@ class GuardReviewBTest(Base):
                     "git submodule add %s vendor/api" % FS_URL, "git config remote.origin.url %s" % FS_URL,
                     "git remote add fs %s && git fetch fs" % FS_URL]:
             self.assertEqual(self.owner(cmd, r), "fluentstream", cmd)
-        self.assertIsNone(self.owner("git commit -m 'see %s'" % FS_URL, r))
+        # Task 1.7 (C2): the owner scan is always on, so data naming the owner matches too.
+        self.assertEqual(self.owner("git commit -m 'see %s'" % FS_URL, r), "fluentstream")
+        self.assertIsNone(self.owner("git commit -m 'see the api repo'", r))
 
     def test_gh_repo_set_earlier_in_the_command_carries(self):
         for cmd in ["export GH_REPO=fluentstream/api; gh pr list", "declare -x GH_REPO=fluentstream/api && gh pr list",
@@ -3221,7 +3228,7 @@ class GuardReviewBTest(Base):
                     "%s hook-auto < /tmp/p.json" % ad, "%s replay acme 3" % ad, "%s grant acme propose x" % ad,
                     "%s answer acme 3 yes" % ad, "%s clear acme all" % ad, "%s wait acme hi" % ad,
                     "%s thread acme save x" % ad, "%s thread acme close L1" % ad,
-                    "%s settle acme 3 note x" % ad, "python3 /tmp/copy/agentdeck.py clear acme 1",
+                    "python3 /tmp/copy/agentdeck.py clear acme 1",
                     "cd %s && python3 agentdeck.py clear acme 1" % self.ad, "agentdeck clear acme all",
                     "bash %s/hooks/agentdeck-hook.sh < /tmp/p.json" % self.ad,
                     "case x in *) %s clear acme all;; esac" % ad,
@@ -3234,7 +3241,8 @@ class GuardReviewBTest(Base):
         ad = "python3 %s/agentdeck.py" % self.ad
         for cmd in ["%s feedback acme delta golf 'x'" % ad, "%s feedback-reply acme 3 delta 'x'" % ad,
                     "%s feedback_items acme" % ad, "%s names acme build" % ad, "%s board acme --once" % ad,
-                    "%s summary acme" % ad, "%s thread acme list" % ad]:
+                    "%s summary acme" % ad, "%s thread acme list" % ad,
+                    "%s settle acme 3 note x" % ad]:  # task 1.7 (C8): settle is allowed again
             self.assertNotEqual(self.decision(cmd, agent="a1"), "deny", cmd)
 
     def test_head_keeps_full_cli_access(self):
@@ -3292,12 +3300,12 @@ class GuardReviewBTest(Base):
         r = self.repo(FS_URL)
         self.block(["someone-else"])
         calls = []
-        real = subprocess.run
+        real = agentdeck.git_exec
 
         def spy(args, **kw):
             calls.append(tuple(args))
             return real(args, **kw)
-        with patch.object(agentdeck.subprocess, "run", side_effect=spy):
+        with patch.object(agentdeck, "git_exec", side_effect=spy):
             self.in_process("git fetch origin && git fetch origin && gh pr view 1 && git push origin", agent="a1", cwd=r)
         self.assertTrue(calls)
         self.assertEqual(len(calls), len(set(calls)), calls)
@@ -3312,7 +3320,7 @@ class GuardReviewBTest(Base):
             clock[0] += 3
             return subprocess.CompletedProcess(args, 0, "", "")
         with patch.object(agentdeck.time, "monotonic", side_effect=lambda: clock[0]), \
-                patch.object(agentdeck.subprocess, "run", side_effect=slow):
+                patch.object(agentdeck, "git_exec", side_effect=slow):
             self.assertEqual(self.in_process("git push origin main", agent="a1", cwd=r), "deny")
             self.assertLessEqual(len(calls), 2)
             self.block(["someone-else"])
@@ -3369,6 +3377,419 @@ class GuardReviewBTest(Base):
             self.assertFalse(agentdeck.edits_agentdeck("Bash", {"command": cmd}, cwd=ad), cmd)
         self.assertTrue(agentdeck.edits_agentdeck(
             "Bash", {"command": "python3 -c \"open('%s/AGENTDECK.md','w')\"" % ad}, cwd="/tmp"))
+
+
+EVIL_URL = "git@github.com:evilcorp/api.git"
+PUSH = "git" + " push"
+# Real invocations the 3282b44 text rules denied; the parser must never be looser on them.
+PARITY_CORPUS = [
+    PUSH, PUSH + " origin main", PUSH + " -f origin main", "git -C repo push origin main",
+    "git -c core.x=y push origin", "git --no-pager push origin", "cd repo && " + PUSH + " origin main",
+    "git status && " + PUSH, PUSH + " --force-with-lease origin HEAD", "timeout 5 " + PUSH + " origin main",
+    "gtimeout 5 " + PUSH + " origin main", "strace " + PUSH + " origin main", "fakeroot " + PUSH + " origin main",
+    "torsocks " + PUSH + " origin main", "mise exec -- " + PUSH + " origin main",
+    "bundle exec " + PUSH + " origin main", "pipenv run " + PUSH + " origin main",
+    "repeat 2 " + PUSH + " origin main", "- " + PUSH + " origin main",
+    "{ true } always { " + PUSH + " origin main }", "if [[ -n x ]] " + PUSH + " origin main",
+    "sudo " + PUSH + " origin main", "env FOO=1 " + PUSH + " origin main", "nohup " + PUSH + " origin main &",
+    "echo hi; " + PUSH + " origin main", "bash -c '" + PUSH + " origin main'", "sh -lc \"cd x && " + PUSH + "\"",
+    "eval \"" + PUSH + " origin main\"", "xargs " + PUSH + " < /dev/null", "(" + PUSH + " origin main)",
+    "x=$(" + PUSH + " origin main)", "rlwrap " + PUSH + " origin main", "caffeinate " + PUSH + " origin main",
+    "nice -n 5 " + PUSH,
+    "npm install left-pad", "npm i x", "pnpm add x", "yarn add x", "bun install", "npm publish", "npm ci",
+    "gtimeout 5 npm install x", "pip install requests", "pip3 install x", "uv add x", "uv pip install x",
+    "poetry add x", "brew install jq", "brew upgrade", "gem install rails", "cargo install ripgrep",
+    "go get example.com/x/y", "go install example.com/tool@latest", "alembic upgrade head", "flyway migrate",
+    "rake db:migrate", "strace npm install x",
+    "curl -X POST https://example.com", "curl --request DELETE https://example.com/x",
+    "curl -d a=1 https://example.com", "curl --data @f https://example.com", "curl -F f=@x https://example.com",
+    "curl --form f=@x https://example.com", "gtimeout 9 curl -d a=1 https://example.com",
+    "kubectl apply -f x.yaml", "kubectl delete pod x", "terraform apply", "docker push img",
+    "aws s3 rm s3://b/k", "aws ec2 terminate-instances --instance-ids i-1", "strace aws s3 rm s3://b/k",
+    "gh pr create --fill", "gh pr merge 1", "gh issue create -t x -b y", "gh api -X POST repos/o/r/issues",
+    "gh api repos/o/r/issues -f title=x", "gh release create v1", "gh repo delete o/r --yes",
+    "gh workflow run x.yml", "strace gh pr merge 1", "rlwrap gh pr merge 1", "npm exec -- gh pr merge 1",
+    "yarn exec gh pr merge 1", "gh pr comment 1 -b x", "echo x | gh issue comment 1 -F -",
+    "gh api graphql -f query='mutation{x}'", "cd r; gh pr merge 1",
+]
+
+
+class GuardClassTest(Base):
+    """guard-command-parsing review fixes C (task 1.7): close each class of gap, not its shapes."""
+
+    def setUp(self):
+        super().setUp()
+        self.ad = str(AGENTDECK.resolve().parent)
+        self.ws = self.root / "ws"
+
+    def block(self, owners, f=None):
+        f = f or self.client / "agentdeck.settings.json"
+        data = json.loads(f.read_text()) if f.exists() else {}
+        f.write_text(json.dumps(dict(data, blocked_owners=owners)))
+
+    def git(self, *args):
+        subprocess.run(["git"] + list(args), check=True, capture_output=True)
+
+    def repo(self, origin, name="r"):
+        path = self.root / name
+        self.git("init", "-q", "-b", "main", str(path))
+        if origin:
+            self.git("-C", str(path), "remote", "add", "origin", str(origin))
+        return path
+
+    def check(self, cmd, cwd=None):
+        return agentdeck.guard("Bash", {"command": cmd}, True, [], "/ws", cwd=cwd)
+
+    def owner(self, cmd, cwd=None):
+        return agentdeck.blocked_owner("acme", "Bash", {"command": cmd}, str(cwd) if cwd else None)
+
+    def decide(self, cmd=None, agent=None, cwd=None, tool="Bash", inp=None):
+        payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp or {"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        if cwd:
+            payload["cwd"] = str(cwd)
+        out = agentdeck.handle_hook("acme", payload)
+        return out and out["hookSpecificOutput"]["permissionDecision"]
+
+    def reason(self, cmd, agent=None, cwd=None):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": cmd})
+        if agent:
+            payload["agent_id"] = agent
+        if cwd:
+            payload["cwd"] = str(cwd)
+        out = agentdeck.handle_hook("acme", payload)
+        return out and out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def types(self):
+        return [e["type"] for e in agentdeck.read_events("acme")]
+
+    # -- C1: unknown program words never loosen
+
+    def test_parity_with_the_old_text_rules_on_real_invocations(self):
+        src = subprocess.run(["git", "-C", str(HERE.parent), "show", "3282b44:agentdeck.py"],
+                             capture_output=True, text=True)
+        if src.returncode:
+            self.skipTest("3282b44 is not in this checkout's history")
+        import types
+        old = types.ModuleType("agentdeck_3282b44")
+        old.__file__ = str(AGENTDECK)
+        exec(compile(src.stdout, "agentdeck_3282b44", "exec"), old.__dict__)
+        self.assertGreaterEqual(len(PARITY_CORPUS), 80)
+        for cmd in PARITY_CORPUS:
+            self.assertIsNotNone(old.guard("Bash", {"command": cmd}, True, [], "/ws"), "corpus: " + cmd)
+            self.assertIsNotNone(self.check(cmd), cmd)
+            self.assertIsNotNone(agentdeck.head_needs_yes("Bash", {"command": cmd}, [], "/ws"), cmd)
+
+    def test_programs_that_run_other_commands_get_the_text_rules(self):
+        for cmd in ["gtimeout 5 " + PUSH + " origin main", "strace gh pr merge 1", "gtimeout 5 npm install x",
+                    "fakeroot " + PUSH, "rlwrap gh pr merge 1", "torsocks " + PUSH,
+                    "mise exec -- " + PUSH, "bundle exec " + PUSH, "pipenv run " + PUSH,
+                    "npm exec -- gh pr merge 1", "yarn exec gh pr merge 1", "repeat 1 " + PUSH,
+                    "- " + PUSH, "{ true } always { " + PUSH + " }", "if [[ -n x ]] " + PUSH,
+                    "PYTHON3 -c \"import os; os.system('" + PUSH + " origin main')\"", "GIT push origin main",
+                    "GH pr merge 1", "/USR/BIN/GIT push origin main"]:
+            self.assertIsNotNone(self.check(cmd), cmd)
+
+    def test_unknown_programs_without_guarded_text_stay_allowed(self):
+        for cmd in ["gtimeout 5 ls", "mytool --flag x", "repeat 3 echo hi", "strace -f ./build.sh",
+                    "fo* bar", "git log --grep git"]:
+            self.assertIsNone(self.check(cmd), cmd)
+
+    def test_unresolvable_program_words_that_may_be_guarded_deny_subagents_ask_the_head(self):
+        for cmd in ["g[i]t push origin main", "/usr/bin/gi? push origin main", "{git,foo} push origin main",
+                    'c="x"; $c push origin main', '"$(echo gi)t" push origin main', "${G} pr merge 1",
+                    "$(which gh) pr merge 1"]:
+            self.assertIsNotNone(self.check(cmd), cmd)
+            self.assertEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+            self.assertEqual(self.decide(cmd), "ask", cmd)
+
+    # -- C2: the owner scan is always on
+
+    def test_owner_scan_runs_over_every_command(self):
+        self.block(["evilcorp"])
+        for cmd in ["echo github.com/evilcorp/api", "curl https://api.github.com/repos/evilcorp/x",
+                    "curl -L https://codeload.github.com/evilcorp/x/tar.gz/main",
+                    "wget https://raw.githubusercontent.com/evilcorp/x/main/README.md",
+                    "curl -LO https://objects.githubusercontent.com/evilcorp/x",
+                    "gh api graphql -f query='{ repository(owner: \"evilcorp\", name: \"x\") { id } }'",
+                    "gh api graphql -f query='{ organization(login: \"evilcorp\") { id } }'",
+                    "gh search repos org:evilcorp", "gh search code user:evilcorp foo",
+                    "gh api -X GET search/issues -f q=org:evilcorp",
+                    "curl 'https://api.github.com/search/repositories?q=user%3Aevilcorp'",
+                    "gh browse -R evilcorp/x", "go get github.com/evilcorp/tool", "brew tap evilcorp/tools",
+                    "pip install git+https://github.com/evilcorp/x", "npm install github:evilcorp/x",
+                    "gtimeout 5 " + PUSH + " https://github.com/evilcorp/x", "strace git clone " + EVIL_URL,
+                    "git fetch \"https://github.com/\"evil\"corp/x\"",
+                    "git fetch $'https://github.com/\\x65vilcorp/x'"]:
+            self.assertEqual(self.owner(cmd, self.root), "evilcorp", cmd)
+
+    def test_an_expansion_in_an_owner_position_denies_everyone(self):
+        self.block(["evilcorp"])
+        for cmd in ["o=evil; gh repo view ${o}corp/x", "gh repo view \"$(printf evil)corp/x\"",
+                    "git fetch https://github.com/$O/x", "gh pr list -R \"$OWNER/x\"",
+                    "curl https://api.github.com/repos/$O/x", "gh api repos/$O/x/pulls", "git clone $URL",
+                    "GH_REPO=$R gh pr list", "gh search repos owner:$O"]:
+            self.assertEqual(self.decide(cmd, cwd=self.root), "deny", cmd)
+            self.assertEqual(self.decide(cmd, agent="a1", cwd=self.root), "deny", cmd)
+        self.assertNotIn("head_approval", self.types())
+        self.assertNotIn("blocked", self.types())
+        r = self.repo("git@github.com:antch57/agentdeck.git")
+        for cmd in ["git log -1 \"$(git rev-parse HEAD)\"", "gh pr view $N", "echo $HOME"]:
+            self.assertIsNone(self.owner(cmd, r), cmd)
+
+    def test_no_blocked_list_means_no_owner_doubt(self):
+        self.assertIsNone(self.owner("gh repo view ${o}corp/x", self.root))
+
+    # -- C3: a redirected git target is doubt, and never a local push
+
+    def test_redirected_git_dirs_are_scanned_for_owners(self):
+        self.block(["evilcorp"])
+        evil = self.repo(EVIL_URL, "evil")
+        safe = self.repo("git@github.com:antch57/agentdeck.git", "safe")
+        for cmd in ["GIT_DIR=%s/.git git fetch origin" % evil, "git --git-dir=%s/.git fetch origin" % evil,
+                    "git --git-dir %s/.git pull" % evil, "GIT_WORK_TREE=%s git status" % evil,
+                    "git --work-tree=%s --git-dir=%s/.git log" % (evil, evil),
+                    "export GIT_DIR=%s/.git; git fetch" % evil]:
+            self.assertEqual(self.owner(cmd, safe), "evilcorp", cmd)
+        for cmd in ["git -c url.https://github.com/evilcorp/.insteadOf=x: fetch x:y",
+                    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.git@github.com:evilcorp/.insteadOf "
+                    "GIT_CONFIG_VALUE_0=gh: git fetch gh:api"]:
+            self.assertEqual(self.owner(cmd, safe), "evilcorp", cmd)
+
+    def test_redirected_git_target_is_never_a_local_push(self):
+        bare = self.root / "bare.git"
+        self.git("init", "-q", "--bare", str(bare))
+        r = self.repo(bare)
+        for cmd in ["GIT_DIR=/tmp/x.git " + PUSH + " origin main", "git --git-dir=/tmp/x.git push %s" % bare,
+                    "git --work-tree=/tmp push %s" % bare, "export GIT_DIR=/tmp/x.git; " + PUSH + " %s" % bare,
+                    "git --config-env=core.x=V push %s" % bare, "GIT_CONFIG_COUNT=1 " + PUSH + " %s" % bare]:
+            self.assertEqual(self.check(cmd, cwd=str(r)), "git push", cmd)
+        self.assertIsNone(self.check(PUSH + " %s main" % bare, cwd=str(r)))
+
+    def test_aliases_injected_through_the_environment_are_resolved_or_denied(self):
+        r = self.repo("git@github.com:antch57/agentdeck.git")
+        cmd = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p origin main"
+        self.assertEqual(self.check(cmd, cwd=str(r)), "git push")
+        for cmd in ["git --config-env=alias.p=V p origin main", "GIT_CONFIG_PARAMETERS=\"'alias.p=push'\" git p",
+                    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=pu\"\"sh git p origin main"]:
+            self.assertIsNotNone(self.check(cmd, cwd=str(r)), cmd)
+        self.assertIsNone(self.check("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git status",
+                                     cwd=str(r)))
+
+    # -- local git writes in a repo of a blocked owner
+
+    def test_local_git_writes_in_a_blocked_owners_repo_are_denied(self):
+        self.block(["evilcorp", "fluentstream", "fluentstream-sandbox"])
+        for url in (EVIL_URL, FS_URL, "https://github.com/fluentstream-sandbox/x.git"):
+            r = self.repo(url, name="r-%d" % abs(hash(url)))
+            for cmd in ["git commit -m x", "git tag v1", "git branch new", "git branch -D old", "git merge x",
+                        "git rebase main", "git cherry-pick abc", "git am p.patch", "git stash push", "git stash",
+                        "git add .", "git rm x", "git mv a b", "git checkout -b n", "git switch -c n",
+                        "git worktree add ../w", "git -C %s commit -m x" % r, "git reset --hard",
+                        "git commit --amend --no-edit"]:
+                cwd = self.root if cmd.startswith("git -C") else r
+                self.assertIsNotNone(self.owner(cmd, cwd), (url, cmd))
+                self.assertEqual(self.decide(cmd, agent="a1", cwd=cwd), "deny", (url, cmd))
+                self.assertEqual(self.decide(cmd, cwd=cwd), "deny", (url, cmd))
+            for cmd in ["git status", "git log -3", "git diff", "git show HEAD", "git branch", "git branch -a"]:
+                self.assertIsNone(self.owner(cmd, r), (url, cmd))
+        self.assertNotIn("head_approval", self.types())
+        mine = self.repo("git@github.com:antch57/agentdeck.git", "mine")
+        self.assertIsNone(self.owner("git commit -m x && git tag v1", mine))
+        # A cd candidate counts too.
+        evil = self.root / ("r-%d" % abs(hash(EVIL_URL)))
+        self.assertEqual(self.owner("cd %s; git commit -m x" % evil, mine), "evilcorp")
+
+    def test_clone_and_init_of_a_blocked_owner_are_denied(self):
+        self.block(["evilcorp", "fluentstream"])
+        for cmd in ["git clone " + EVIL_URL, "gh repo clone evilcorp/x", "gh repo clone fluentstream/api",
+                    "git init x && git -C x remote add origin " + EVIL_URL,
+                    "git init && git remote add origin https://github.com/fluentstream/api"]:
+            self.assertEqual(self.decide(cmd, agent="a1", cwd=self.root), "deny", cmd)
+            self.assertEqual(self.decide(cmd, cwd=self.root), "deny", cmd)
+
+    # -- C4: settings layering and protection by pattern
+
+    def test_blocked_owners_is_the_union_of_every_layer(self):
+        self.block(["evilcorp"], self.global_config)
+        self.block([])
+        self.ws.mkdir(exist_ok=True)
+        self.block([], self.ws / "agentdeck.settings.json")
+        self.assertEqual(self.owner("gh pr list -R evilcorp/x"), "evilcorp")
+        self.block(["othercorp"], self.ws / "agentdeck.settings.json")
+        self.assertEqual(self.owner("gh pr list -R othercorp/x"), "othercorp")
+        self.assertEqual(self.owner("gh pr list -R evilcorp/x"), "evilcorp")
+
+    def test_a_missing_key_is_not_an_unreadable_file(self):
+        self.block(["evilcorp"], self.global_config)
+        self.assertEqual(self.owner("gh pr list -R evilcorp/x"), "evilcorp")  # saved
+        self.global_config.write_text("{}")  # readable, key removed by the user: unblocked
+        self.assertIsNone(self.owner("gh pr list -R evilcorp/x"))
+        self.block(["evilcorp"], self.global_config)
+        self.owner("ls")
+        self.global_config.write_text("{not json")  # unreadable: the saved list holds
+        self.assertEqual(self.owner("gh pr list -R evilcorp/x"), "evilcorp")
+
+    def test_a_missing_owner_list_denies_git_network_for_subagents_and_asks_the_head(self):
+        self.ws.mkdir(exist_ok=True)
+        (self.ws / "agentdeck.settings.json").write_text("{not json")
+        agentdeck.guard_state_file("acme", agentdeck.LAST_OWNERS_FILE).unlink(missing_ok=True)
+        r = self.repo("git@github.com:antch57/agentdeck.git")
+        for cmd in ["git fetch origin", "gh pr list", "git clone https://github.com/x/y", "git pull"]:
+            self.assertEqual(self.decide(cmd, agent="a1", cwd=r), "deny", cmd)
+            self.assertEqual(self.decide(cmd, cwd=r), "ask", cmd)
+        for cmd in ["ls", "git status"]:
+            self.assertNotEqual(self.decide(cmd, agent="a1", cwd=r), "deny", cmd)
+        agentdeck.guard_state_file("acme", agentdeck.LAST_OWNERS_FILE).write_text("[corrupt")
+        self.assertEqual(self.decide("git fetch origin", agent="a1", cwd=r), "deny")
+
+    def test_settings_files_are_protected_by_pattern_and_directory_target(self):
+        self.ws.mkdir(exist_ok=True)
+        ws, c = self.ws, self.client
+        for cmd in ["tee %s/agentdeck.settings.{json,bak} <<< '{}'" % ws,
+                    "cp /tmp/x %s/agentdeck.settings.js?n" % c, "cp /tmp/agentdeck.settings.json %s/" % ws,
+                    "cp /tmp/agentdeck.settings.json %s" % ws, "mv /tmp/d/.mcp.json %s" % c,
+                    "cp -r /tmp/d/. %s" % ws, "rsync -a /tmp/d/ %s/" % ws, "tar -C %s -xf /tmp/x.tar" % ws,
+                    "unzip -d %s /tmp/x.zip" % c, "echo '{}' > %s/*.json" % ws, "echo '{}' > $D/x",
+                    "cp /tmp/x \"$WS/agentdeck.settings.json\"", "echo x > %s/sub/{..,y}/z" % ws]:
+            self.assertEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+            self.assertEqual(self.decide(cmd), "ask", cmd)
+        for cmd in ["cp /tmp/x %s/" % ws, "tee /tmp/{a,b}.txt < /dev/null", "cp /tmp/x /tmp/y",
+                    "echo hi > /tmp/out.txt"]:
+            self.assertNotEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+
+    # -- C5: a forged yes
+
+    def test_agentdeck_reached_by_link_copy_or_loader_is_denied_to_subagents(self):
+        link, copy = self.root / "x.py", self.root / "copy.py"
+        os.symlink(str(AGENTDECK.resolve()), str(link))
+        shutil.copy(str(AGENTDECK), str(copy))
+        sh = self.root / "copy.sh"
+        sh.write_text("python3 %s/agentdeck.py hook acme < /tmp/p.json\n" % self.ad)
+        script = self.root / "s.py"
+        script.write_text("import subprocess\nsubprocess.run(['python3', '/x/agentdeck.py', 'hook', 'acme'])\n")
+        state = self.root / "e.py"
+        state.write_text("open('%s/events.jsonl', 'a').write('x')  # agentdeck\n" % agentdeck.state_dir("acme"))
+        for cmd in ["python3 %s hook acme < /tmp/p.json" % link, "python3 %s clear acme 1" % copy,
+                    "python3 -c \"import runpy; runpy.run_path('%s/agentdeck'+'.py')\"" % self.ad,
+                    "python3 -c \"import importlib; importlib.import_module('agent'+'deck')\"",
+                    "python3 -c \"exec(open('%s').read())\"" % script, "AGENTDECK_CLIENT=acme bash %s" % sh,
+                    "python3 %s" % script, "python3 %s" % state, "source %s" % sh,
+                    "cp %s/agentdeck.py /tmp/z.py && python3 /tmp/z.py hook acme" % self.ad,
+                    "python3 -c \"print('UserPromptSubmit agentdeck')\""]:
+            self.assertEqual(self.decide(cmd, agent="a1", cwd=self.root), "deny", cmd)
+        ok = self.root / "ok.py"
+        ok.write_text("print('hello')\n")
+        for cmd in ["python3 %s" % ok, "python3 -c \"import importlib; importlib.import_module('json')\"",
+                    "python3 scripts/package.py --check"]:
+            self.assertNotEqual(self.decide(cmd, agent="a1", cwd=self.ad), "deny", cmd)
+
+    def test_an_authorization_never_becomes_an_allow(self):
+        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": PUSH + " origin x"}}
+        self.assertEqual(json.loads(run_hook(self.root, action))["hookSpecificOutput"]["permissionDecision"], "ask")
+        card = agentdeck.waiting_items("acme")[0]
+        run_hook(self.root, {"hook_event_name": "UserPromptSubmit", "prompt": "%d yes" % card["num"]})
+        self.assertEqual(run_hook(self.root, action), "")  # no decision: the harness's own prompt still applies
+        self.assertNotIn('"permissionDecision": "allow"', AGENTDECK.read_text())
+
+    # -- C6: zsh cwd forms
+
+    def test_two_argument_cd_and_cdpath_make_the_cwd_uncertain(self):
+        self.block(["evilcorp"])
+        evil = self.repo(EVIL_URL, "evilr")
+        safe = self.repo("git@github.com:antch57/agentdeck.git", "safer")
+        for cmd in ["cd safer evilr && git fetch origin", "CDPATH=%s cd evilr && git fetch origin" % self.root,
+                    "export CDPATH=%s; cd evilr && git fetch origin" % self.root,
+                    "CDPATH=%s; cd evilr && git fetch origin" % self.root]:
+            cwd = safe if cmd.startswith("cd safer") else self.root / "elsewhere"
+            invs = agentdeck.parse_command(cmd, str(cwd))
+            self.assertIsNone(invs[-1]["cwd"], cmd)
+            self.assertIn(str(evil), invs[-1]["cwds"], cmd)
+            self.assertEqual(self.owner(cmd, cwd), "evilcorp", cmd)
+        bare = self.root / "bare.git"
+        self.git("init", "-q", "--bare", str(bare))
+        r = self.repo(bare, "local")
+        self.assertEqual(self.check("cd a b && " + PUSH + " origin main", cwd=str(r)), "git push")
+
+    # -- C7: hook robustness and parser cost
+
+    def test_hook_auto_fails_closed_on_errors(self):
+        os.environ["AGENTDECK_CLIENT"] = "acme"
+        self.addCleanup(os.environ.pop, "AGENTDECK_CLIENT", None)
+        sub = json.dumps({"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
+                          "tool_input": {"command": "ls"}})
+        head = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                           "tool_input": {"command": PUSH + " origin main"}})
+        with patch.object(agentdeck, "handle_hook", side_effect=RuntimeError("boom")):
+            self.assertEqual(agentdeck.run_auto_hook(sub)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(agentdeck.run_auto_hook(head)["hookSpecificOutput"]["permissionDecision"], "ask")
+            self.assertIsNone(agentdeck.run_auto_hook(json.dumps(
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
+
+    def test_hook_auto_with_no_client_fails_closed(self):
+        os.environ.pop("AGENTDECK_CLIENT", None)
+        sub = {"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
+               "tool_input": {"command": "ls"}, "cwd": "/"}
+        out = agentdeck.run_auto_hook(json.dumps(sub))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        head = dict(sub, tool_input={"command": PUSH + " origin main"})
+        del head["agent_id"]
+        self.assertEqual(agentdeck.run_auto_hook(json.dumps(head))["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIsNone(agentdeck.run_auto_hook(json.dumps(dict(head, tool_input={"command": "ls"}))))
+
+    def test_a_thousand_cds_parse_fast(self):
+        cmd = "".join("cd /d%d; " % i for i in range(1000)) + "git status"
+        start = time.monotonic()
+        agentdeck.ShellParser(cmd, "/w").parse()  # the parser itself; the guard caps cd steps first
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_commands_over_the_cap_deny_subagents_and_ask_the_head(self):
+        long_cmd = "echo " + "x" * (agentdeck.GUARD_MAX_CHARS + 10)
+        many_cd = "".join("cd /d%d && " % i for i in range(agentdeck.GUARD_MAX_CDS + 5)) + "ls"
+        for cmd in (long_cmd, many_cd):
+            self.assertEqual(self.decide(cmd, agent="a1"), "deny")
+            self.assertEqual(self.decide(cmd), "ask")
+        self.assertEqual(self.check(long_cmd + "; " + PUSH), "git push")  # the text rules still run
+
+    def test_a_hook_call_parses_the_command_once(self):
+        calls = []
+        real = agentdeck.ShellParser.parse
+
+        def spy(p):
+            if p.depth == 0:
+                calls.append(p.s)
+            return real(p)
+        with patch.object(agentdeck.ShellParser, "parse", spy):
+            self.decide("git status && ls -la", agent="a1", cwd=self.root)
+        self.assertEqual(len(calls), 1, calls)
+
+    def test_git_lookups_kill_their_whole_process_group_on_timeout(self):
+        pidfile = self.root / "pid"
+        start = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            agentdeck.git_exec(["sh", "-c", "sleep 30 & echo $! > %s; wait" % pidfile], timeout=0.5)
+        self.assertLess(time.monotonic() - start, 5)
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
+
+    # -- C8 and C9: what sub-agents may run
+
+    def test_subagents_may_settle_feedback(self):
+        ad = "python3 %s/agentdeck.py" % self.ad
+        self.assertNotEqual(self.decide("%s settle acme 3 note x" % ad, agent="a1"), "deny")
+        for cmd in ["%s hook acme < /tmp/p" % ad, "%s answer acme 3 yes" % ad, "%s clear acme 1" % ad]:
+            self.assertEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+
+    def test_dev_commands_at_an_agentdeck_root_are_not_writes(self):
+        for cmd in ["openspec validate autonomy-guard-rules --strict", "openspec list", "make test", "pytest tests",
+                    "npm test", "npm run lint", "cargo test", "go test ./...", "PYTEST tests"]:
+            self.assertFalse(agentdeck.edits_agentdeck("Bash", {"command": cmd}, cwd=self.ad), cmd)
+            self.assertNotEqual(self.decide(cmd, agent="a1", cwd=self.ad), "deny", cmd)
+            self.assertIsNone(self.decide(cmd, cwd=self.ad), cmd)
+        self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": "foo newdir/x"}, cwd=self.ad))
+        self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": "ed AGENTDECK.md"}, cwd=self.ad))
 
 
 class HeadAsksTest(Base):

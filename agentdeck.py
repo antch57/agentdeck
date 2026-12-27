@@ -41,6 +41,7 @@ Internal commands:
   agentdeck.py workspace-home           Print the configured workspace directory
 """
 import contextlib
+import fnmatch
 import glob
 import hashlib
 import json
@@ -48,6 +49,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1188,10 +1190,68 @@ def handle_auto_hook(raw, copilot=False):
         return None
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
-        return None
+        return no_client_output(data)
     if copilot:
         data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
+
+
+def is_pre_tool_use(data, raw=""):
+    event = str(data.get("hook_event_name") or data.get("hookEventName") or data.get("eventName") or
+                data.get("event") or "") if isinstance(data, dict) else ""
+    return event.replace("_", "").lower() == "pretooluse" or (not event and isinstance(data, dict) and
+                                                              ("toolName" in data or "toolCalls" in data)) \
+        or (not data and bool(re.search(r"pre_?tool_?use", raw, re.I)))
+
+
+def no_client_output(data):
+    """hook-auto with no AgentDeck client for the payload (C7): fail closed like `hook` does. A
+    sub-agent's tool call is denied; the head is asked when the text rules or HEAD_ASKS match."""
+    if not is_pre_tool_use(data):
+        return None
+    if any(data.get(k) for k in AGENT_ID_KEYS):
+        return deny_output("Blocked by agentdeck: no AgentDeck client matched this session, so the guard "
+                           "cannot run. Report this action instead.")
+    call = data.get("toolCalls")[-1] if isinstance(data.get("toolCalls"), list) and data.get("toolCalls") else data
+    args = call.get("tool_input") if isinstance(call, dict) else None
+    if args is None and isinstance(call, dict):
+        args = call.get("toolArgs")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {}
+    cmd = str((args or {}).get("command") or "") if isinstance(args, dict) else ""
+    why = text_reason(cmd) or next((w for p, w in HEAD_ASKS if re.search(p, cmd)), None)
+    if why:
+        return ask_output("AgentDeck: %s needs the user's confirmation (no AgentDeck client matched, so the "
+                          "text rules decided)." % why)
+    return None
+
+
+def run_auto_hook(raw, copilot=False):
+    """main()'s hook-auto (the plugin and Copilot path): any error fails closed like `hook` (C7)."""
+    try:
+        return handle_auto_hook(raw, copilot=copilot)
+    except Exception as exc:
+        client = os.environ.get("AGENTDECK_CLIENT")
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = None
+        try:
+            if client:
+                with open(guard_state_file(client, "hook-errors.log"), "a") as f:
+                    f.write("%s hook-auto %r\n" % (time.ctime(), exc))
+        except Exception:
+            pass
+        print("agentdeck hook-auto: %s" % exc, file=sys.stderr)
+        if not is_pre_tool_use(data if isinstance(data, dict) else {}, raw):
+            return None
+        if client:
+            return hook_crash_output(client, raw, exc)
+        return no_client_output(dict(data, hook_event_name="PreToolUse")) if isinstance(data, dict) else \
+            ask_output("AgentDeck: the guard hit an error, so this needs the user's confirmation.")
 
 
 def init_client(client):
@@ -1677,12 +1737,88 @@ def shell_dirs(bases, d):
 
 def union(*lists):
     """The distinct non-empty entries of lists, first seen first."""
-    out = []
+    out, seen = [], set()
     for lst in lists:
         for x in lst or ():
-            if x and x not in out:
+            if x and x not in seen:
+                seen.add(x)
                 out.append(x)
     return out
+
+
+# Programs the guard's rules are about: a word naming one anywhere after an unmodelled
+# program, or a program word that may expand to one, means the command may run it (design D1).
+GUARDED_PROGS = {"git", "gh", "npm", "pnpm", "yarn", "bun", "npx", "pip", "pip3", "uv", "uvx", "poetry", "pipx",
+                 "brew", "gem", "cargo", "go", "curl", "wget", "aws", "ssh", "scp", "rsync", "sftp", "kubectl",
+                 "terraform", "docker", "podman", "flyway", "liquibase", "alembic", "migrate", "fcli", "hub",
+                 "glab", "http", "https", "xh", "nc", "ncat", "socat", "telnet", "ftp"}
+# Programs whose own arguments the parser models (or that never run their arguments). Any other
+# program word sends the whole top-level command to the text rules too (design D1, C1).
+KNOWN_PROGS = {
+    "cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ls", "wc", "diff", "cmp", "stat",
+    "file", "realpath", "readlink", "basename", "dirname", "echo", "printf", "cd", "pushd", "popd", "test", "[",
+    "[[", "jq", "yq", "nl", "uniq", "cut", "tr", "column", "bat", "od", "xxd", "hexdump", "md5", "md5sum",
+    "shasum", "sha1sum", "sha256sum", "du", "df", "tree", "true", "false", "which", "type", "pwd", "strings",
+    "comm", "join", "paste", "fold", "rev", "tac", "sed", "sort", "find", "awk", "gawk", "mawk", "nawk", "rm",
+    "truncate", "touch", "tee", "rmdir", "shred", "unlink", "mkdir", "cp", "mv", "install", "ln", "dd", "chmod",
+    "chown", "chgrp", "date", "sleep", "kill", "pkill", "pgrep", "ps", "uname", "whoami", "id", "hostname",
+    "mktemp", "tar", "unzip", "zip", "gzip", "gunzip", "xz", "unxz", "bzip2", "zcat", "patch", "seq", "yes",
+    "printenv", "exit", "return", "wait", "trap", "read", "shift", "getopts", "hash", "ulimit", "umask", ":",
+    "openspec", "pytest", "py.test", "make", "gmake", "node", "nodejs", "ruby", "perl", "rustc", "gcc", "cc",
+    "clang", "swift", "swiftc", "xcodebuild", "javac", "java", "mvn", "gradle", "tsc", "eslint", "prettier",
+    "black", "ruff", "flake8", "mypy", "isort", "shellcheck", "sqlite3", "pbcopy", "pbpaste", "open", "lsof",
+    "tput", "clear", "history", "fc", "jobs", "fg", "bg", "disown", "shopt", "setopt", "unsetopt", "bindkey",
+    "eval", "exec", "alias", "unalias", "source", ".", "export", "declare", "typeset", "unset", "set", "local",
+    "readonly", "let", "env", "sudo", "nohup", "command", "time", "nice", "timeout", "stdbuf", "xargs",
+    "noglob", "nocorrect", "builtin", "xcrun", "sandbox-exec", "setsid", "ionice", "chrt", "taskset",
+} | GUARDED_PROGS
+# Programs (and program subcommands) whose arguments are never write targets (design D3, C9).
+NON_WRITERS = {"openspec", "pytest", "py.test", "make", "gmake"}
+NON_WRITER_SUBS = {"npm": {"test", "t", "run", "run-script", "ls", "list", "view", "outdated", "explain"},
+                   "pnpm": {"test", "t", "run", "ls", "list", "outdated"}, "yarn": {"test", "run", "list", "why"},
+                   "cargo": {"test", "build", "check", "clippy", "run", "doc", "bench", "tree", "metadata"},
+                   "go": {"test", "build", "vet", "version", "env", "list", "run", "doc"}}
+# A word the shell would still expand: a parameter, substitution, glob or brace pair.
+UNRESOLVED_WORD = re.compile(r"[$`…*?\[]|\{[^{}]*[,.][^{}]*\}")
+# The guard models commands up to these sizes; past them the text rules decide alone and a
+# sub-agent is denied (the head asked), so a crafted command cannot outrun the hook timeout.
+GUARD_MAX_CHARS = 50000
+GUARD_MAX_CDS = 100
+CD_WORD = re.compile(r"(?:^|[\s;&|(`])(?:cd|pushd|popd)(?=[\s;&|)`]|$)")
+
+
+def guard_over_cap(cmd):
+    return len(cmd) > GUARD_MAX_CHARS or len(CD_WORD.findall(cmd)) > GUARD_MAX_CDS
+
+
+def brace_expand(word, limit=64):
+    """The words a brace pattern expands to (bounded); a word without one is itself."""
+    m = re.search(r"\{([^{}]*)\}", word)
+    if not m or ("," not in m.group(1) and ".." not in m.group(1)):
+        return [word]
+    head, tail = word[:m.start()], word[m.end():]
+    body = m.group(1)
+    parts = body.split(",") if "," in body else [body]
+    out = []
+    for p in parts:
+        for rest in brace_expand(tail, limit):
+            out.append(head + p + rest)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def hidden_program(word):
+    """Could this unresolved program word run one of GUARDED_PROGS?"""
+    base = word.rsplit("/", 1)[-1]
+    if base and not UNRESOLVED_WORD.search(base) and "{" not in base:
+        return base.lower() in GUARDED_PROGS
+    if any(c in base for c in "$`…") or not base:
+        return True  # an expansion may be any program
+    for cand in brace_expand(base):
+        if any(fnmatch.fnmatchcase(g, cand.lower()) for g in GUARDED_PROGS):
+            return True
+    return False
 
 
 def ansi_c(body):
@@ -1726,6 +1862,7 @@ class ShellParser:
         self.seen = list(self.cands)
         self.fallback, self.prev_op, self.nest = None, None, 0
         self.stops, self.out = [], []
+        self.cdpath = None  # CDPATH set in this shell: a relative cd may land under any entry
 
     def parse(self):
         self.parse_list(None)
@@ -2025,7 +2162,7 @@ class ShellParser:
             self.check_prog(argv[0])
             if argv[0].startswith("=") and len(argv[0]) > 1:
                 argv = [argv[0][1:]] + argv[1:]  # lenient: zsh =cmd runs cmd
-            prog, rest = os.path.basename(argv[0]), argv[1:]
+            prog, rest = os.path.basename(argv[0]).lower(), argv[1:]
             if prog not in WRAPPERS:
                 break
             if prog == "env" and any(a.startswith(("-S", "--split-string")) for a in rest):
@@ -2046,24 +2183,35 @@ class ShellParser:
             argv = rest
         inv = {"argv": argv, "env": env, "cwd": cwd, "cwds": [cwd] if cwd else cands, "redirects": list(redirects)}
         self.out.append(inv)
+        if "CDPATH" in env and not argv:
+            self.cdpath = env["CDPATH"]  # a bare assignment sets it for this shell
         if not argv:
             return
-        prog, rest = os.path.basename(argv[0]), argv[1:]
+        prog, rest = os.path.basename(argv[0]).lower(), argv[1:]
+        if prog in ENV_CHANGERS:
+            for a in rest:
+                if a.startswith("CDPATH="):
+                    self.cdpath = a[7:]
+        if prog not in ("git", "gh") and (not known_prog(prog) or
+                                          any(os.path.basename(a).lower() in GUARDED_PROGS for a in rest)):
+            # A program we do not model, or one handed a guarded program word: it may run it,
+            # so the text rules check the whole top-level command too (design D1, C1).
+            inv["code"] = union(inv.get("code"), [self.root])
         if prog in ("cd", "pushd", "popd"):
             if top:
-                self.change_dir(prog, rest, cwd, next_op)
+                self.change_dir(prog, rest, cwd, next_op, env)
         elif prog in SHELLS:
             code = self.shell_code(rest)
             if code is None:
-                inv["code"] = [self.root]  # a script operand: the whole command gets the text rules
+                inv["code"] = union(inv.get("code"), [self.root])  # a script operand: text rules over all
             else:
                 self.out.extend(self.nested(code, cwd, cands).out)
         elif prog == "alias":
             if rest:
-                inv["code"] = [self.root]  # a later word may run the alias: not modelled
+                inv["code"] = union(inv.get("code"), [self.root])  # a later word may run the alias: not modelled
         elif prog in ("source", "."):
             if rest:
-                inv["code"] = [self.root]
+                inv["code"] = union(inv.get("code"), [self.root])
                 if top:
                     self.uncertain()  # a sourced script may cd anywhere
         elif prog == "eval":
@@ -2072,9 +2220,9 @@ class ShellParser:
             if top and (p.cwd != cwd or p.fallback is not None or set(p.cands) != set(cands)):
                 self.uncertain(p.cands, p.fallback, p.seen)  # eval runs in this shell: its cd sticks
         elif prog in CODE_RUNNERS:
-            inv["code"] = [self.root]
+            inv["code"] = union(inv.get("code"), [self.root])
         elif INTERPRETERS.match(prog):
-            inv["code"] = self.interpreter_code(prog, rest, env, redirects, cwd)
+            inv["code"] = self.interpreter_code(prog, rest, env, redirects, cwd) + list(inv.get("code", ()))
         elif prog == "find":
             sub = None
             for a in rest:
@@ -2091,10 +2239,13 @@ class ShellParser:
             sub, args, gcwd = git_parts(argv, cwd)
             if sub and ("$" in sub or "`" in sub or "…" in sub):
                 self.unmodelled("git subcommand %r is not modelled" % sub)
-            for j, a in enumerate(argv[:-1]):
-                if a == "-c" and argv[j + 1].startswith("alias.") and "!" in argv[j + 1]:
-                    inv.setdefault("code", []).append(argv[j + 1])
-                elif a == "-c" and GIT_CODE_CONFIG.match(argv[j + 1]):
+            # -c, --config-env and GIT_CONFIG_* all inject config: the same keys run code.
+            for key, val in git_injected_config(inv):
+                if val is None:
+                    inv.setdefault("code", []).append(self.root)  # a value we cannot see
+                elif key.lower().startswith("alias.") and "!" in val:
+                    inv.setdefault("code", []).append(key + "=" + val)
+                elif GIT_CODE_CONFIG.match(key + "="):
                     inv.setdefault("code", []).append(self.root)
             if sub == "filter-branch" or (sub == "submodule" and "foreach" in args):
                 inv.setdefault("code", []).append(self.root)
@@ -2111,22 +2262,31 @@ class ShellParser:
             if sub and ("$" in sub or "`" in sub or "…" in sub):
                 self.unmodelled("gh subcommand %r is not modelled" % sub)
         elif prog in TEXT_WRAPPERS:
-            import shlex
-            inv["code"] = [shlex.join(argv)]
+            inv["code"] = [shlex.join(argv)] + list(inv.get("code", ()))
 
-    def change_dir(self, prog, rest, cwd, next_op):
+    def change_dir(self, prog, rest, cwd, next_op, env=None):
         """Carry a cd forward only along an unconditional && chain at this level (design D1).
         A cd in a pipeline, in the background, in a compound body, or followed by ; || or a
-        newline leaves the cwd unknown, with every directory it might be as candidates."""
+        newline leaves the cwd unknown, with every directory it might be as candidates. zsh's
+        two-argument `cd old new` and a CDPATH also leave it unknown (C6)."""
         args = [a for a in rest if a == "-" or not a.startswith("-")]
+        cdpath = (env or {}).get("CDPATH", self.cdpath)
+        doubt = False
         if prog == "popd" or (prog == "pushd" and not args) or args[:1] == ["-"] or \
                 (args and args[0].startswith("+")):
             new_cwd, new = None, list(self.seen)  # back to some earlier directory
+        elif prog == "cd" and len(args) >= 2:
+            # zsh: replace the first `old` in the current path with `new`.
+            new_cwd, doubt = None, True
+            new = [os.path.normpath(b.replace(args[0], args[1], 1)) for b in self.cands if args[0] in b]
         else:
             target = args[0] if args else "~"
             new_cwd, new = shell_dir(cwd, target), shell_dirs(self.cands, target)
+            if cdpath is not None and not target.startswith(("/", "~", "./", "../")) and target not in (".", ".."):
+                doubt = True
+                new = union(new, [shell_dir(p or b, target) for p in cdpath.split(":") for b in self.cands or [None]])
         self.seen = union(self.seen, new)
-        if self.nest > 0 or self.prev_op in ("|", "|&") or next_op in ("|", "|&", "&"):
+        if doubt or self.nest > 0 or self.prev_op in ("|", "|&") or next_op in ("|", "|&", "&"):
             self.uncertain(new)
         elif next_op == "&&":
             self.fallback = union(self.fallback, self.cands, new)
@@ -2221,11 +2381,33 @@ class ShellParser:
 
 def parse_command(cmd, cwd=None, strict=True):
     """The invocations a Bash command runs (see ShellParser). Raises ShellParseError, also
-    for input nested too deep for Python's stack."""
+    for input nested too deep for Python's stack or past GUARD_MAX_CHARS / GUARD_MAX_CDS.
+    Inside guard_lookups() each command is parsed once per hook call and the result reused."""
+    cache = _LOOKUPS.get("parses")
+    key = (cmd, cwd, strict)
+    if cache is not None and key in cache:
+        hit = cache[key]
+        if isinstance(hit, ShellParseError):
+            raise hit
+        return [dict(i) for i in hit]
     try:
-        return ShellParser(cmd, cwd, strict=strict).parse()
+        if guard_over_cap(cmd):
+            raise ShellParseError("command past the guard's size limits")
+        out = ShellParser(cmd, cwd, strict=strict).parse()
     except RecursionError:
-        raise ShellParseError("nested too deep")
+        out = ShellParseError("nested too deep")
+    except ShellParseError as exc:
+        out = exc
+    if cache is not None:
+        cache[key] = out
+    if isinstance(out, ShellParseError):
+        raise out
+    return [dict(i) for i in out]
+
+
+def known_prog(prog):
+    return prog in KNOWN_PROGS or prog in SHELLS or prog in CODE_RUNNERS or prog in TEXT_WRAPPERS or \
+        prog in WRAPPERS or bool(INTERPRETERS.match(prog)) or bool(re.fullmatch(r"pip[\d.]*", prog))
 
 
 def git_parts(argv, cwd=None):
@@ -2245,7 +2427,7 @@ def git_parts(argv, cwd=None):
 
 
 def inv_prog(inv):
-    return os.path.basename(inv["argv"][0]) if inv["argv"] else ""
+    return os.path.basename(inv["argv"][0]).lower() if inv["argv"] else ""
 
 
 def first_arg(args):
@@ -2301,14 +2483,91 @@ def rule_git_code_config(inv):
     return bool(kv) and bool(GIT_CONFIG_GUARDED.match(kv[0]) or GIT_CODE_CONFIG.match(kv[0] + "="))
 
 
+INJECTED = object()  # a git alias that comes from config we cannot see (C3)
+# Environment and options that point git at another repo or config than the folder's (C3).
+GIT_REDIRECT_ENV = re.compile(r"^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_CONFIG\w*|GIT_NAMESPACE)$")
+
+
+def git_injected_config(inv):
+    """(key, value) pairs a git invocation injects through -c, --config-env and GIT_CONFIG_*;
+    value None when it cannot be seen here, key "?" when even the key cannot."""
+    argv, env, out = inv["argv"], inv["env"], []
+    k = len(argv) - len(git_parts(argv)[1]) - 1 if argv else 0
+    globs = argv[1:k]
+    for j, a in enumerate(globs):
+        spec = None
+        if a == "-c" and j + 1 < len(globs):
+            key, _, val = globs[j + 1].partition("=")
+            out.append((key, val))
+        elif a == "--config-env" and j + 1 < len(globs):
+            spec = globs[j + 1]
+        elif a.startswith("--config-env="):
+            spec = a[13:]
+        if spec is not None:
+            key, _, var = spec.partition("=")
+            out.append((key, env.get(var)))
+    if "GIT_CONFIG_COUNT" in env:
+        try:
+            n = int(env["GIT_CONFIG_COUNT"])
+        except ValueError:
+            n = -1
+        if n < 0 or n > 64:
+            out.append(("?", None))
+        for i in range(max(0, min(n, 64))):
+            out.append((env.get("GIT_CONFIG_KEY_%d" % i) or "?", env.get("GIT_CONFIG_VALUE_%d" % i)))
+    if "GIT_CONFIG_PARAMETERS" in env:
+        out.append(("?", None))
+    return out
+
+
+def git_redirected(inv):
+    """Does this invocation point git at another repo, work tree or config (or export one)?"""
+    prog = inv_prog(inv)
+    if any(GIT_REDIRECT_ENV.match(k) for k in inv["env"]):
+        return True
+    if prog in ENV_CHANGERS:
+        return any(GIT_REDIRECT_ENV.match(a.split("=", 1)[0]) for a in inv["argv"][1:])
+    if prog != "git":
+        return False
+    for key, _ in git_injected_config(inv):
+        if key == "?" or key.lower().startswith(("url.", "remote.", "include", "core.")):
+            return True
+    return any(a.split("=", 1)[0] in ("--git-dir", "--work-tree", "--config-env") for a in inv["argv"][1:])
+
+
+def git_redirect_dirs(inv):
+    """The folders a redirected git invocation really uses; "$" marks one we cannot resolve."""
+    argv, out = inv["argv"], []
+    vals = [v for k, v in inv["env"].items() if k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")]
+    if inv_prog(inv) in ENV_CHANGERS:
+        vals += [a.split("=", 1)[1] for a in argv[1:] if a.split("=", 1)[0] in ("GIT_DIR", "GIT_WORK_TREE",
+                                                                               "GIT_COMMON_DIR") and "=" in a]
+    elif inv_prog(inv) == "git":
+        for j, a in enumerate(argv[1:], 1):
+            if a in ("--git-dir", "--work-tree") and j + 1 < len(argv):
+                vals.append(argv[j + 1])
+            elif a.startswith(("--git-dir=", "--work-tree=")):
+                vals.append(a.split("=", 1)[1])
+    for v in vals:
+        if not v or any(c in v for c in "$`…"):
+            out.append("$")
+            continue
+        out += [shell_dir(d, v) for d in inv_dirs(inv)] if not os.path.isabs(os.path.expanduser(v)) else \
+            [shell_dir(None, v)]
+    return [d for d in out if d]
+
+
 def git_alias(name, inv):
-    """The alias value git would run for `git <name>`: a -c alias first, then the config of the
-    folder the command runs in. None when there is none; False when it could not be looked up."""
+    """The alias value git would run for `git <name>`: injected config first (-c, --config-env,
+    GIT_CONFIG_*), then the config of the folder the command runs in. None when there is none;
+    False when it could not be looked up; INJECTED when injected config hides it."""
+    for key, val in git_injected_config(inv):
+        if key == "?":
+            return INJECTED
+        if key.lower() == "alias." + name.lower():
+            return INJECTED if val is None else val
     argv = inv["argv"]
-    for j, a in enumerate(argv[:-1]):
-        if a == "-c" and argv[j + 1].lower().startswith("alias.%s=" % name.lower()):
-            return argv[j + 1].split("=", 1)[1]
-    dirs = union([git_parts(argv, d)[2] for d in inv_dirs(inv)]) or [os.path.expanduser("~")]
+    dirs =union([git_parts(argv, d)[2] for d in inv_dirs(inv)]) or [os.path.expanduser("~")]
     for d in dirs:
         val = git_lookup(["config", "--get", "alias." + name], d, ok=(0, 1))
         if val is None:
@@ -2322,6 +2581,9 @@ def expand_git_aliases(invs, root):
     """Resolve git aliases at hook time (design D1, B6): a plain alias becomes the git command it
     names, a `!` alias, an unknown command or a failed lookup gets the text rules over all of root."""
     out = []
+    # Config exported earlier in the command (export GIT_CONFIG_*, GIT_DIR=…) hides any alias.
+    exported = any(inv_prog(i) in ENV_CHANGERS and git_redirected(i) for i in invs) or \
+        any(not i["argv"] and any(GIT_REDIRECT_ENV.match(k) for k in i["env"]) for i in invs)
     for inv in invs:
         for _ in range(6):
             if inv_prog(inv) != "git":
@@ -2329,7 +2591,10 @@ def expand_git_aliases(invs, root):
             sub = git_parts(inv["argv"])[0]
             if not sub or sub in GIT_BUILTINS or "$" in sub or "`" in sub:
                 break
-            val = git_alias(sub, inv)
+            val = INJECTED if exported else git_alias(sub, inv)
+            if val is INJECTED:
+                inv = dict(inv, code=list(inv.get("code", ())) + [root], injected_alias=True)
+                break
             if not val or val.startswith("!"):
                 inv = dict(inv, code=list(inv.get("code", ())) + ([val[1:]] if val else []) + [root])
                 break
@@ -2372,7 +2637,7 @@ def local_url(url):
 # pushes guarded and sends the owner check to its whole-text scan. failures counts lookups that
 # did not answer (error, timeout, budget), so the owner check knows when to distrust "no owner".
 GUARD_BUDGET = 5
-_LOOKUPS = {"cache": None, "deadline": None, "failures": 0, "exhausted": False}
+_LOOKUPS = {"cache": None, "parses": None, "deadline": None, "failures": 0, "exhausted": False}
 
 
 @contextlib.contextmanager
@@ -2381,11 +2646,31 @@ def guard_lookups(budget=GUARD_BUDGET):
     if _LOOKUPS["cache"] is not None:
         yield _LOOKUPS
         return
-    _LOOKUPS.update(cache={}, deadline=time.monotonic() + budget, failures=0, exhausted=False)
+    _LOOKUPS.update(cache={}, parses={}, deadline=time.monotonic() + budget, failures=0, exhausted=False)
     try:
         yield _LOOKUPS
     finally:
-        _LOOKUPS.update(cache=None, deadline=None, failures=0, exhausted=False)
+        _LOOKUPS.update(cache=None, parses=None, deadline=None, failures=0, exhausted=False)
+
+
+def git_exec(argv, timeout):
+    """Run a lookup in its own process group; on timeout kill the whole group, so a child that
+    leaves a grandchild holding the pipe can never stall the hook (C9)."""
+    p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                         text=True, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.communicate(timeout=1)
+        except Exception:
+            pass
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
 
 
 def git_lookup(args, cwd, ok=(0,)):
@@ -2405,8 +2690,7 @@ def git_lookup(args, cwd, ok=(0,)):
             return None
         timeout = min(timeout, left)
     try:
-        p = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True,
-                           timeout=timeout, stdin=subprocess.DEVNULL)
+        p = git_exec(["git", "-C", cwd] + args, timeout=timeout)
         out = p.stdout.splitlines() if p.returncode in ok else None
     except (OSError, subprocess.SubprocessError):
         out = None
@@ -2517,7 +2801,25 @@ BLOCKED_OWNER_MARK = " is a blocked owner; "
 LAST_OWNERS_FILE = "blocked-owners.json"
 # github.com as the host (also ssh. and www.; not api.github.com), an optional port, then the owner.
 GITHUB_URL_OWNER = re.compile(
-    r"(?<![\w.-])(?:(?:ssh|www)\.)?github\.com(?::\d+(?=/))?[:/]+([A-Za-z0-9][\w.-]*)", re.I)
+    r"(?<![\w.-])(?:(?:ssh|www|codeload|gist)\.)?github\.com(?::\d+(?=/))?[:/]+([A-Za-z0-9][\w.-]*)"
+    r"|(?<![\w.-])(?:raw|objects|media|gist|avatars|camo)\.githubusercontent\.com/+([A-Za-z0-9][\w.-]*)", re.I)
+# Homebrew taps live at github.com/<owner>/homebrew-<name>.
+BREW_TAP_OWNER = re.compile(r"\bbrew\s+(?:tap|install|reinstall|upgrade|uninstall)\s+(?:-\S+\s+)*"
+                            r"([A-Za-z0-9][\w.-]*)/[\w.-]+", re.I)
+# An expansion where an owner would be: the owner cannot be known, so with a blocked list set
+# the command is denied for everyone (design D11, C2).
+OWNER_EXPANSION = re.compile(
+    r"(?:github\.com|githubusercontent\.com)(?::\d+)?[:/]+[^\s/'\"]*[$`]"
+    r"|(?:^|[/\s'\"=(])(?:repos|orgs|users)/['\"]?[^\s/'\"]*[$`]"
+    r"|(?:^|\s)(?:-R|--repo|--owner)(?:=|\s+)['\"]?[^\s/'\"]*[$`]"
+    r"|GH_REPO=['\"]?[^\s/'\"]*[$`]"
+    r"|(?<![\w-])(?:owner|org|user|login)(?::|%3A)\s*['\"]?[$`]|(?<![\w-])(?:owner|org)=['\"]?[$`]", re.I)
+OWNER_UNRESOLVED = "\x00unresolved"
+OWNER_LIST_MISSING = "\x00missing"
+OWNER_UNRESOLVED_REASON = ("AgentDeck: this command names a GitHub owner through an expansion the guard cannot "
+                           "resolve, and blocked owners are configured; this is never done. Write the owner out.")
+OWNER_LIST_MISSING_REASON = ("the blocked owners list could not be read (settings unreadable and no saved list), "
+                             "so git and gh network commands need the user's confirmation")
 # Any other host: the URL's first path segment. A host alias from ~/.ssh/config can point at
 # GitHub, and resolving aliases is out of scope, so its path owner is judged the same way.
 URL_PATH_OWNER = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^@/\s]+@)?[^/\s:@]+(?::\d+)?/+"
@@ -2526,8 +2828,9 @@ GH_API_OWNER = re.compile(r"(?:^|/)(?:repos|orgs|users)/([^/?#\s]+)")
 GH_QUALIFIER = re.compile(r"(?:^|\s)(?:org|user|owner):([\w.-]+)|(?:^|\s)repo:([\w.-]+)/", re.I)
 # The whole-text scan: slug forms that name an owner, wherever they sit in the command.
 TEXT_REPO_SPEC = re.compile(r"(?:(?:^|[\s'\"=;&|(])(?:-R|--repo)(?:=|\s+)?|GH_REPO=)['\"]?([^\s'\";&|)]+)")
-TEXT_OWNER = re.compile(r"(?:(?:^|[/\s'\"=(])(?:repos|orgs|users)/|(?<![\w-])(?:owner|org|user)[:=]\s*['\"]?"
-                        r"|--owner(?:=|\s+)['\"]?|(?<![\w-])repo:)([A-Za-z0-9][\w.-]*)", re.I)
+TEXT_OWNER = re.compile(r"(?:(?:^|[/\s'\"=(])(?:repos|orgs|users)/|(?<![\w-])(?:owner|org|user|login)"
+                        r"(?:[:=]|%3A)\s*\\?['\"]?|--owner(?:=|\s+)['\"]?|(?<![\w-])(?:repo|github):)"
+                        r"([A-Za-z0-9][\w.-]*)", re.I)
 # gh commands that do not act on the folder's repo, so its remotes say nothing about them.
 GH_REPO_FREE = {"auth", "search", "config", "extension", "extensions", "alias", "completion", "help",
                 "version", "status", "gist", "ssh-key", "gpg-key", "codespace", "org", "api", "copilot"}
@@ -2544,7 +2847,7 @@ def url_owners(text):
     """Owners a URL-ish word names: the GitHub owner, or the path owner of another host."""
     if not text or "$" in text or "`" in text:
         return []
-    owners = GITHUB_URL_OWNER.findall(text)
+    owners = [a or b for a, b in GITHUB_URL_OWNER.findall(text)]
     m = URL_PATH_OWNER.match(text.strip("'\""))
     return owners + ([m.group(1)] if m and not owners else [])
 
@@ -2555,7 +2858,7 @@ def repo_spec_owner(spec):
         return None
     m = GITHUB_URL_OWNER.search(spec)
     if m:
-        return m.group(1)
+        return m.group(1) or m.group(2)
     parts = spec.strip("/").split("/")
     return parts[0] if len(parts) == 2 else parts[1] if len(parts) == 3 else None
 
@@ -2606,7 +2909,7 @@ def gh_owners(inv):
         else:
             m = GITHUB_URL_OWNER.search(a)
             if m:
-                owners.append(m.group(1))
+                owners.append(m.group(1) or m.group(2))
         if sub == "search":
             owners += [o or r for o, r in GH_QUALIFIER.findall(a)]
     placeholder = False
@@ -2640,8 +2943,42 @@ def inv_dirs(inv):
     return [inv["cwd"]] if inv["cwd"] else list(inv.get("cwds") or [])
 
 
+# git commands that write to the local repo: in a repo of a blocked owner they are denied too.
+GIT_LOCAL_WRITES = {"commit", "merge", "rebase", "cherry-pick", "am", "apply", "revert", "reset", "add", "rm",
+                    "mv", "restore", "clean", "update-ref", "commit-tree", "filter-branch", "notes", "pull"}
+BRANCH_WRITE_FLAGS = {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u",
+                      "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "-t"}
+BRANCH_READ_FLAGS = {"-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged",
+                     "--points-at", "--format", "--sort"}
+
+
+def git_local_write(sub, args):
+    """Does `git <sub> <args>` write to the local repo (design D11, the local-write rule)?"""
+    plain = [a for a in args if not a.startswith("-")]
+    if sub in GIT_LOCAL_WRITES:
+        return True
+    if sub == "tag":
+        return bool(plain) and not any(a in ("-l", "--list", "-v", "--verify", "--contains", "--points-at",
+                                             "-n") or a.startswith("-n") for a in args)
+    if sub == "branch":
+        if any(a in BRANCH_WRITE_FLAGS or a.split("=", 1)[0] in BRANCH_WRITE_FLAGS for a in args):
+            return True
+        return bool(plain) and not any(a.split("=", 1)[0] in BRANCH_READ_FLAGS for a in args)
+    if sub == "stash":
+        return not plain or plain[0] not in ("list", "show")
+    if sub in ("checkout", "switch"):
+        return any(a in ("-b", "-B", "-c", "-C", "--orphan") or a.startswith(("-b", "-c")) and len(a) > 2
+                   for a in args)
+    if sub == "worktree":
+        return bool(plain) and plain[0] in ("add", "move", "remove")
+    return False
+
+
 def git_owners(inv):
     sub, args, _ = git_parts(inv["argv"])
+    if sub and sub not in GIT_URL_SUBS and git_local_write(sub, args):
+        dirs = union([git_parts(inv["argv"], d)[2] for d in inv_dirs(inv)])
+        return [o for d in dirs for o in remote_owners(d)]
     if sub not in GIT_URL_SUBS:
         return []
     owners = [o for a in args for o in url_owners(a.split("=", 1)[1] if a.startswith("-") and "=" in a else a)]
@@ -2681,8 +3018,9 @@ def inv_owners(inv):
 
 
 def text_owners(text):
-    """Every owner the text names in a GitHub URL or slug form (the fail-closed scan)."""
-    owners = GITHUB_URL_OWNER.findall(text) + TEXT_OWNER.findall(text)
+    """Every owner the text names in a GitHub URL or slug form (the always-on scan, C2)."""
+    owners = [a or b for a, b in GITHUB_URL_OWNER.findall(text)] + TEXT_OWNER.findall(text)
+    owners += BREW_TAP_OWNER.findall(text)
     owners += [repo_spec_owner(s) for s in TEXT_REPO_SPEC.findall(text)]
     owners += [o for w in re.split(r"[\s'\"`;&|()<>]+", text) for o in url_owners(w)]
     return [o for o in owners if o]
@@ -2720,7 +3058,7 @@ def git_config_owners(d):
             text = f.read_text(errors="replace")
         except OSError:
             continue
-        owners += GITHUB_URL_OWNER.findall(text)
+        owners += [a or b for a, b in GITHUB_URL_OWNER.findall(text)]
         for line in text.splitlines():
             m = re.match(r'\s*\[url\s+"([^"]+)"\]|\s*(?:url|pushurl|insteadof|pushinsteadof)\s*=\s*(.+)', line, re.I)
             if m:
@@ -2738,42 +3076,179 @@ def guard_state_file(client, name):
         return Path(os.path.expanduser(home)) / client / "state" / name
 
 
-def blocked_owner_names(client):
-    """([names], trusted). The configured list (a lone string counts as one name); when the
-    settings can't be read or the value has a bad type, the last list read (kept in the state
-    folder), untrusted, so blocked_owner() runs its fail-closed scans too."""
-    f = guard_state_file(client, LAST_OWNERS_FILE)
+def owner_layers(client):
+    """([blocked_owners values], failed): the value of every settings layer that sets it (directory
+    files, the client profile, the global file), and whether any layer could not be read."""
+    values, failed = [], False
+
+    def take(data):
+        nonlocal failed
+        if not isinstance(data, dict):
+            failed = True
+        elif "blocked_owners" in data:
+            values.append(data["blocked_owners"])
     try:
-        listed = setting(client, "blocked_owners")
+        files = settings_files(client)
+    except Exception:
+        files, failed = [], True
+    for f in files:
+        try:
+            take(read_settings_file(f))
+        except Exception:
+            failed = True
+    try:
+        take(config(client))
+    except Exception:
+        failed = True
+    try:
+        if config_path():
+            take(settings())
+    except Exception:
+        failed = True
+    return values, failed
+
+
+def blocked_owner_names(client):
+    """([names], trusted, missing). blocked_owners is the union of every settings layer (a nearer
+    layer can add names, never remove them; only editing the global file removes one, design
+    D11, C4); a lone string counts as one name. When a layer can't be read or a value has a bad
+    type, the last list read (kept in the state folder) is added and the result is untrusted, so
+    blocked_owner() runs its fail-closed scans too. missing: a layer failed and no saved list
+    could be read either, so git and gh network commands need a yes (C4)."""
+    try:
+        f = guard_state_file(client, LAST_OWNERS_FILE)
+    except Exception:
+        f = None
+    values, failed = owner_layers(client)
+    names = []
+    for listed in values:
         if isinstance(listed, str):
             listed = [listed]
         if not isinstance(listed, list):
-            raise TypeError("blocked_owners must be a list of names")
-        names = []
+            failed = True
+            continue
         for b in listed:
             if isinstance(b, str) and b.strip() and b.strip() not in names:
                 names.append(b.strip())
-    except Exception:
+    if failed:
         try:
             saved = json.loads(f.read_text())
-            return [s for s in saved if isinstance(s, str) and s.strip()], False
+            if not isinstance(saved, list):
+                raise ValueError("saved list is not a list")
         except Exception:
-            return [], False
+            return names, False, True
+        return union(names, [s.strip() for s in saved if isinstance(s, str) and s.strip()]), False, False
     try:
         if not f.is_file() or json.loads(f.read_text()) != names:
             f.write_text(json.dumps(names))
     except Exception:
         pass
-    return names, True
+    return names, True, False
+
+
+def expanded(word):
+    return any(c in word for c in "$`…")
+
+
+def owner_doubt(inv):
+    """Does this invocation put an expansion where an owner (or the repo git uses) would be? Then
+    the owner can't be known (design D11, C2/C3)."""
+    prog, argv, env = inv_prog(inv), inv["argv"], inv["env"]
+    args = argv[1:]
+    if any(expanded(env.get(k, "")) for k in ("GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")):
+        return True
+    if prog in ENV_CHANGERS:
+        return any(a.split("=", 1)[0] in ("GH_REPO", "GIT_DIR", "GIT_WORK_TREE") and expanded(a) for a in args)
+    if "$" in git_redirect_dirs(inv):
+        return True
+    if prog == "gh":
+        for i, a in enumerate(args):
+            nxt = args[i + 1] if i + 1 < len(args) else ""
+            if a in ("-R", "--repo", "--owner") and expanded(nxt):
+                return True
+            if a.startswith(("--repo=", "--owner=")) or (a.startswith("-R") and len(a) > 2):
+                if expanded(a):
+                    return True
+        plain = [a for a in args if not a.startswith("-")]
+        if any("/" in a and expanded(a.split("/", 1)[0]) for a in plain):
+            return True
+        sub = first_arg(args)
+        rest = plain[1:]
+        if sub == "repo" and rest and any(expanded(a) for a in rest[1:]):
+            return True
+        if sub == "api" and rest and (expanded(rest[0].split("/", 1)[0]) or
+                                      re.search(r"(?:^|/)(?:repos|orgs|users)/[^/]*[$`…]", rest[0])):
+            return True
+        return False
+    if prog != "git":
+        return False
+    sub, gargs, _ = git_parts(argv)
+    plain = [a for a in gargs if not a.startswith("-")]
+    if sub in ("push", "fetch", "pull", "ls-remote", "clone", "archive", "send-pack", "fetch-pack"):
+        j = 0
+        while j < len(gargs):
+            a = gargs[j]
+            if a == "--":
+                return bool(gargs[j + 1:]) and expanded(gargs[j + 1])
+            if not a.startswith("-"):
+                return expanded(a)
+            if a.startswith(("--remote=", "--repo=", "--upload-pack=", "--receive-pack=")) and expanded(a):
+                return True
+            j += 2 if a in GIT_FETCH_VALUE_OPTS else 1
+        return False
+    if sub in ("remote", "submodule") and plain[:1] and plain[0] in ("add", "set-url"):
+        return any(expanded(a) for a in plain[1:])
+    kv = git_config_write(inv)
+    if kv and re.match(r"(?i)(remote\..*\.(url|pushurl)|url\..*)$", kv[0]) and (expanded(kv[0]) or expanded(kv[1])):
+        return True
+    return False
+
+
+def git_network(inv):
+    """A git or gh invocation that may reach a remote (any gh call counts)."""
+    prog = inv_prog(inv)
+    if prog == "gh":
+        return True
+    if prog != "git":
+        return False
+    sub = git_parts(inv["argv"])[0]
+    return sub in ("push", "fetch", "pull", "clone", "ls-remote", "remote", "submodule", "archive", "send-pack",
+                   "fetch-pack", "request-pull") or bool(inv.get("injected_alias")) or \
+        (bool(sub) and sub not in GIT_BUILTINS)
+
+
+def inv_text(inv):
+    """An invocation's words as the shell hands them over (quotes and $'…' decoded)."""
+    return " ".join(inv["argv"]) + " " + " ".join("%s=%s" % kv for kv in inv["env"].items())
+
+
+def redirect_config_owners(d):
+    """Owners in a redirected git dir: its own config (a bare or .git dir) or the repo it is in."""
+    owners = git_config_owners(d)
+    try:
+        cfg = Path(d) / "config"
+        if cfg.is_file():
+            text = cfg.read_text(errors="replace")
+            owners += [a or b for a, b in GITHUB_URL_OWNER.findall(text)]
+            for line in text.splitlines():
+                m = re.match(r'\s*\[url\s+"([^"]+)"\]|\s*(?:url|pushurl|insteadof|pushinsteadof)\s*=\s*(.+)',
+                             line, re.I)
+                if m:
+                    owners += url_owners((m.group(1) or m.group(2)).strip())
+    except OSError:
+        pass
+    return owners
 
 
 def blocked_owner(client, tool, inp, cwd=None):
-    """The blocked_owners entry this Bash call touches, or None (design D11)."""
+    """The blocked_owners entry this Bash call touches, or None (design D11). OWNER_UNRESOLVED
+    when an owner position holds an expansion; OWNER_LIST_MISSING when the list can't be read
+    and the command may reach a remote with git or gh."""
     if tool != "Bash":
         return None
-    listed, trusted = blocked_owner_names(client)
+    listed, trusted, missing = blocked_owner_names(client)
     names = {n.lower(): n for n in listed}
-    if not names:
+    if not names and not missing:
         return None
     cmd = inp.get("command", "") or ""
 
@@ -2783,28 +3258,51 @@ def blocked_owner(client, tool, inp, cwd=None):
                 return names[o.lower()]
         return None
 
-    doubt, dirs = not trusted, [cwd] if cwd else []
+    # Always on (C2): any configured name in a GitHub URL or slug form anywhere in the command.
+    found = hit(text_owners(cmd))
+    if found:
+        return found
+    doubt, dirs, redirects = not trusted, [cwd] if cwd else [], []
+    unresolved = bool(re.search(r"\bgh\b|github|graphql", cmd, re.I)) and bool(OWNER_EXPANSION.search(cmd))
+    network = parse_failed = False
     with guard_lookups() as st:
         before = st["failures"]
         try:
             try:
                 invs = parse_command(cmd, cwd)
             except ShellParseError:
-                doubt = True
+                doubt = parse_failed = True
                 # Lenient: an unmodelled word elsewhere must not hide an owner this command names.
                 invs = parse_command(cmd, cwd, strict=False)
             invs = expand_git_aliases(invs, cmd)
             for inv in invs:
                 dirs += inv_dirs(inv)
-                doubt = doubt or bool(inv.get("code"))
-                found = hit(inv_owners(inv))
-                if found:
-                    return found
+                redirects += [d for d in git_redirect_dirs(inv) if d != "$"]
+                doubt = doubt or bool(inv.get("code")) or git_redirected(inv)
+                unresolved = unresolved or owner_doubt(inv)
+                network = network or git_network(inv)
+                if names:
+                    found = hit(text_owners(inv_text(inv))) or hit(inv_owners(inv))
+                    if found:
+                        return found
         except Exception:
-            doubt = True
+            doubt = parse_failed = True
         doubt = doubt or st["failures"] > before or st["exhausted"]
-    if doubt:
-        return hit(text_owners(cmd)) or hit(o for d in union(dirs) for o in git_config_owners(d))
+    if parse_failed and re.search(r"\b(git|gh)\b", cmd, re.I):
+        network = True
+    if names and unresolved:
+        return OWNER_UNRESOLVED
+    if names and doubt:
+        found = hit(o for d in union(dirs) for o in git_config_owners(d)) or \
+            hit(o for d in union(redirects) for o in redirect_config_owners(d))
+        if found:
+            return found
+    if names and redirects:
+        found = hit(o for d in union(redirects) for o in redirect_config_owners(d))
+        if found:
+            return found
+    if missing and network:
+        return OWNER_LIST_MISSING
     return None
 
 
@@ -2938,7 +3436,10 @@ BASH_RULES = [
     (rule_gh_write, "GitHub write"),
     (rule_aws_change, "AWS change"),
     (rule_git_code_config, "git config that runs code or changes how git reaches a remote"),
+    (lambda inv: bool(inv.get("injected_alias")), "a git command from config injected through the environment"),
 ]
+UNRESOLVED_PROGRAM = "a program word the guard cannot resolve may run git, gh or another guarded tool"
+OVER_CAP = "a command too long or with too many cd steps for the guard to model"
 
 
 def bash_reason(cmd, shell_parser=True, cwd=None):
@@ -2949,12 +3450,28 @@ def bash_reason(cmd, shell_parser=True, cwd=None):
     try:
         invs = parse_command(cmd, cwd)
     except ShellParseError:
-        return text_reason(cmd)
+        return text_reason(cmd) or unparsed_reason(cmd, cwd)
     with guard_lookups() as st:
         invs = expand_git_aliases(invs, cmd)
         why = parsed_reason(invs)
         # Out of lookup time: the text rules decide what the lookups could not.
         return why or (text_reason(cmd) if st["exhausted"] else None)
+
+
+def unparsed_reason(cmd, cwd=None):
+    """After the text rules found nothing in a command the parser could not model: too big to
+    model, or a program word that may expand to a guarded program (C1, C7)."""
+    if guard_over_cap(cmd):
+        return OVER_CAP
+    try:
+        invs = parse_command(cmd, cwd, strict=False)
+    except ShellParseError:
+        return None
+    for inv in invs:
+        w = inv["argv"][0] if inv["argv"] else ""
+        if w and (UNRESOLVED_WORD.search(w) or "{" in w) and hidden_program(w):
+            return UNRESOLVED_PROGRAM
+    return None
 
 
 def parsed_reason(invs):
@@ -3336,12 +3853,62 @@ def runs_agentdeck(inv, roots):
         any(os.path.dirname(os.path.realpath(script)) == os.path.realpath(r) for r in roots)
 
 
-def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, files=(), names=()):
+def non_writer(inv):
+    """Programs whose arguments are never write targets (C9): openspec, pytest, make, and test
+    or run subcommands of npm, cargo, go and friends."""
+    prog = inv_prog(inv)
+    if prog in NON_WRITERS:
+        return True
+    return first_arg(inv["argv"][1:]) in NON_WRITER_SUBS.get(prog, ())
+
+
+def could_reach(word, cwds, chain_dirs, names, target=True):
+    """Could a word the shell still expands ($, `, glob, brace) land in one of chain_dirs or name a
+    settings file (C4)? For a write target a parameter or substitution may expand to any path at
+    all. target=False is an unknown program's word, which may not be a path: only a glob or brace
+    whose folder may be a settings-chain folder counts."""
+    m = UNRESOLVED_WORD.search(word)
+    if not m:
+        return False
+    base_pat = word.rsplit("/", 1)[-1]
+    if any(c in word for c in "$`…"):
+        return target
+    if target:
+        for cand in brace_expand(base_pat):
+            if any(fnmatch.fnmatchcase(n, cand) for n in names):
+                return True
+    prefix, tail = word[:m.start()], word[m.start():]
+    if ".." in tail:
+        return True
+    head = prefix[:prefix.rfind("/") + 1] if "/" in prefix else ""
+    head = os.path.expanduser(head) if head.startswith("~") else head
+    if os.path.isabs(head):
+        bases = [os.path.normpath(head)]
+    elif not cwds:
+        return True
+    else:
+        bases = [os.path.normpath(os.path.join(c, head)) for c in cwds]
+    for b in bases:
+        for b2 in {b, os.path.realpath(b)}:
+            for d in chain_dirs:
+                for d2 in {d, os.path.realpath(d)}:
+                    if d2 == b2 or d2.startswith(b2.rstrip("/") + "/"):
+                        return True
+    return False
+
+
+COPY_RECURSIVE = re.compile(r"^-(?!-)\w*[rRaT]|^--(recursive|archive|no-target-directory)$")
+
+
+def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, files=(), names=(), chain_dirs=()):
     """Does this tool call write inside any of bases, or to one of files, or to a file named one
-    of names? exempt(path) drops a path from the check. Known writers count their exact targets;
-    known readers and interpreters count none (interpreter code is text-checked); any other
-    program counts every path it is given (design D3, fail closed)."""
+    of names, or into one of chain_dirs (the settings-chain folders, where writing the folder's
+    top level or an unresolved word that may expand there counts, C4)? exempt(path) drops a path
+    from the check. Known writers count their exact targets; known readers, non-writers and
+    interpreters count none (interpreter code is text-checked); any other program counts every
+    path it is given that exists or has a / (design D3, fail closed; C9)."""
     file_set = {os.path.realpath(f) for f in files} | {os.path.normpath(f) for f in files}
+    chain = {os.path.normpath(d) for d in chain_dirs} | {os.path.realpath(d) for d in chain_dirs}
 
     def hit(path):
         if not path or (exempt and exempt(path)):
@@ -3349,6 +3916,9 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
         # The base itself counts too (`mv x <state>/`, `rm -r <state>`).
         return any(under(path + "/x", b) is not None for b in bases) or os.path.basename(path) in names \
             or os.path.normpath(path) in file_set or os.path.realpath(path) in file_set
+
+    def is_chain(path):
+        return bool(chain) and (os.path.normpath(path) in chain or os.path.realpath(path) in chain)
 
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return hit(edit_path(inp))
@@ -3370,15 +3940,41 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
     except ShellParseError:
         return named(cmd)
 
-    def any_hit(inv, words):
+    def copy_into(inv, folder):
+        """cp/mv/install/ln into a settings-chain folder: the names it creates there count."""
+        prog, args = inv_prog(inv), inv["argv"][1:]
+        if prog in ("rsync", "scp") or any(COPY_RECURSIVE.match(a) for a in args):
+            return True
+        plain = [a for a in args if not a.startswith("-")]
+        targets = [args[j + 1] for j, a in enumerate(args[:-1]) if a in WRITE_TARGET_OPTS]
+        sources = [a for a in plain if a not in targets]
+        if not targets:
+            sources = sources[:-1]
+        for s in sources:
+            if UNRESOLVED_WORD.search(s) or s.endswith(("/", "/.")) or hit(os.path.join(folder, os.path.basename(s))):
+                return True
+        return False
+
+    def any_hit(inv, words, copy=False, target=True):
         for t in words:
+            if chain and UNRESOLVED_WORD.search(t) and could_reach(t, inv_dirs(inv), chain, names, target):
+                return True
             path = shell_dir(inv["cwd"], t)
             if path is None:
                 if named(cmd):
                     return True
             elif hit(path):
                 return True
+            elif is_chain(path) and (not copy or copy_into(inv, path)):
+                return True
         return False
+
+    def counts(inv, w):
+        """C9: an unknown program's plain word is a write target only if it could be a path."""
+        if "/" in w or w.startswith("~") or UNRESOLVED_WORD.search(w) or os.path.basename(w) in names:
+            return True
+        path = shell_dir(inv["cwd"], w)
+        return path is None or os.path.lexists(path)
 
     modules = set()  # `python3 -m mod args` also yields `mod args`: that is still the interpreter
     for inv in invs:
@@ -3390,7 +3986,7 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
         if INTERPRETERS.match(inv_prog(inv)) and "-m" in args:
             modules.add(tuple(args[args.index("-m") + 1:]))
         if precise_writer(inv):
-            if any_hit(inv, write_targets(inv)):
+            if any_hit(inv, write_targets(inv), copy=inv_prog(inv) in WRITE_LAST_ARG):
                 return True
         elif (INTERPRETERS.match(inv_prog(inv)) and not interpreter_writes_in_place(inv)) or \
                 tuple(inv["argv"]) in modules:
@@ -3399,13 +3995,16 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
             if any(named(c) for c in inv.get("code", ())) or any_hit(inv, words[1:] if words[:1] == [
                     next((a for a in args if not a.startswith("-")), None)] else words):
                 return True
+        elif non_writer(inv):
+            if inv.get("code") and any(named(c) for c in inv["code"]):
+                return True
         elif not reader(inv):
-            words = path_words(args)
+            words = [w for w in path_words(args) if counts(inv, w)]
             if inv_prog(inv) == "git":
                 gcwd = git_parts(inv["argv"], inv["cwd"])[2]
                 if gcwd and hit(gcwd):
                     return True
-            if any_hit(inv, words) or any(named(c) for c in inv.get("code", ())):
+            if any_hit(inv, words, target=False) or any(named(c) for c in inv.get("code", ())):
                 return True
         elif inv.get("code") and any(named(c) for c in inv["code"]):
             return True
@@ -3445,7 +4044,8 @@ def agentdeck_write(client, tool, inp, shell_parser=True, cwd=None):
     if edits_agentdeck(tool, inp, shell_parser, cwd, workspace(client)):
         return "editing AgentDeck's own files"
     dirs, files = settings_targets(client)
-    if writes_into(tool, inp, dirs, shell_parser, cwd, files=files, names=SETTINGS_NAMES):
+    chain = union(dirs, [os.path.dirname(f) for f in files])
+    if writes_into(tool, inp, dirs, shell_parser, cwd, files=files, names=SETTINGS_NAMES, chain_dirs=chain):
         return "editing AgentDeck's settings"
     return None
 
@@ -3454,15 +4054,93 @@ def agentdeck_write(client, tool, inp, shell_parser=True, cwd=None):
 #
 # The user's yes reaches AgentDeck only through the harness's UserPromptSubmit hook. A sub-agent
 # that runs `agentdeck.py hook` itself could hand it a forged prompt, and clear, wait, replay,
-# grant, answer, settle and thread writes change what the user sees. So a sub-agent may run only
-# the read and feedback commands below; anything else, or anything we can't read, is denied.
+# grant, answer and thread writes change what the user sees. So a sub-agent may run only the
+# read, feedback and settle commands below (C8: settle cannot forge a yes, and sub_agents/RULES.md
+# tells them to run it); anything else, or anything we can't read, is denied.
 
-SUBAGENT_CLI = {"feedback", "feedback-reply", "feedback_items", "names", "board", "summary", "sub_agents",
-                "book", "usage", "status", "out", "workspace", "harness", "clients", "setup", "help", "-h",
-                "--help", "profile-home", "workspace-home"}
+SUBAGENT_CLI = {"feedback", "feedback-reply", "feedback_items", "settle", "names", "board", "summary",
+                "sub_agents", "book", "usage", "status", "out", "workspace", "harness", "clients", "setup", "help",
+                "-h", "--help", "profile-home", "workspace-home"}
 AGENTDECK_CLI_TEXT = re.compile(r"agentdeck(?:\.py)?['\"]?[\s,]+['\"]?([\w-]+)"
                                 r"(?:['\"]?[\s,]+['\"]?[^\s,'\"]+['\"]?[\s,]+['\"]?([\w-]+))?")
 AGENTDECK_IMPORT = re.compile(r"\bimport\s+agentdeck\b|\bfrom\s+agentdeck\s+import\b|agentdeck-hook")
+# Code that could hand the hook a forged prompt or write an authorization (C5): it names
+# AgentDeck with one of these, or loads code indirectly while naming AgentDeck or these.
+FORGE_WORDS = re.compile(r"\bhook(?:-auto)?\b|UserPromptSubmit|authoriz|clear_response|handle_hook|"
+                         r"consume_head|head_approval", re.I)
+CODE_LOADERS = re.compile(r"\brunpy\b|\bimportlib\b|__import__|\bexec\s*\(|\bexecfile\b|SourceFileLoader|"
+                          r"spec_from_file_location|\bimp\.load", re.I)
+OPENED_FILE = re.compile(r"open\(\s*['\"]([^'\"]+)['\"]")
+SCRIPT_READ_LIMIT = 1 << 20
+
+
+def read_script(path):
+    """A script's text (first MiB), or None when it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(SCRIPT_READ_LIMIT).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
+def is_agentdeck_script(path):
+    """agentdeck.py itself, through any link, or a byte-for-byte copy of it."""
+    try:
+        real = os.path.realpath(path)
+        if os.path.basename(real) == "agentdeck.py":
+            return True
+        if not os.path.isfile(real):
+            return False
+        for r in agentdeck_roots():
+            mine = os.path.join(r, "agentdeck.py")
+            if os.path.isfile(mine) and os.path.getsize(mine) == os.path.getsize(real):
+                with open(mine, "rb") as a, open(real, "rb") as b:
+                    if a.read() == b.read():
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def forges_yes(text, state=None, depth=0):
+    """Does this code look like it reaches AgentDeck's hook, authorizations or state (C5)?"""
+    if not text:
+        return False
+    low = text.lower()
+    names_ad = "agentdeck" in low
+    names_state = bool(state) and state in text
+    if names_state or (names_ad and FORGE_WORDS.search(text)):
+        return True
+    if CODE_LOADERS.search(text):
+        if names_ad or "deck" in low or FORGE_WORDS.search(text):
+            return True
+        if depth < 2:
+            for path in OPENED_FILE.findall(text):
+                if is_agentdeck_script(path) or forges_yes(read_script(path), state, depth + 1):
+                    return True
+    return False
+
+
+def script_operand(inv):
+    """The script file a shell, `source` or interpreter invocation runs, or None."""
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    if prog in ("source", "."):
+        return args[0] if args else None
+    if not (prog in SHELLS or INTERPRETERS.match(prog)):
+        return None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if not a.startswith("-") or a == "-":
+            return a if a != "-" else None
+        if a in ("-c", "-e", "-E", "-m", "-p", "--eval", "--print") or \
+                (a.startswith("-") and not a.startswith("--") and ("c" in a[1:] and prog in SHELLS)):
+            return None
+        i += 2 if a in ("-W", "-X", "-o", "+o", "-O", "+O", "--rcfile", "--init-file", "-r", "--require",
+                        "-I") else 1
+    return None
 
 
 def agentdeck_cli_call(inv):
@@ -3483,8 +4161,12 @@ def agentdeck_cli_call(inv):
                 return (argv[i + 2] if len(argv) > i + 2 else ""), argv[i + 3:]
             return None
         i += 2 if argv[i] in ("-W", "-X") else 1
-    if i < len(argv) and os.path.basename(argv[i]) == "agentdeck.py":
-        return (argv[i + 1] if len(argv) > i + 1 else ""), argv[i + 2:]
+    if i < len(argv):
+        script = argv[i]
+        paths = [script] if os.path.isabs(os.path.expanduser(script)) else \
+            [p for p in (shell_dir(d, script) for d in inv_dirs(inv)) if p]
+        if os.path.basename(script) == "agentdeck.py" or any(is_agentdeck_script(p) for p in paths):
+            return (argv[i + 1] if len(argv) > i + 1 else ""), argv[i + 2:]
     return None
 
 
@@ -3502,9 +4184,12 @@ def agentdeck_cli_text(text):
     return None
 
 
-def agentdeck_cli_reason(cmd, shell_parser=True, cwd=None):
-    """Why a sub-agent may not run this Bash command (AgentDeck's state-changing CLI), or None."""
+def agentdeck_cli_reason(cmd, shell_parser=True, cwd=None, state=None):
+    """Why a sub-agent may not run this Bash command (AgentDeck's state-changing CLI, or code
+    that may forge the user's yes), or None."""
     why = "running agentdeck.py %s is the head's job; a sub-agent never answers or clears for the user"
+    forged = ("running code that reaches AgentDeck's hook, authorizations or state is the head's job; a "
+              "sub-agent never answers or clears for the user")
     if not shell_parser:
         sub = agentdeck_cli_text(cmd)
         return why % sub if sub else None
@@ -3512,15 +4197,32 @@ def agentdeck_cli_reason(cmd, shell_parser=True, cwd=None):
         invs = parse_command(cmd, cwd)
     except ShellParseError:
         sub = agentdeck_cli_text(cmd)
-        return why % sub if sub else None
+        return why % sub if sub else (forged if forges_yes(cmd, state) else None)
     for inv in invs:
         call = agentdeck_cli_call(inv)
         if call and not cli_allowed(*call):
             return why % call[0]
+        if call:
+            continue
         for code in inv.get("code", ()):
             sub = agentdeck_cli_text(code)
             if sub:
                 return why % sub
+            if code != cmd and forges_yes(code, state):
+                return forged
+        script = script_operand(inv)
+        if script:
+            if any(c in script for c in "$`…"):
+                continue  # an unresolved script: the text rules and README gap cover it
+            paths = [script] if os.path.isabs(os.path.expanduser(script)) else \
+                [p for p in (shell_dir(d, script) for d in inv_dirs(inv)) if p]
+            texts = [read_script(os.path.expanduser(p)) for p in paths]
+            if any(is_agentdeck_script(p) for p in paths):
+                return why % "(a copy or link)"
+            if not any(t is not None for t in texts):
+                texts = [cmd]  # not there yet: written by this same command, so its text shows it
+            if any(forges_yes(t, state) for t in texts if t is not None):
+                return forged
     return None
 
 
@@ -3624,12 +4326,28 @@ def pre_tool_use(client, d, tool, inp, aid, session_id, cwd):
     exception, falls back to guard_fallback() instead of allowing."""
     # Blocked owners first, for everyone: no card, no approval, no authorization consumed.
     owner = blocked_owner(client, tool, inp, cwd)
-    if owner:
+    if owner == OWNER_UNRESOLVED:
+        return deny_output(OWNER_UNRESOLVED_REASON)
+    if owner == OWNER_LIST_MISSING:
+        if aid:
+            return deny_output("Blocked by agentdeck: %s. Do not retry or work around this; put what you "
+                               "wanted in your final report." % OWNER_LIST_MISSING_REASON)
+        if not consume_head_authorization(client, tool, inp):
+            try:
+                request_head_approval(client, tool, inp, OWNER_LIST_MISSING_REASON)
+            except Exception:
+                pass  # unreadable settings can break the card's notification; the ask still stands
+            return ask_output("AgentDeck: %s." % OWNER_LIST_MISSING_REASON)
+    elif owner:
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": BLOCKED_OWNER_REASON % owner}}
     parser = guard_parser(client)
     if aid and tool == "Bash":
-        cli = agentdeck_cli_reason(inp.get("command", "") or "", parser, cwd)
+        try:
+            state = str(state_dir(client))
+        except Exception:
+            state = None
+        cli = agentdeck_cli_reason(inp.get("command", "") or "", parser, cwd, state)
         if cli:
             # No card: a sub-agent never needs the user's yes for this, the head does it.
             return deny_output("Blocked by agentdeck: %s. Do not retry or work around this; put what you "
@@ -5647,14 +6365,9 @@ def main(argv):
         desktop(argv[2], " ".join(argv[3:]))
         return 0
     if cmd == "hook-auto":
-        raw = sys.stdin.read()
-        try:
-            out = handle_auto_hook(raw, copilot="--copilot" in argv[2:])
-            if out:
-                print(json.dumps(out))
-        except Exception as exc:
-            print("agentdeck hook-auto: %s" % exc, file=sys.stderr)
-            return 1
+        out = run_auto_hook(sys.stdin.read(), copilot="--copilot" in argv[2:])
+        if out:
+            print(json.dumps(out))
         return 0
     client = argv[2]
     if cmd == "hook":

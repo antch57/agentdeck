@@ -255,8 +255,18 @@ Scripts and embedded code (`bash file`, `source`, `<(…)`, `/dev/stdin`,
 rules over the whole command. A `cd` only counts along an unbroken `&&` chain;
 after `;`, `||`, a pipe, `&`, `popd`/`cd -` or inside `if`/loops the folder is
 unknown, so a push is not treated as local, and owner checks look at every
-folder it could be. Pushes to a local path or `file://` remote are not treated
-as outward.
+folder it could be. zsh's `cd old new` and any `CDPATH` also leave the folder
+unknown. Pushes to a local path or `file://` remote are not treated as outward.
+
+The parser is never looser than those raw-text rules on a real command. A
+program it does not know (`gtimeout`, `strace`, `fakeroot`, `bundle exec`,
+`mise exec`, zsh `repeat`, `- cmd`, `always` blocks…), or any command handed
+a word such as `git`, `gh`, `npm`, `curl` or `aws`, also gets the raw-text
+rules over the whole command. A program word that can only be known at run
+time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`) is denied
+to sub-agents and asked of the head. Program names are matched in lower case.
+Commands over 50 000 characters or 100 `cd` steps are not parsed: the raw-text
+rules run, and otherwise a sub-agent is denied and the head asked.
 
 The guard is a safety net, not a sandbox: credentials are the real backstop
 (keep work-org tokens off the machine). Direct writes into the client's state
@@ -264,42 +274,55 @@ directory, AgentDeck's own files or its settings (`~/.agentdeck/`, every
 `agentdeck.settings.json` and `agentdeck.json`, the profile's and workspace's
 `.mcp.json`) ask the head and are denied for sub-agents. Known readers (`cat`,
 `grep`, `sed -n`, `ls`, `diff`, `git log`/`show`/`diff`/`status`…) and
-running `python3 agentdeck.py …` are fine; any other program is assumed to
-write every path it is given (`perl -pi`, `ed`, `curl -o`, `tar -C`, `chmod`,
-`git -C <root> checkout`…). Interpreters count only absolute paths they name
-and paths in their inline code, so `python3 -m unittest` inside the checkout
-does not ask. A sub-agent may run only AgentDeck's read and feedback
-commands (`feedback`, `feedback-reply`, `feedback_items`, `names`, `board`,
-`summary`, `thread list`…); `hook`, `clear`, `wait`, `settle`, thread writes
-and the rest are the head's, so a sub-agent cannot answer for the user.
+running `python3 agentdeck.py …` are fine, and so are `openspec`, `pytest`,
+`make` and `npm`/`cargo`/`go` test and run commands. Any other program is
+assumed to write every path it is given that exists or contains `/` (`perl
+-pi`, `ed`, `curl -o`, `tar -C`, `chmod`, `git -C <root> checkout`…).
+Interpreters count only absolute paths they name and paths in their inline
+code, so `python3 -m unittest` inside the checkout does not ask. Settings are
+also protected by pattern and folder: a write target still to be expanded
+(`agentdeck.settings.{json,bak}`, `*.json`, `"$out"`) counts when it could
+land on a settings file, and so does copying, `rsync`, `tar -C` or `unzip -d`
+into the workspace, a folder above it, the profile folder or `~/.agentdeck`.
+So a sub-agent should write to literal paths. A sub-agent may run only
+AgentDeck's read, feedback and settle commands (`feedback`,
+`feedback-reply`, `feedback_items`, `settle`, `names`, `board`, `summary`,
+`thread list`…). `hook`, `clear`, `wait`, `answer`, thread writes and the rest
+belong to the head, so a sub-agent cannot answer for the user. Sub-agents are
+also denied code that reaches AgentDeck's hook through a link, a copy,
+`runpy`/`importlib`/`exec`, or a script that names AgentDeck with `hook`,
+`UserPromptSubmit` or an authorization. A yes only ever drops AgentDeck's own
+card; it never turns into an allow, so the harness's own prompt still applies.
 
 Before any of that, a command touching a `blocked_owners` repo is denied
-outright. Only the names you list count; nothing is detected for you. The
-owner comes from `-R`/`--repo`, GitHub URLs (`github.com`, `ssh.github.com`,
-`www.github.com`, with or without a port), `gh api` `repos/`/`orgs/`/`users/`
-paths, `--owner`, `GH_REPO` (also when exported earlier in the command), the
-URL argument of any URL-taking git command (`push`, `fetch`, `pull`, `clone`,
-`ls-remote`, `remote add`/`set-url`, `submodule add`, `config`), and the remotes of the folder (fetch and push URLs, every
-`insteadOf` rule). Git aliases are resolved when the hook runs, and `git
-config` writes to `alias.*`, `core.hooksPath`, `core.sshCommand` or a
-remote's `receivepack`/`uploadpack` are guarded. When the guard can't be sure
-(a command it can't parse, a program name built at run time, embedded code, a
-failed or slow git lookup) it scans the whole command, and the `.git/config`
-of every folder the command may run in, for a listed name, and denies on a
-match. If the guard itself fails (a bug, malformed settings), it falls back to
-the raw-text rules and that scan, never to allowing; unreadable settings keep
-the last `blocked_owners` list read. All git lookups in one hook call share a
-cache and a 5 second budget.
+outright ([Block work or other accounts](#block-work-or-other-accounts)). If
+the guard itself fails (a bug, malformed settings), it falls back to the
+raw-text rules and the owner scan, never to allowing. All git lookups in one
+hook call share a cache and a 5 second budget, and each runs in its own
+process group that is killed on timeout. The Copilot `hook-auto` path fails
+closed the same way: on an error, or when no client matches the session, a
+sub-agent's tool call is denied and the head is asked when the raw-text rules
+match.
 
-Remaining gaps: raw-text matching still misses a program built at run time
-that names no rule word. The guard does not see inside script files written
-earlier (`bash ./x.sh`), what an interpreter script or a `make` target does,
-or what `curl` reads. An SSH host alias (`git@work:owner/repo`) is judged by
-its path owner only, without reading `~/.ssh/config`. The `blocked_owners`
-check covers Bash `gh`/`git` only, not MCP GitHub tools. The harness's
-UserPromptSubmit payload carries nothing a shell can't copy, so blocking a
-sub-agent from running `agentdeck.py hook` is the only defense against a
-forged yes.
+**What the guard cannot do.** The guard is best-effort. It runs as the same
+Unix user as the agents, so:
+- A script written to a temp path and then run is invisible to it. The guard
+  reads a script for plain mentions of AgentDeck's hook, but a script can
+  push, call the GitHub API, rewrite settings or feed the hook through
+  encoded or built-up names.
+- A hook payload can't be authenticated: the harness's UserPromptSubmit
+  payload carries nothing a shell can't copy.
+- It does not see what a `make` target or an interpreter script does, or
+  what `curl` reads.
+- An SSH host alias (`git@work:owner/repo`) is judged by its path owner only,
+  without reading `~/.ssh/config`.
+- The `blocked_owners` check covers Bash `gh`/`git` (and GitHub URLs in any
+  command), not MCP GitHub tools.
+
+The real controls are credentials and the harness's permission prompt. The
+GitHub tokens and SSH keys on the machine must have no access to the accounts
+you block, and no push rights where a push needs your yes. Keep the harness's
+own permission prompt or sandbox as the last gate for anything outward.
 
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
@@ -325,6 +348,60 @@ CLI, installed separately: the design group runs it directly. Run
 `openspec init --tools claude` or `--tools github-copilot` in each repo; it
 creates the repo's `openspec/` folder and that tool's OpenSpec skills. Put a plugin in `plugins` with `true` to load it
 in the head agent's session after all.
+
+### Block work or other accounts
+
+If you work for an employer or a client, or share a machine with other
+GitHub accounts, list the GitHub owners (organizations or users) AgentDeck
+must never touch. AgentDeck can't tell which accounts are yours, so nothing
+is detected: only the names you list count. Put them in your global settings
+file, `~/.agentdeck/agentdeck.settings.json` (or the file `AGENTDECK_CONFIG`
+names):
+
+```json
+{
+  "blocked_owners": ["org-one", "org-two"]
+}
+```
+
+The default is an empty list, which blocks nothing. Names compare
+case-insensitively. For a listed owner, the head and every sub-agent are
+denied, with no card and no way to approve:
+- `gh` commands on its repos (`-R`, `--repo`, `--owner`, `GH_REPO`, `gh api`
+  paths, search qualifiers such as `org:` and `user:`, graphql `owner:` and
+  `login:`);
+- git remote commands: `push`, `fetch`, `pull`, `clone`, `ls-remote`,
+  `remote add`/`set-url`, `submodule add`, through the URL or the folder's
+  remotes, `insteadOf` rules included;
+- `git init` plus `remote add`, and `gh repo clone`;
+- local git writes in a folder whose remotes belong to a listed owner:
+  `commit`, `tag`, `branch` create or delete, `merge`, `rebase`,
+  `cherry-pick`, `am`, `stash`, `add`, `rm`, `mv`, `checkout -b`,
+  `switch -c`, `worktree add`, `reset`. Read-only git (`status`, `log`,
+  `diff`, `show`) still works;
+- any command that names a listed owner in a GitHub URL or slug form,
+  anywhere: `curl https://api.github.com/repos/org-one/…`,
+  `raw.githubusercontent.com/org-one/…`, `go get github.com/org-one/…`,
+  `brew tap org-one/…`, `pip install git+https://github.com/org-one/…`, even a
+  commit message.
+
+When the guard can't be sure (a command it can't parse, an unknown program,
+embedded code, `GIT_DIR`/`--git-dir` or injected git config, a failed git
+lookup), it also scans the `.git/config` of every folder the command may run
+in. When an owner is hidden behind an expansion (`gh repo view
+"$OWNER/x"`, `git clone $URL`) and the list is not empty, the command is
+denied: write the owner out.
+
+**Layers.** `blocked_owners` is the union of every settings file: workspace
+files, the client profile and the global file. A nearer file can add names
+but never remove one, and `[]` in a nearer file changes nothing. To remove a
+name, edit the file that lists it (normally the global file). AgentDeck keeps
+the last list it read in the client's `state/blocked-owners.json`. If a
+settings file can't be read, that saved list is used. If neither can be read,
+git and gh network commands are denied to sub-agents and asked of the head.
+
+This is a safety net, not a guarantee. Keep tokens and SSH keys for blocked
+accounts off the machine (see [What the guard cannot do](#settings-files)).
 
 ### Settings flags
 
