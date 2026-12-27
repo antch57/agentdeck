@@ -2256,6 +2256,95 @@ def rule_git_push(inv):
     return inv_prog(inv) == "git" and git_parts(inv["argv"])[0] == "push"
 
 
+# git's own commands: an alias never shadows one of these, so only other words are looked up.
+GIT_BUILTINS = set("""add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore
+check-mailmap check-ref-format checkout checkout-index cherry cherry-pick citool clean clone column commit
+commit-graph commit-tree config count-objects credential describe diff diff-files diff-index diff-tree difftool
+fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck
+gc get-tar-commit-id grep gui hash-object help init instaweb interpret-trailers log ls-files ls-remote ls-tree
+mailinfo mailsplit maintenance merge merge-base merge-file merge-tree mktag mktree mv name-rev notes
+pack-objects pack-refs prune pull push range-diff read-tree rebase reflog remote repack replace request-pull
+rerere reset restore rev-list rev-parse revert rm send-email send-pack shortlog show show-branch show-ref
+sparse-checkout stash status stripspace submodule switch symbolic-ref tag update-index update-ref var
+verify-commit verify-pack verify-tag version whatchanged worktree write-tree lfs""".split())
+# git config keys whose value runs code or changes how git reaches a remote (design D3/D11, B6).
+GIT_CONFIG_GUARDED = re.compile(r"(?i)alias\..+|remote\..+\.(receivepack|uploadpack)$")
+GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--unset",
+                    "--unset-all", "--remove-section", "--rename-section", "-e", "--edit", "get", "list", "unset"}
+
+
+def git_config_write(inv):
+    """(key, value) of a `git config` write, or None for a read or anything else."""
+    if inv_prog(inv) != "git":
+        return None
+    sub, args, _ = git_parts(inv["argv"])
+    if sub != "config":
+        return None
+    plain, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in GIT_CONFIG_READS:
+            return None
+        if a in ("-f", "--file", "--blob", "--type", "--default", "--comment"):
+            i += 2
+            continue
+        if not a.startswith("-"):
+            plain.append(a)
+        i += 1
+    if plain[:1] == ["set"]:
+        plain = plain[1:]
+    return (plain[0], plain[1]) if len(plain) >= 2 else None
+
+
+def rule_git_code_config(inv):
+    kv = git_config_write(inv)
+    return bool(kv) and bool(GIT_CONFIG_GUARDED.match(kv[0]) or GIT_CODE_CONFIG.match(kv[0] + "="))
+
+
+def git_alias(name, inv):
+    """The alias value git would run for `git <name>`: a -c alias first, then the config of the
+    folder the command runs in. None when there is none; False when it could not be looked up."""
+    argv = inv["argv"]
+    for j, a in enumerate(argv[:-1]):
+        if a == "-c" and argv[j + 1].lower().startswith("alias.%s=" % name.lower()):
+            return argv[j + 1].split("=", 1)[1]
+    dirs = union([git_parts(argv, d)[2] for d in inv_dirs(inv)]) or [os.path.expanduser("~")]
+    for d in dirs:
+        val = git_lookup(["config", "--get", "alias." + name], d, ok=(0, 1))
+        if val is None:
+            return False
+        if val:
+            return val[0]
+    return None
+
+
+def expand_git_aliases(invs, root):
+    """Resolve git aliases at hook time (design D1, B6): a plain alias becomes the git command it
+    names, a `!` alias, an unknown command or a failed lookup gets the text rules over all of root."""
+    out = []
+    for inv in invs:
+        for _ in range(6):
+            if inv_prog(inv) != "git":
+                break
+            sub = git_parts(inv["argv"])[0]
+            if not sub or sub in GIT_BUILTINS or "$" in sub or "`" in sub:
+                break
+            val = git_alias(sub, inv)
+            if not val or val.startswith("!"):
+                inv = dict(inv, code=list(inv.get("code", ())) + ([val[1:]] if val else []) + [root])
+                break
+            try:
+                words = shlex.split(val)
+            except ValueError:
+                inv = dict(inv, code=list(inv.get("code", ())) + [root])
+                break
+            argv = inv["argv"]
+            k = len(argv) - len(git_parts(argv)[1]) - 1
+            inv = dict(inv, argv=argv[:k] + words + argv[k + 1:])
+        out.append(inv)
+    return out
+
+
 # ---------- guard: local pushes (design D2) ----------
 #
 # A push whose destination is a local path or file:/// URL never leaves the machine, so it
@@ -2278,16 +2367,54 @@ def local_url(url):
     return url in (".", "..") or url.startswith(("/", "./", "../", "file:///"))
 
 
+# One hook call's git lookups (design D11, failure modes): each distinct lookup runs once, and
+# all of them together get GUARD_BUDGET seconds. Past it no git runs: lookups fail, which keeps
+# pushes guarded and sends the owner check to its whole-text scan. failures counts lookups that
+# did not answer (error, timeout, budget), so the owner check knows when to distrust "no owner".
+GUARD_BUDGET = 5
+_LOOKUPS = {"cache": None, "deadline": None, "failures": 0, "exhausted": False}
+
+
+@contextlib.contextmanager
+def guard_lookups(budget=GUARD_BUDGET):
+    """Cache and time-box the git lookups inside. Reentrant: an inner call reuses the outer box."""
+    if _LOOKUPS["cache"] is not None:
+        yield _LOOKUPS
+        return
+    _LOOKUPS.update(cache={}, deadline=time.monotonic() + budget, failures=0, exhausted=False)
+    try:
+        yield _LOOKUPS
+    finally:
+        _LOOKUPS.update(cache=None, deadline=None, failures=0, exhausted=False)
+
+
 def git_lookup(args, cwd, ok=(0,)):
     """Output lines of a local `git -C cwd …` call, or None on any failure."""
     if not cwd:
         return None
+    st, key = _LOOKUPS, (cwd, tuple(args), tuple(ok))
+    if st["cache"] is not None and key in st["cache"]:
+        hit = st["cache"][key]
+        return list(hit) if hit is not None else None
+    timeout = GIT_LOOKUP_TIMEOUT
+    if st["deadline"] is not None:
+        left = st["deadline"] - time.monotonic()
+        if left <= 0:
+            st["exhausted"] = True
+            st["failures"] += 1
+            return None
+        timeout = min(timeout, left)
     try:
         p = subprocess.run(["git", "-C", cwd] + args, capture_output=True, text=True,
-                           timeout=GIT_LOOKUP_TIMEOUT, stdin=subprocess.DEVNULL)
+                           timeout=timeout, stdin=subprocess.DEVNULL)
+        out = p.stdout.splitlines() if p.returncode in ok else None
     except (OSError, subprocess.SubprocessError):
-        return None
-    return p.stdout.splitlines() if p.returncode in ok else None
+        out = None
+    if out is None:
+        st["failures"] += 1
+    if st["cache"] is not None:
+        st["cache"][key] = out
+    return list(out) if out is not None else None
 
 
 def default_push_remote(cwd):
@@ -2377,17 +2504,30 @@ def local_push(inv, invs):
 
 # ---------- guard: blocked owners (design D11) ----------
 #
-# A gh or git push|fetch|pull|clone invocation that touches a repo whose owner is in
-# blocked_owners is denied for everyone, before any authorization or card. Owners come only
-# from what the command names (or the folder's remotes for a bare gh / remote name), never
-# from loose text. No owner found means no opinion: the normal rules decide.
+# A command that touches a repo whose owner is in blocked_owners is denied for everyone, before
+# any authorization or card. Only the configured list counts: owners are never detected. When
+# the command names them in a form the parser models, the owners come from what it runs (gh, git
+# URL arguments, the folder's remotes). When it can't be sure (a parse failure, an unresolved
+# program word, interpreter code, a failed or timed-out git lookup, unreadable settings) it
+# fails closed: any configured name in a GitHub URL or slug form anywhere in the command text,
+# or in the .git/config of any folder the command may run in, is a match.
 
 BLOCKED_OWNER_REASON = "AgentDeck: %s is a blocked owner; this is never done. Do not retry."
 BLOCKED_OWNER_MARK = " is a blocked owner; "
-# github.com as the host (not api.github.com), an optional ssh port, then the owner.
-GITHUB_URL_OWNER = re.compile(r"(?<![\w.-])github\.com(?::\d+(?=/))?[:/]+([A-Za-z0-9][\w.-]*)", re.I)
+LAST_OWNERS_FILE = "blocked-owners.json"
+# github.com as the host (also ssh. and www.; not api.github.com), an optional port, then the owner.
+GITHUB_URL_OWNER = re.compile(
+    r"(?<![\w.-])(?:(?:ssh|www)\.)?github\.com(?::\d+(?=/))?[:/]+([A-Za-z0-9][\w.-]*)", re.I)
+# Any other host: the URL's first path segment. A host alias from ~/.ssh/config can point at
+# GitHub, and resolving aliases is out of scope, so its path owner is judged the same way.
+URL_PATH_OWNER = re.compile(r"^(?:[a-z][a-z0-9+.-]*://(?:[^@/\s]+@)?[^/\s:@]+(?::\d+)?/+"
+                            r"|(?:[^@/\s:]+@)?[A-Za-z0-9][\w.-]*:/*)([A-Za-z0-9][\w.-]*)/", re.I)
 GH_API_OWNER = re.compile(r"(?:^|/)(?:repos|orgs|users)/([^/?#\s]+)")
 GH_QUALIFIER = re.compile(r"(?:^|\s)(?:org|user|owner):([\w.-]+)|(?:^|\s)repo:([\w.-]+)/", re.I)
+# The whole-text scan: slug forms that name an owner, wherever they sit in the command.
+TEXT_REPO_SPEC = re.compile(r"(?:(?:^|[\s'\"=;&|(])(?:-R|--repo)(?:=|\s+)?|GH_REPO=)['\"]?([^\s'\";&|)]+)")
+TEXT_OWNER = re.compile(r"(?:(?:^|[/\s'\"=(])(?:repos|orgs|users)/|(?<![\w-])(?:owner|org|user)[:=]\s*['\"]?"
+                        r"|--owner(?:=|\s+)['\"]?|(?<![\w-])repo:)([A-Za-z0-9][\w.-]*)", re.I)
 # gh commands that do not act on the folder's repo, so its remotes say nothing about them.
 GH_REPO_FREE = {"auth", "search", "config", "extension", "extensions", "alias", "completion", "help",
                 "version", "status", "gist", "ssh-key", "gpg-key", "codespace", "org", "api", "copilot"}
@@ -2395,6 +2535,18 @@ GIT_FETCH_VALUE_OPTS = {"-o", "--push-option", "--depth", "--deepen", "--shallow
                         "-j", "--jobs", "--upload-pack", "--receive-pack", "--negotiation-tip", "--refmap",
                         "-s", "--strategy", "-X", "--strategy-option", "--server-option",
                         "--recurse-submodules-default"}
+# git commands whose arguments may name a remote URL: every argument is scanned for an owner.
+GIT_URL_SUBS = {"push", "fetch", "pull", "clone", "ls-remote", "remote", "submodule", "archive", "config",
+                "request-pull", "send-pack", "fetch-pack"}
+
+
+def url_owners(text):
+    """Owners a URL-ish word names: the GitHub owner, or the path owner of another host."""
+    if not text or "$" in text or "`" in text:
+        return []
+    owners = GITHUB_URL_OWNER.findall(text)
+    m = URL_PATH_OWNER.match(text.strip("'\""))
+    return owners + ([m.group(1)] if m and not owners else [])
 
 
 def repo_spec_owner(spec):
@@ -2409,9 +2561,11 @@ def repo_spec_owner(spec):
 
 
 def remote_owners(cwd, names=None):
-    """GitHub owners of the named remotes (all remotes when names is None), insteadOf applied,
-    push URLs included. Any lookup failure gives fewer owners, never a guess."""
-    if names is None:
+    """Owners of the named remotes (all remotes when names is None), insteadOf applied, push
+    URLs, pushInsteadOf and every rewrite rule included. A lookup failure gives fewer owners
+    here; blocked_owner() sees the failure and falls back to its scans."""
+    every = names is None
+    if every:
         names = git_lookup(["remote"], cwd) or []
     owners = []
     for name in names:
@@ -2419,7 +2573,17 @@ def remote_owners(cwd, names=None):
             continue
         urls = (git_lookup(["ls-remote", "--get-url", name], cwd) or []) + \
             (git_lookup(["remote", "get-url", "--push", "--all", name], cwd) or [])
-        owners += [m.group(1) for m in map(GITHUB_URL_OWNER.search, urls) if m]
+        owners += [o for u in urls for o in url_owners(u)]
+    cfg = git_lookup(["config", "--get-regexp", r"^(remote\..*\.(url|pushurl)|url\..*\.(push)?insteadof)$"],
+                     cwd, ok=(0, 1)) or []
+    wanted = {"remote.%s." % n.lower() for n in names}
+    for line in cfg:
+        key, _, val = line.partition(" ")
+        low = key.lower()
+        if low.startswith("url."):
+            owners += url_owners(key[4:].rsplit(".", 1)[0]) + url_owners(val)
+        elif every or any(low.startswith(w) for w in wanted):
+            owners += url_owners(val)
     return owners
 
 
@@ -2478,10 +2642,10 @@ def inv_dirs(inv):
 
 def git_owners(inv):
     sub, args, _ = git_parts(inv["argv"])
-    if sub not in ("push", "fetch", "pull", "clone"):
+    if sub not in GIT_URL_SUBS:
         return []
-    owners = [m.group(1) for m in map(GITHUB_URL_OWNER.search, args) if m]
-    if owners or sub == "clone":
+    owners = [o for a in args for o in url_owners(a.split("=", 1)[1] if a.startswith("-") and "=" in a else a)]
+    if owners or sub not in ("push", "fetch", "pull"):
         return owners
     dirs = union([git_parts(inv["argv"], d)[2] for d in inv_dirs(inv)])
     if "--all" in args or "--multiple" in args:
@@ -2502,27 +2666,145 @@ def git_owners(inv):
     return owners
 
 
+def inv_owners(inv):
+    """Owners one parsed invocation names: gh, git URL arguments and remotes, GH_REPO set here
+    or exported for the rest of the command."""
+    prog = inv_prog(inv)
+    owners = [repo_spec_owner(inv["env"]["GH_REPO"])] if inv["env"].get("GH_REPO") else []
+    if prog == "gh":
+        owners += gh_owners(inv)
+    elif prog == "git":
+        owners += git_owners(inv)
+    elif prog in ENV_CHANGERS:
+        owners += [repo_spec_owner(a[8:]) for a in inv["argv"][1:] if a.startswith("GH_REPO=")]
+    return [o for o in owners if o]
+
+
+def text_owners(text):
+    """Every owner the text names in a GitHub URL or slug form (the fail-closed scan)."""
+    owners = GITHUB_URL_OWNER.findall(text) + TEXT_OWNER.findall(text)
+    owners += [repo_spec_owner(s) for s in TEXT_REPO_SPEC.findall(text)]
+    owners += [o for w in re.split(r"[\s'\"`;&|()<>]+", text) for o in url_owners(w)]
+    return [o for o in owners if o]
+
+
+def git_config_files(d):
+    """The config files of the git repo a folder is in (worktrees included), found by walking up."""
+    try:
+        p = Path(d)
+        for q in [p, *p.parents]:
+            g = q / ".git"
+            if g.is_dir():
+                return [g / "config"]
+            if g.is_file():
+                m = re.match(r"gitdir:\s*(.+)", g.read_text().strip())
+                if not m:
+                    return []
+                gd = Path(m.group(1))
+                gd = gd if gd.is_absolute() else q / gd
+                common = gd / "commondir"
+                if common.is_file():
+                    c = Path(common.read_text().strip())
+                    return [(c if c.is_absolute() else gd / c) / "config", gd / "config.worktree"]
+                return [gd / "config"]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def git_config_owners(d):
+    """Owners in the remote URLs and rewrite rules of a folder's .git/config, read as text."""
+    owners = []
+    for f in git_config_files(d):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        owners += GITHUB_URL_OWNER.findall(text)
+        for line in text.splitlines():
+            m = re.match(r'\s*\[url\s+"([^"]+)"\]|\s*(?:url|pushurl|insteadof|pushinsteadof)\s*=\s*(.+)', line, re.I)
+            if m:
+                owners += url_owners((m.group(1) or m.group(2)).strip())
+    return owners
+
+
+def guard_state_file(client, name):
+    """A file in the client's state folder, found even when the global settings can't be read
+    (then the default profiles home, or AGENTDECK_HOME, is assumed)."""
+    try:
+        return state_dir(client) / name
+    except Exception:
+        home = os.environ.get("AGENTDECK_HOME") or str(root() / "clients")
+        return Path(os.path.expanduser(home)) / client / "state" / name
+
+
+def blocked_owner_names(client):
+    """([names], trusted). The configured list (a lone string counts as one name); when the
+    settings can't be read or the value has a bad type, the last list read (kept in the state
+    folder), untrusted, so blocked_owner() runs its fail-closed scans too."""
+    f = guard_state_file(client, LAST_OWNERS_FILE)
+    try:
+        listed = setting(client, "blocked_owners")
+        if isinstance(listed, str):
+            listed = [listed]
+        if not isinstance(listed, list):
+            raise TypeError("blocked_owners must be a list of names")
+        names = []
+        for b in listed:
+            if isinstance(b, str) and b.strip() and b.strip() not in names:
+                names.append(b.strip())
+    except Exception:
+        try:
+            saved = json.loads(f.read_text())
+            return [s for s in saved if isinstance(s, str) and s.strip()], False
+        except Exception:
+            return [], False
+    try:
+        if not f.is_file() or json.loads(f.read_text()) != names:
+            f.write_text(json.dumps(names))
+    except Exception:
+        pass
+    return names, True
+
+
 def blocked_owner(client, tool, inp, cwd=None):
     """The blocked_owners entry this Bash call touches, or None (design D11)."""
     if tool != "Bash":
         return None
-    listed = setting(client, "blocked_owners")
-    if not isinstance(listed, list):
-        return None
-    names = {b.strip().lower(): b.strip() for b in listed if isinstance(b, str) and b.strip()}
+    listed, trusted = blocked_owner_names(client)
+    names = {n.lower(): n for n in listed}
     if not names:
         return None
-    try:
-        # Lenient: an unmodelled word elsewhere must not hide an owner this command names.
-        invs = parse_command(inp.get("command", "") or "", cwd, strict=False)
-        for inv in invs:
-            prog = inv_prog(inv)
-            owners = gh_owners(inv) if prog == "gh" else git_owners(inv) if prog == "git" else []
-            for o in owners:
-                if o.lower() in names:
-                    return names[o.lower()]
-    except Exception:  # unparseable or unexpected: no owner, the normal rules decide
+    cmd = inp.get("command", "") or ""
+
+    def hit(owners):
+        for o in owners:
+            if o and o.lower() in names:
+                return names[o.lower()]
         return None
+
+    doubt, dirs = not trusted, [cwd] if cwd else []
+    with guard_lookups() as st:
+        before = st["failures"]
+        try:
+            try:
+                invs = parse_command(cmd, cwd)
+            except ShellParseError:
+                doubt = True
+                # Lenient: an unmodelled word elsewhere must not hide an owner this command names.
+                invs = parse_command(cmd, cwd, strict=False)
+            invs = expand_git_aliases(invs, cmd)
+            for inv in invs:
+                dirs += inv_dirs(inv)
+                doubt = doubt or bool(inv.get("code"))
+                found = hit(inv_owners(inv))
+                if found:
+                    return found
+        except Exception:
+            doubt = True
+        doubt = doubt or st["failures"] > before or st["exhausted"]
+    if doubt:
+        return hit(text_owners(cmd)) or hit(o for d in union(dirs) for o in git_config_owners(d))
     return None
 
 
@@ -2655,6 +2937,7 @@ BASH_RULES = [
     (rule_fcli_sudo, "AWS role other than ReadOnlySafe"),
     (rule_gh_write, "GitHub write"),
     (rule_aws_change, "AWS change"),
+    (rule_git_code_config, "git config that runs code or changes how git reaches a remote"),
 ]
 
 
@@ -2667,17 +2950,28 @@ def bash_reason(cmd, shell_parser=True, cwd=None):
         invs = parse_command(cmd, cwd)
     except ShellParseError:
         return text_reason(cmd)
+    with guard_lookups() as st:
+        invs = expand_git_aliases(invs, cmd)
+        why = parsed_reason(invs)
+        # Out of lookup time: the text rules decide what the lookups could not.
+        return why or (text_reason(cmd) if st["exhausted"] else None)
+
+
+def parsed_reason(invs):
     for rule, why in BASH_RULES:
+        if rule is rule_git_code_config:
+            # Code first (interpreter code, ! aliases, config values), so a value that pushes says so.
+            for inv in invs:
+                kv = git_config_write(inv)
+                for code in list(inv.get("code", ())) + ([kv[1]] if kv else []):
+                    found = text_reason(code[1:] if code.startswith("!") else code)
+                    if found:
+                        return found
         if rule is rule_git_push:
             if any(rule(inv) and not local_push(inv, invs) for inv in invs):
                 return why
         elif any(rule(inv) for inv in invs):
             return why
-    for inv in invs:
-        for code in inv.get("code", ()):
-            why = text_reason(code)
-            if why:
-                return why
     return None
 
 
@@ -2949,6 +3243,22 @@ def consume_head_authorization(client, tool, inp):
 WRITE_ALL_ARGS = {"rm", "truncate", "touch", "tee", "rmdir", "shred", "unlink", "mkdir"}
 WRITE_LAST_ARG = {"cp", "mv", "install", "ln", "rsync", "scp"}
 WRITE_TARGET_OPTS = {"-t", "--target-directory"}
+# Programs that only read their arguments. Any program outside these, the writers above and the
+# interpreters is assumed to write every path it is given (fail closed, design D3).
+READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ls", "wc", "diff",
+           "cmp", "stat", "file", "realpath", "readlink", "basename", "dirname", "echo", "printf", "cd",
+           "pushd", "popd", "test", "[", "[[", "jq", "nl", "uniq", "cut", "tr", "column", "bat", "od", "xxd",
+           "hexdump", "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "du", "tree", "true", "false",
+           "which", "type", "pwd", "strings", "comm", "join", "paste", "fold", "rev", "tac"}
+# Readers unless one of these options turns them into writers.
+READER_UNLESS = {"sed": ("-i", "--in-place"), "sort": ("-o", "--output"),
+                 "find": ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"),
+                 "awk": ("-i", "--inplace"), "gawk": ("-i", "--inplace")}
+GIT_READS = {"log", "show", "diff", "status", "blame", "grep", "ls-files", "ls-tree", "rev-parse", "rev-list",
+             "describe", "shortlog", "cat-file", "for-each-ref", "show-ref", "merge-base", "name-rev",
+             "whatchanged", "version", "help", "var", "check-ignore", "check-attr", "count-objects"}
+# AgentDeck settings: by name anywhere, plus .mcp.json where AgentDeck reads it (design D3, B3).
+SETTINGS_NAMES = {SETTINGS_FILE, "agentdeck.json"}
 
 
 def agentdeck_roots():
@@ -2975,6 +3285,47 @@ def write_targets(inv):
     return targets
 
 
+def precise_writer(inv):
+    """Programs whose write targets write_targets() knows exactly."""
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    return prog in WRITE_ALL_ARGS or prog in WRITE_LAST_ARG or prog == "dd" or \
+        (prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args))
+
+
+def path_words(args):
+    """Every argument that may be a path: operands, option values after =, attached values."""
+    out = []
+    for a in args:
+        if not a.startswith("-") or a == "-":
+            out.append(a)
+        elif "=" in a:
+            out.append(a.split("=", 1)[1])
+        elif not a.startswith("--") and len(a) > 2 and ("/" in a or "~" in a):
+            out.append(a[2:])
+    return out
+
+
+def reader(inv):
+    """Does this invocation only read the paths it names?"""
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    if prog in READERS:
+        return True
+    if prog in READER_UNLESS:
+        bad = READER_UNLESS[prog]
+        return not any(a in bad or a.startswith(tuple(b for b in bad if b.startswith("--"))) or
+                       (prog == "sed" and a.startswith("-i")) or (prog == "sort" and a.startswith("-o"))
+                       for a in args)
+    if prog == "git":
+        return git_parts(inv["argv"])[0] in GIT_READS
+    return False
+
+
+def interpreter_writes_in_place(inv):
+    """perl -i / -pi edits its file operands in place."""
+    return inv_prog(inv).startswith("perl") and \
+        any(a.startswith("-") and not a.startswith("--") and "i" in a[1:] for a in inv["argv"][1:])
+
+
 def runs_agentdeck(inv, roots):
     """`python3 <root>/agentdeck.py …`: AgentDeck's own CLI, the sanctioned way to change state."""
     argv = inv["argv"]
@@ -2985,12 +3336,19 @@ def runs_agentdeck(inv, roots):
         any(os.path.dirname(os.path.realpath(script)) == os.path.realpath(r) for r in roots)
 
 
-def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None):
-    """Does this tool call write inside any of bases? exempt(path) drops a path from the check."""
+def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, files=(), names=()):
+    """Does this tool call write inside any of bases, or to one of files, or to a file named one
+    of names? exempt(path) drops a path from the check. Known writers count their exact targets;
+    known readers and interpreters count none (interpreter code is text-checked); any other
+    program counts every path it is given (design D3, fail closed)."""
+    file_set = {os.path.realpath(f) for f in files} | {os.path.normpath(f) for f in files}
+
     def hit(path):
+        if not path or (exempt and exempt(path)):
+            return False
         # The base itself counts too (`mv x <state>/`, `rm -r <state>`).
-        return bool(path) and any(under(path + "/x", b) is not None for b in bases) \
-            and not (exempt and exempt(path))
+        return any(under(path + "/x", b) is not None for b in bases) or os.path.basename(path) in names \
+            or os.path.normpath(path) in file_set or os.path.realpath(path) in file_set
 
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return hit(edit_path(inp))
@@ -3002,7 +3360,8 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None):
     def named(text):
         for r in roots:
             text = re.sub(r"python3\s+" + re.escape(r) + r"/agentdeck\.py\b", "", text)
-        return any(n in text for b in bases for n in {b.rstrip("/"), os.path.realpath(b)})
+        return any(n in text for b in bases for n in {b.rstrip("/"), os.path.realpath(b)}) or \
+            any(n in text for n in names) or any(f in text for f in file_set)
 
     if not shell_parser:
         return named(cmd)
@@ -3010,17 +3369,46 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None):
         invs = parse_command(cmd, cwd)
     except ShellParseError:
         return named(cmd)
-    for inv in invs:
-        for t in write_targets(inv):
+
+    def any_hit(inv, words):
+        for t in words:
             path = shell_dir(inv["cwd"], t)
             if path is None:
                 if named(cmd):
                     return True
             elif hit(path):
                 return True
-        if not runs_agentdeck(inv, roots) and (inv.get("code") or INTERPRETERS.match(inv_prog(inv))):
-            if any(named(c) for c in inv.get("code", ())) or (inv["cwd"] and hit(inv["cwd"])):
+        return False
+
+    modules = set()  # `python3 -m mod args` also yields `mod args`: that is still the interpreter
+    for inv in invs:
+        if any_hit(inv, inv["redirects"]):
+            return True
+        if not inv["argv"] or runs_agentdeck(inv, roots):
+            continue
+        args = inv["argv"][1:]
+        if INTERPRETERS.match(inv_prog(inv)) and "-m" in args:
+            modules.add(tuple(args[args.index("-m") + 1:]))
+        if precise_writer(inv):
+            if any_hit(inv, write_targets(inv)):
                 return True
+        elif (INTERPRETERS.match(inv_prog(inv)) and not interpreter_writes_in_place(inv)) or \
+                tuple(inv["argv"]) in modules:
+            # A script can't be seen: only paths named outright count, never the cwd alone.
+            words = [w for w in path_words(args) if w.startswith(("/", "~"))]
+            if any(named(c) for c in inv.get("code", ())) or any_hit(inv, words[1:] if words[:1] == [
+                    next((a for a in args if not a.startswith("-")), None)] else words):
+                return True
+        elif not reader(inv):
+            words = path_words(args)
+            if inv_prog(inv) == "git":
+                gcwd = git_parts(inv["argv"], inv["cwd"])[2]
+                if gcwd and hit(gcwd):
+                    return True
+            if any_hit(inv, words) or any(named(c) for c in inv.get("code", ())):
+                return True
+        elif inv.get("code") and any(named(c) for c in inv["code"]):
+            return True
     return False
 
 
@@ -3033,13 +3421,185 @@ def edits_agentdeck(tool, inp, shell_parser=True, cwd=None, ws=None):
     return writes_into(tool, inp, agentdeck_roots(), shell_parser, cwd, in_worktree)
 
 
+def settings_targets(client):
+    """(dirs, files) of AgentDeck's settings: ~/.agentdeck, the global file, the client profile's
+    files, and agentdeck.settings.json / .mcp.json along the workspace chain (design D3, B3)."""
+    dirs, files = [str(Path.home() / ".agentdeck")], []
+    if config_path():
+        files.append(str(config_path()))
+    if os.environ.get("AGENTDECK_CONFIG"):
+        files.append(os.path.expanduser(os.environ["AGENTDECK_CONFIG"]))
+    files += [str(client_dir(client) / n) for n in (SETTINGS_FILE, "agentdeck.json", ".mcp.json")]
+    start, home = Path(workspace(client)).expanduser(), Path.home()
+    for d in [start, *start.parents]:
+        files += [str(d / SETTINGS_FILE), str(d / ".mcp.json")]
+        if d == home:
+            break
+    return dirs, files
+
+
 def agentdeck_write(client, tool, inp, shell_parser=True, cwd=None):
-    """Why this call counts as a direct write to AgentDeck's state or files, or None."""
+    """Why this call counts as a direct write to AgentDeck's state, files or settings, or None."""
     if writes_into(tool, inp, [str(state_dir(client))], shell_parser, cwd):
         return "writing AgentDeck's state directly"
     if edits_agentdeck(tool, inp, shell_parser, cwd, workspace(client)):
         return "editing AgentDeck's own files"
+    dirs, files = settings_targets(client)
+    if writes_into(tool, inp, dirs, shell_parser, cwd, files=files, names=SETTINGS_NAMES):
+        return "editing AgentDeck's settings"
     return None
+
+
+# ---------- guard: sub-agents and AgentDeck's CLI (design D3, B2) ----------
+#
+# The user's yes reaches AgentDeck only through the harness's UserPromptSubmit hook. A sub-agent
+# that runs `agentdeck.py hook` itself could hand it a forged prompt, and clear, wait, replay,
+# grant, answer, settle and thread writes change what the user sees. So a sub-agent may run only
+# the read and feedback commands below; anything else, or anything we can't read, is denied.
+
+SUBAGENT_CLI = {"feedback", "feedback-reply", "feedback_items", "names", "board", "summary", "sub_agents",
+                "book", "usage", "status", "out", "workspace", "harness", "clients", "setup", "help", "-h",
+                "--help", "profile-home", "workspace-home"}
+AGENTDECK_CLI_TEXT = re.compile(r"agentdeck(?:\.py)?['\"]?[\s,]+['\"]?([\w-]+)"
+                                r"(?:['\"]?[\s,]+['\"]?[^\s,'\"]+['\"]?[\s,]+['\"]?([\w-]+))?")
+AGENTDECK_IMPORT = re.compile(r"\bimport\s+agentdeck\b|\bfrom\s+agentdeck\s+import\b|agentdeck-hook")
+
+
+def agentdeck_cli_call(inv):
+    """(subcommand, the words after it) when this invocation runs AgentDeck's CLI, else None."""
+    argv, prog = inv["argv"], inv_prog(inv)
+    if not argv:
+        return None
+    if prog.startswith("agentdeck-hook"):
+        return "hook-auto", []
+    if prog == "agentdeck":
+        return (argv[1] if len(argv) > 1 else "agentdeck"), argv[2:]
+    if not (INTERPRETERS.match(prog) and prog.startswith("python")):
+        return None
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] == "-m":
+            if argv[i + 1:i + 2] == ["agentdeck"]:
+                return (argv[i + 2] if len(argv) > i + 2 else ""), argv[i + 3:]
+            return None
+        i += 2 if argv[i] in ("-W", "-X") else 1
+    if i < len(argv) and os.path.basename(argv[i]) == "agentdeck.py":
+        return (argv[i + 1] if len(argv) > i + 1 else ""), argv[i + 2:]
+    return None
+
+
+def cli_allowed(sub, rest):
+    return sub in SUBAGENT_CLI or sub == "" or (sub == "thread" and rest[1:2] == ["list"])
+
+
+def agentdeck_cli_text(text):
+    """The text form of the check, for code and commands the parser can't read."""
+    if AGENTDECK_IMPORT.search(text):
+        return "agentdeck"
+    for sub, verb in AGENTDECK_CLI_TEXT.findall(text):
+        if not cli_allowed(sub, ["", verb] if verb else []):
+            return sub
+    return None
+
+
+def agentdeck_cli_reason(cmd, shell_parser=True, cwd=None):
+    """Why a sub-agent may not run this Bash command (AgentDeck's state-changing CLI), or None."""
+    why = "running agentdeck.py %s is the head's job; a sub-agent never answers or clears for the user"
+    if not shell_parser:
+        sub = agentdeck_cli_text(cmd)
+        return why % sub if sub else None
+    try:
+        invs = parse_command(cmd, cwd)
+    except ShellParseError:
+        sub = agentdeck_cli_text(cmd)
+        return why % sub if sub else None
+    for inv in invs:
+        call = agentdeck_cli_call(inv)
+        if call and not cli_allowed(*call):
+            return why % call[0]
+        for code in inv.get("code", ()):
+            sub = agentdeck_cli_text(code)
+            if sub:
+                return why % sub
+    return None
+
+
+def guard_parser(client):
+    """guard_shell_parser, strict (on) when the settings can't be read."""
+    try:
+        return setting(client, "guard_shell_parser") is not False
+    except Exception:
+        return True
+
+
+def deny_output(msg):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": msg}}
+
+
+def ask_output(msg):
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                   "permissionDecisionReason": msg}}
+
+
+def guard_fallback(client, tool, inp, aid, cwd, exc):
+    """The guard itself failed (a bug, bad settings, a RecursionError…). Never allow what the text
+    rules would stop: a blocked owner named anywhere is denied, a sub-agent is denied, and the head
+    is asked when the legacy text rules, HEAD_ASKS or a protected name match."""
+    try:
+        with open(guard_state_file(client, "hook-errors.log"), "a") as f:
+            f.write("%s guard fallback: %r\n" % (time.ctime(), exc))
+    except Exception:
+        pass
+    inp = inp if isinstance(inp, dict) else {}
+    cmd = str(inp.get("command") or "") if tool == "Bash" else ""
+    try:
+        names = {n.lower(): n for n in blocked_owner_names(client)[0]}
+    except Exception:
+        names = {}
+    owners = text_owners(cmd)
+    if cwd and re.search(r"\b(git|gh)\b", cmd):
+        owners += git_config_owners(cwd)
+    for o in owners:
+        if o.lower() in names:
+            return deny_output(BLOCKED_OWNER_REASON % names[o.lower()])
+    if aid:
+        return deny_output("Blocked by agentdeck: the guard hit an error. Report this action instead.")
+    protected = [str(r) for r in agentdeck_roots()]
+    try:
+        protected.append(str(state_dir(client)))
+    except Exception:
+        pass
+    why = None
+    if tool == "Bash":
+        why = text_reason(cmd) or next((w for p, w in HEAD_ASKS if re.search(p, cmd)), None)
+        if not why and (any(p in cmd for p in protected) or any(n in cmd for n in SETTINGS_NAMES | {".mcp.json"})):
+            why = "touching AgentDeck's state, files or settings"
+    elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        if any(under(path + "/x", p) is not None for p in protected) or \
+                os.path.basename(path) in SETTINGS_NAMES | {".mcp.json"}:
+            why = "editing AgentDeck's files or settings"
+    elif tool.startswith("mcp__"):
+        why = "an MCP call"
+    if why:
+        return ask_output("AgentDeck: %s needs the user's confirmation (the guard hit an error, so the "
+                          "text rules decided)." % why)
+    return None
+
+
+def hook_crash_output(client, raw, exc):
+    """main()'s last resort when handle_hook() itself raised on a PreToolUse payload: deny a
+    sub-agent (any agent id key), else the text-rule fallback, else ask."""
+    if re.search(r'"(%s)"' % "|".join(sorted(AGENT_ID_KEYS)), raw):
+        return deny_output("Blocked by agentdeck: the guard hit an error. Report this action instead.")
+    try:
+        data = json.loads(raw)
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and os.path.isabs(data.get("cwd")) else None
+        out = guard_fallback(client, str(data.get("tool_name") or ""), data.get("tool_input") or {}, None, cwd, exc)
+        return out
+    except Exception:
+        return ask_output("AgentDeck: the guard hit an error, so this needs the user's confirmation.")
 
 
 def is_role_launch(d, inp):
@@ -3057,6 +3617,95 @@ def is_role_launch(d, inp):
 
 
 MAX_HELPERS = 3   # per subagent member (or helper), for the whole job
+
+
+def pre_tool_use(client, d, tool, inp, aid, session_id, cwd):
+    """The PreToolUse decision. handle_hook() runs it inside the lookup box and, on any
+    exception, falls back to guard_fallback() instead of allowing."""
+    # Blocked owners first, for everyone: no card, no approval, no authorization consumed.
+    owner = blocked_owner(client, tool, inp, cwd)
+    if owner:
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": BLOCKED_OWNER_REASON % owner}}
+    parser = guard_parser(client)
+    if aid and tool == "Bash":
+        cli = agentdeck_cli_reason(inp.get("command", "") or "", parser, cwd)
+        if cli:
+            # No card: a sub-agent never needs the user's yes for this, the head does it.
+            return deny_output("Blocked by agentdeck: %s. Do not retry or work around this; put what you "
+                               "wanted in your final report." % cli)
+    protected = agentdeck_write(client, tool, inp, parser, cwd)
+    if not aid and protected:
+        if consume_head_authorization(client, tool, inp):
+            return None
+        request_head_approval(client, tool, inp, protected)
+        msg = ("AgentDeck's settings change only with the user's confirmation." if protected.endswith("settings")
+               else "AgentDeck's own files (rules, roles, code) change only with the user's confirmation."
+               if protected.startswith("editing") else "AgentDeck's state changes through agentdeck.py; "
+               "a direct write needs the user's confirmation.")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                "permissionDecisionReason": msg}}
+    if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
+            and not is_role_launch(d, inp):
+        role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
+        if d.get("_copilot"):
+            field, names = "agent_type", [COPILOT_ROLE_PREFIX + t for t in TEAMS]
+            role = COPILOT_ROLE_PREFIX + role
+        else:
+            field, names = "subagent_type", list(TEAMS)
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": "AgentDeck rule: subagent go out as a role. Send this again with "
+                "%s set to one of %s (for this subagent member: %s), and drop the pasted subagent rules "
+                "from the brief; the role carries them." % (field, ", ".join(names), role)}}
+    if aid and tool in ("Agent", "Task"):
+        used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
+        if used >= MAX_HELPERS:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                    "permissionDecisionReason": "AgentDeck rule: at most %d helpers a job, and you have had "
+                    "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
+    cfg = config(client)
+    reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
+    if aid and protected:
+        reason = reason or protected
+    if not aid and not reason:
+        why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
+        if why:
+            if consume_head_authorization(client, tool, inp):
+                why = None
+            else:
+                request_head_approval(client, tool, inp, why)
+        if why:
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                    "permissionDecisionReason": "AgentDeck: %s needs the user's confirmation." % why}}
+    if reason:
+        if aid:
+            append(client, {"type": "blocked", "agent": aid, "tool": tool,
+                            "what": describe_now(tool, inp), "why": reason})
+        if needs_you(tool, reason):
+            who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "sub-agent")
+            notify(client, "%s wants to %s. your decision is required" % (who, describe_now(tool, inp)))
+        msg = ("Blocked by agentdeck: " + reason + ". Do not retry or work around this. "
+               "Put the exact action you wanted in your final report so the agentdeck can ask the user.")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                       "permissionDecision": "deny",
+                                       "permissionDecisionReason": msg}}
+    if aid:
+        append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
+        if tool == "SubagentHandback":
+            # Sub-agent hand their final report back through this tool, not as their last message.
+            text = "\n".join(v for v in inp.values() if isinstance(v, str))
+            append(client, {"type": "report", "agent": aid, "text": text})
+        if tool in ("Agent", "Task"):
+            lab = parse_label(inp.get("description"), inp.get("prompt"))
+            if not HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]):
+                first = (inp.get("prompt") or "").strip().split("\n")[0][:80]
+                lab["task"] = first or inp.get("description", "")
+            append(client, {"type": "sublaunch", "parent": aid, "description": inp.get("description", ""),
+                            "session_id": session_id, **lab})
+    elif tool in ("Agent", "Task"):
+        append(client, {"type": "launch", "description": inp.get("description", ""),
+                            "session_id": session_id, **parse_label(inp.get("description"), inp.get("prompt"))})
+    return None
 
 
 def handle_hook(client, d):
@@ -3081,82 +3730,11 @@ def handle_hook(client, d):
         return None
     if ev == "PreToolUse":
         cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
-        # Blocked owners first, for everyone: no card, no approval, no authorization consumed.
-        owner = blocked_owner(client, tool, inp, cwd)
-        if owner:
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": BLOCKED_OWNER_REASON % owner}}
-        parser = setting(client, "guard_shell_parser") is not False
-        protected = agentdeck_write(client, tool, inp, parser, cwd)
-        if not aid and protected:
-            if consume_head_authorization(client, tool, inp):
-                return None
-            request_head_approval(client, tool, inp, protected)
-            msg = ("AgentDeck's own files (rules, roles, code) change only with the user's confirmation."
-                   if protected.startswith("editing") else "AgentDeck's state changes through agentdeck.py; "
-                   "a direct write needs the user's confirmation.")
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                    "permissionDecisionReason": msg}}
-        if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
-                and not is_role_launch(d, inp):
-            role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
-            if d.get("_copilot"):
-                field, names = "agent_type", [COPILOT_ROLE_PREFIX + t for t in TEAMS]
-                role = COPILOT_ROLE_PREFIX + role
-            else:
-                field, names = "subagent_type", list(TEAMS)
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "AgentDeck rule: subagent go out as a role. Send this again with "
-                    "%s set to one of %s (for this subagent member: %s), and drop the pasted subagent rules "
-                    "from the brief; the role carries them." % (field, ", ".join(names), role)}}
-        if aid and tool in ("Agent", "Task"):
-            used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
-            if used >= MAX_HELPERS:
-                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                        "permissionDecisionReason": "AgentDeck rule: at most %d helpers a job, and you have had "
-                        "%d. Do the rest yourself." % (MAX_HELPERS, used)}}
-        cfg = config(client)
-        reason = guard(tool, inp, bool(aid), cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
-        if aid and protected:
-            reason = reason or protected
-        if not aid and not reason:
-            why = head_needs_yes(tool, inp, cfg.get("allowed_mcp_prefixes", []), workspace(client), parser, cwd)
-            if why:
-                if consume_head_authorization(client, tool, inp):
-                    why = None
-                else:
-                    request_head_approval(client, tool, inp, why)
-            if why:
-                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
-                        "permissionDecisionReason": "AgentDeck: %s needs the user's confirmation." % why}}
-        if reason:
-            if aid:
-                append(client, {"type": "blocked", "agent": aid, "tool": tool,
-                                "what": describe_now(tool, inp), "why": reason})
-            if needs_you(tool, reason):
-                who = {c["id"]: c["name"] for c in fold(client)[0]}.get(aid, "sub-agent")
-                notify(client, "%s wants to %s. your decision is required" % (who, describe_now(tool, inp)))
-            msg = ("Blocked by agentdeck: " + reason + ". Do not retry or work around this. "
-                   "Put the exact action you wanted in your final report so the agentdeck can ask the user.")
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                           "permissionDecision": "deny",
-                                           "permissionDecisionReason": msg}}
-        if aid:
-            append(client, {"type": "tool", "agent": aid, "now": describe_now(tool, inp)})
-            if tool == "SubagentHandback":
-                # Sub-agent hand their final report back through this tool, not as their last message.
-                text = "\n".join(v for v in inp.values() if isinstance(v, str))
-                append(client, {"type": "report", "agent": aid, "text": text})
-            if tool in ("Agent", "Task"):
-                lab = parse_label(inp.get("description"), inp.get("prompt"))
-                if not HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]):
-                    first = (inp.get("prompt") or "").strip().split("\n")[0][:80]
-                    lab["task"] = first or inp.get("description", "")
-                append(client, {"type": "sublaunch", "parent": aid, "description": inp.get("description", ""),
-                                "session_id": session_id, **lab})
-        elif tool in ("Agent", "Task"):
-            append(client, {"type": "launch", "description": inp.get("description", ""),
-                                "session_id": session_id, **parse_label(inp.get("description"), inp.get("prompt"))})
+        try:
+            with guard_lookups():
+                return pre_tool_use(client, d, tool, inp, aid, session_id, cwd)
+        except Exception as exc:  # fail closed (design D11, failure modes)
+            return guard_fallback(client, tool, inp, aid, cwd, exc)
     elif ev == "PostToolUse" and tool in ("Agent", "Task"):
         bound = lifecycle_id(d.get("tool_response"))
         if bound:
@@ -5086,13 +5664,16 @@ def main(argv):
             if out:
                 print(json.dumps(out))
         except Exception as exc:
-            with open(state_dir(client) / "hook-errors.log", "a") as f:
-                f.write("%s %r\n" % (time.ctime(), exc))
-            # Fail closed for subagent tool calls: never let an error wave an action through.
-            if '"PreToolUse"' in raw and '"agent_id"' in raw:
-                print(json.dumps({"hookSpecificOutput": {
-                    "hookEventName": "PreToolUse", "permissionDecision": "deny",
-                    "permissionDecisionReason": "Blocked by agentdeck: the guard hit an error. Report this action instead."}}))
+            try:
+                with open(guard_state_file(client, "hook-errors.log"), "a") as f:
+                    f.write("%s %r\n" % (time.ctime(), exc))
+            except Exception:
+                pass
+            # Fail closed: never let an error wave an action through.
+            if '"PreToolUse"' in raw:
+                out = hook_crash_output(client, raw, exc)
+                if out:
+                    print(json.dumps(out))
         return 0
     if cmd == "sub_agents":
         loop(render_subagent, client, "--once" in argv)

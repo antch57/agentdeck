@@ -258,20 +258,48 @@ unknown, so a push is not treated as local, and owner checks look at every
 folder it could be. Pushes to a local path or `file://` remote are not treated
 as outward.
 
-The guard is a safety net, not a sandbox. Raw-text matching has the same
-blind spots as before (for example a program name built at run time). It
-does not see inside script files written earlier (`bash ./x.sh`), a setup
-split across two commands (a remote or alias added in one, used in the
-next), or what `curl` reads, and the `blocked_owners` check covers Bash
-`gh`/`git` only, not MCP GitHub tools. Direct writes into the client's state directory or AgentDeck's
-own files (Edit/Write, redirects, `tee`, `cp`/`mv`/`install`/`ln`, `rm`,
-`truncate`, `touch`, `sed -i`) ask the head and are denied for sub-agents;
-running `python3 agentdeck.py …` and reading those files are fine.
+The guard is a safety net, not a sandbox: credentials are the real backstop
+(keep work-org tokens off the machine). Direct writes into the client's state
+directory, AgentDeck's own files or its settings (`~/.agentdeck/`, every
+`agentdeck.settings.json` and `agentdeck.json`, the profile's and workspace's
+`.mcp.json`) ask the head and are denied for sub-agents. Known readers (`cat`,
+`grep`, `sed -n`, `ls`, `diff`, `git log`/`show`/`diff`/`status`…) and
+running `python3 agentdeck.py …` are fine; any other program is assumed to
+write every path it is given (`perl -pi`, `ed`, `curl -o`, `tar -C`, `chmod`,
+`git -C <root> checkout`…). Interpreters count only absolute paths they name
+and paths in their inline code, so `python3 -m unittest` inside the checkout
+does not ask. A sub-agent may run only AgentDeck's read and feedback
+commands (`feedback`, `feedback-reply`, `feedback_items`, `names`, `board`,
+`summary`, `thread list`…); `hook`, `clear`, `wait`, `settle`, thread writes
+and the rest are the head's, so a sub-agent cannot answer for the user.
+
 Before any of that, a command touching a `blocked_owners` repo is denied
-outright. The owner comes from `-R`/`--repo`, GitHub URLs, `gh api`
-`repos/`/`orgs/`/`users/` paths, `--owner`, the remote of a `git push`,
-`fetch`, `pull` or `clone`, or the folder's remotes for a bare `gh` command.
-A command whose owner can't be found goes through the normal rules.
+outright. Only the names you list count; nothing is detected for you. The
+owner comes from `-R`/`--repo`, GitHub URLs (`github.com`, `ssh.github.com`,
+`www.github.com`, with or without a port), `gh api` `repos/`/`orgs/`/`users/`
+paths, `--owner`, `GH_REPO` (also when exported earlier in the command), the
+URL argument of any URL-taking git command (`push`, `fetch`, `pull`, `clone`,
+`ls-remote`, `remote add`/`set-url`, `submodule add`, `config`), and the remotes of the folder (fetch and push URLs, every
+`insteadOf` rule). Git aliases are resolved when the hook runs, and `git
+config` writes to `alias.*`, `core.hooksPath`, `core.sshCommand` or a
+remote's `receivepack`/`uploadpack` are guarded. When the guard can't be sure
+(a command it can't parse, a program name built at run time, embedded code, a
+failed or slow git lookup) it scans the whole command, and the `.git/config`
+of every folder the command may run in, for a listed name, and denies on a
+match. If the guard itself fails (a bug, malformed settings), it falls back to
+the raw-text rules and that scan, never to allowing; unreadable settings keep
+the last `blocked_owners` list read. All git lookups in one hook call share a
+cache and a 5 second budget.
+
+Remaining gaps: raw-text matching still misses a program built at run time
+that names no rule word. The guard does not see inside script files written
+earlier (`bash ./x.sh`), what an interpreter script or a `make` target does,
+or what `curl` reads. An SSH host alias (`git@work:owner/repo`) is judged by
+its path owner only, without reading `~/.ssh/config`. The `blocked_owners`
+check covers Bash `gh`/`git` only, not MCP GitHub tools. The harness's
+UserPromptSubmit payload carries nothing a shell can't copy, so blocking a
+sub-agent from running `agentdeck.py hook` is the only defense against a
+forged yes.
 
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
