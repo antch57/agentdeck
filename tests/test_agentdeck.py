@@ -3438,6 +3438,112 @@ class ClientConfigTest(Base):
             os.environ.pop("AGENTDECK_PERSONALITY")
 
 
+class SettingsFlagsTest(Base):
+    """Every schema setting is a flag; a flag beats every settings file."""
+
+    def set_profile(self, **extra):
+        data = json.loads((self.client / "agentdeck.settings.json").read_text())
+        data.update(extra)
+        (self.client / "agentdeck.settings.json").write_text(json.dumps(data))
+
+    def rows(self):
+        return {key: (value, source) for key, value, source in agentdeck.effective_config("acme")}
+
+    def run_cli(self, *args):
+        env = dict(os.environ)
+        env.pop("AGENTDECK_HARNESS", None)
+        return subprocess.run([sys.executable, str(AGENTDECK)] + list(args),
+                              capture_output=True, text=True, env=env)
+
+    def test_every_schema_key_has_a_unique_flag(self):
+        keys = [e["key"] for e in agentdeck.SETTINGS_SCHEMA]
+        flags = [e["flag"] for e in agentdeck.SETTINGS_SCHEMA]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(len(flags), len(set(flags)))
+        for key in ("harness", "harness_command", "personality", "style", "quiet_minutes",
+                    "desktop_notifications", "notifier_app", "autopilot", "subagent_plugins",
+                    "models", "plugins", "skills", "home", "workspaces", "workspace"):
+            self.assertIn(key, keys)
+        for e in agentdeck.SETTINGS_SCHEMA:
+            if e["key"] in agentdeck.BUILTIN_DEFAULTS and not e["type"].startswith("map:"):
+                self.assertEqual(e["default"], agentdeck.BUILTIN_DEFAULTS[e["key"]], e["key"])
+
+    def test_a_flag_overrides_every_file(self):
+        self.global_config.write_text(json.dumps({"personality": "default"}))
+        self.set_profile(personality="calm")
+        self.assertEqual(agentdeck.personality_name("acme"), "calm")
+        with agentdeck.cli_override(["--personality", "terse"]):
+            self.assertEqual(agentdeck.personality_name("acme"), "terse")
+            self.assertEqual(self.rows()["personality"], ("terse", "--personality"))
+        self.assertEqual(agentdeck.personality_name("acme"), "calm")  # override is restored
+        out = self.run_cli("--personality", "terse", "config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("personality "))
+        self.assertEqual(line.split()[1:], ["terse", "--personality"])
+
+    def test_nearest_layer_wins_per_key(self):
+        self.global_config.write_text(json.dumps({"models": {"build": "sonnet"}}))
+        self.set_profile(models={"review": "opus"})
+        rows = self.rows()
+        self.assertEqual(rows["models.build"], ("sonnet", "global " + str(self.global_config)))
+        self.assertEqual(rows["models.review"], ("opus", "acme profile"))
+
+    def test_repeatable_object_flag(self):
+        self.global_config.write_text(json.dumps({"models": {"build": "sonnet", "qa": "haiku"}}))
+        with agentdeck.cli_override(["--model", "build=opus", "--model", "triage=haiku"]):
+            self.assertEqual(agentdeck.client_model("acme", "build"), "opus")
+            self.assertEqual(agentdeck.client_model("acme", "triage"), "haiku")
+            rows = self.rows()
+            self.assertEqual(rows["models.build"], ("opus", "--model"))
+            self.assertEqual(rows["models.qa"], ("haiku", "global " + str(self.global_config)))
+            self.assertEqual(rows["models.design"], ("opus", "built-in"))
+
+    def test_negated_boolean(self):
+        self.global_config.write_text(json.dumps({"autopilot": True}))
+        with agentdeck.cli_override(["--no-autopilot"]):
+            self.assertIs(agentdeck.setting("acme", "autopilot"), False)
+            self.assertEqual(self.rows()["autopilot"], (False, "--no-autopilot"))
+        with agentdeck.cli_override(["--autopilot"]):
+            self.assertIs(agentdeck.setting("acme", "autopilot"), True)
+
+    def test_harness_shortcuts_and_value_forms(self):
+        with agentdeck.cli_override(["--copilot"]):
+            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+        with agentdeck.cli_override(["--quiet-minutes=7", "--subagent-plugins", "a,b"]):
+            self.assertEqual(agentdeck.setting("acme", "quiet_minutes"), 7)
+            self.assertEqual(agentdeck.setting("acme", "subagent_plugins"), ["a", "b"])
+
+    def test_flags_stop_at_the_subcommand(self):
+        values, sources, rest = agentdeck.parse_cli_flags(
+            ["--style", "far", "note", "acme", "--personality", "x"])
+        self.assertEqual(values, {"style": "far"})
+        self.assertEqual(rest, ["note", "acme", "--personality", "x"])
+
+    def test_unknown_flag_and_missing_value_are_errors(self):
+        with self.assertRaisesRegex(RuntimeError, "unknown flag --nope"):
+            agentdeck.parse_cli_flags(["--nope"])
+        with self.assertRaisesRegex(RuntimeError, "--style needs a value"):
+            agentdeck.parse_cli_flags(["--style"])
+        out = self.run_cli("--nope", "clients")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("unknown flag --nope", out.stderr)
+
+    def test_flags_command_lists_every_flag(self):
+        out = self.run_cli("flags")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        listed = dict(line.split() for line in out.stdout.splitlines())
+        for e in agentdeck.SETTINGS_SCHEMA:
+            self.assertEqual(listed[e["flag"]], "none" if e["type"] == "bool" else "value")
+            if e["type"] == "bool":
+                self.assertEqual(listed["--no-" + e["flag"][2:]], "none")
+        self.assertEqual(listed["--claude"], "none")
+        self.assertEqual(listed["--copilot"], "none")
+
+    def test_help_after_flags_still_prints_help(self):
+        out = self.run_cli("--harness", "copilot", "--help")
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+
 class StyleSplitTest(Base):
     """Technical style (git, lint, PR conventions) is per client and separate from personality."""
 

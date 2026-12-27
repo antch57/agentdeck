@@ -40,6 +40,7 @@ Internal commands:
   agentdeck.py profile-home             Print the configured profile directory
   agentdeck.py workspace-home           Print the configured workspace directory
 """
+import contextlib
 import glob
 import hashlib
 import json
@@ -119,6 +120,8 @@ USER_PERSONALITIES = Path.home() / ".agentdeck" / "personalities"
 
 def personality_name(client=None):
     """Personalization: env, then the client's own choice, then the global one."""
+    if "personality" in CLI["values"]:
+        return CLI["values"]["personality"]
     return os.environ.get("AGENTDECK_PERSONALITY") or setting(client, "personality") or "default"
 
 
@@ -301,6 +304,131 @@ def repo_defaults():
     return json.loads(json.dumps(BUILTIN_DEFAULTS))
 
 
+# The source of truth for every user setting: config key, CLI flag, type,
+# default, help and where a file may set it. Types: str, num, bool, list
+# (comma separated), map:<kind> (repeatable NAME=VALUE flag, merged by entry).
+SETTINGS_SCHEMA = [
+    {"key": "harness", "flag": "--harness", "type": "str", "default": "claude",
+     "help": "AI harness: claude or copilot", "scope": "any"},
+    {"key": "harness_command", "flag": "--harness-command", "type": "str", "default": None,
+     "help": "command that starts a custom harness", "scope": "any"},
+    {"key": "personality", "flag": "--personality", "type": "str", "default": "default",
+     "help": "personality name", "scope": "any"},
+    {"key": "style", "flag": "--style", "type": "str", "default": "conventional",
+     "help": "technical style name", "scope": "any"},
+    {"key": "quiet_minutes", "flag": "--quiet-minutes", "type": "num", "default": 10,
+     "help": "minutes of quiet before a sub-agent counts as stalled", "scope": "any"},
+    {"key": "desktop_notifications", "flag": "--desktop-notifications", "type": "bool",
+     "default": True, "help": "post desktop notifications", "scope": "any"},
+    {"key": "notifier_app", "flag": "--notifier-app", "type": "str", "default": None,
+     "help": "app that posts desktop notifications", "scope": "any"},
+    {"key": "autopilot", "flag": "--autopilot", "type": "bool", "default": True,
+     "help": "keep working without stopping to ask", "scope": "any"},
+    {"key": "subagent_plugins", "flag": "--subagent-plugins", "type": "list",
+     "default": ["superpowers"], "help": "plugins whose skills the groups read from disk",
+     "scope": "any"},
+    {"key": "models", "flag": "--model", "type": "map:str", "default": None,
+     "help": "model per role, ROLE=NAME (repeatable)", "scope": "any"},
+    {"key": "plugins", "flag": "--plugin", "type": "map:bool", "default": None,
+     "help": "plugin on or off, NAME=on|off (repeatable)", "scope": "any"},
+    {"key": "skills", "flag": "--skill", "type": "map:skill", "default": None,
+     "help": "skill state, NAME=STATE (repeatable)", "scope": "any"},
+    {"key": "home", "flag": "--home", "type": "str", "default": None,
+     "help": "AgentDeck home folder", "scope": "flag+global"},
+    {"key": "workspaces", "flag": "--workspaces", "type": "str", "default": None,
+     "help": "folder that holds the client workspaces", "scope": "flag+global"},
+    {"key": "workspace", "flag": "--workspace", "type": "str", "default": None,
+     "help": "this client's work folder", "scope": "flag+profile"},
+]
+SCHEMA_BY_KEY = {e["key"]: e for e in SETTINGS_SCHEMA}
+
+# Active command-line overrides: {key: value} and {key: flag text}.
+CLI = {"values": {}, "sources": {}}
+
+
+def settings_flag_names():
+    """Every flag the parser knows, with whether it takes a value."""
+    names = {"--claude": False, "--copilot": False}
+    for e in SETTINGS_SCHEMA:
+        names[e["flag"]] = e["type"] != "bool"
+        if e["type"] == "bool":
+            names["--no-" + e["flag"][2:]] = False
+    return names
+
+
+def parse_cli_flags(args):
+    """Parse settings flags at the front of args. Returns (values, sources, rest);
+    parsing stops at the first argument that is not a flag, so free text after
+    a subcommand is never read as a flag."""
+    values, sources = {}, {}
+    by_flag = {e["flag"]: e for e in SETTINGS_SCHEMA}
+    i = 0
+    while i < len(args) and args[i].startswith("--") and args[i] not in ("--help", "--version"):
+        arg = args[i]
+        i += 1
+        name, eq, inline = arg.partition("=")
+        if name in ("--claude", "--copilot"):
+            values["harness"], sources["harness"] = name[2:], name
+            continue
+        entry = by_flag.get(name)
+        if entry is None and name.startswith("--no-"):
+            entry = by_flag.get("--" + name[5:])
+            if entry is None or entry["type"] != "bool":
+                entry = None
+            else:
+                values[entry["key"]], sources[entry["key"]] = False, name
+                continue
+        if entry is None:
+            raise RuntimeError("unknown flag %s" % arg)
+        key, kind = entry["key"], entry["type"]
+        if kind == "bool":
+            values[key], sources[key] = True, name
+            continue
+        if eq:
+            raw = inline
+        elif i < len(args):
+            raw, i = args[i], i + 1
+        else:
+            raise RuntimeError("%s needs a value" % name)
+        if kind.startswith("map:"):
+            entry_name, sep, entry_value = raw.partition("=")
+            if not sep or not entry_name:
+                raise RuntimeError("invalid %s %s from %s: expected NAME=VALUE" % (key, raw, name))
+            if kind == "map:bool":
+                if entry_value not in ("on", "off"):
+                    raise RuntimeError("invalid %s %s from %s: expected on or off" % (key, raw, name))
+                entry_value = entry_value == "on"
+            elif kind == "map:skill" and entry_value not in SKILL_STATES:
+                raise RuntimeError("invalid %s %s from %s: expected one of %s"
+                                   % (key, raw, name, ", ".join(SKILL_STATES)))
+            values.setdefault(key, {})[entry_name] = entry_value
+        elif kind == "num":
+            try:
+                values[key] = float(raw) if "." in raw else int(raw)
+            except ValueError:
+                raise RuntimeError("invalid %s %s from %s: expected a number" % (key, raw, name)) from None
+        elif kind == "list":
+            values[key] = [v for v in raw.split(",") if v]
+        else:
+            values[key] = raw
+        sources[key] = name
+    return values, sources, list(args[i:])
+
+
+@contextlib.contextmanager
+def cli_override(args):
+    """Apply settings flags in-process (for tests); restored on exit."""
+    values, sources, rest = parse_cli_flags(list(args))
+    if rest:
+        raise RuntimeError("not a settings flag: %s" % rest[0])
+    saved = dict(CLI)
+    CLI["values"], CLI["sources"] = values, sources
+    try:
+        yield
+    finally:
+        CLI.update(saved)
+
+
 def settings_files(client):
     """agentdeck.settings.json files from the client's workspace upward, nearest
     first. The walk stops at the home folder (or at the workspace itself when it
@@ -337,6 +465,8 @@ def settings_layers(client):
 
 
 def setting_source(client, key):
+    if key in CLI["values"]:
+        return CLI["sources"][key], CLI["values"][key]
     for source, data in settings_layers(client):
         if key in data:
             return source, data[key]
@@ -459,6 +589,8 @@ def role_prompt(client):
 def harness_name(client):
     """The AI harness for this client: the launcher's --harness flag
     (AGENTDECK_HARNESS) for this launch, else the settings, else claude."""
+    if "harness" in CLI["values"]:
+        return CLI["values"]["harness"]
     return os.environ.get("AGENTDECK_HARNESS") or setting(client, "harness") or "claude"
 
 
@@ -490,6 +622,10 @@ def merged_section(client, key, value_ok, what):
             raise RuntimeError("%s in %s: %s must be %s" % (key, source, ", ".join(bad), what))
         merged.update(part)
         sources.update({k: source for k in part})
+    part = CLI["values"].get(key)
+    if part:
+        merged.update(part)
+        sources.update({k: CLI["sources"][key] for k in part})
     return merged, sources
 
 
@@ -585,9 +721,11 @@ def effective_config(client):
     for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications",
                 "autopilot", "subagent_plugins"):
         source, value = setting_source(client, key)
-        if key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
+        if key in CLI["values"]:
+            pass
+        elif key == "personality" and os.environ.get("AGENTDECK_PERSONALITY"):
             source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
-        if key == "harness" and os.environ.get("AGENTDECK_HARNESS"):
+        elif key == "harness" and os.environ.get("AGENTDECK_HARNESS"):
             source, value = "--harness (AGENTDECK_HARNESS)", os.environ["AGENTDECK_HARNESS"]
         rows.append((key, value, source))
     checks = {"models": (lambda v: isinstance(v, str) and v.strip(), "a model name"),
@@ -3415,6 +3553,13 @@ def loop(render, client, once, clickable=False):
 
 
 def main(argv):
+    if len(argv) > 1 and argv[1].startswith("--") and argv[1] not in ("--help", "-h", "--version", "-V"):
+        try:
+            CLI["values"], CLI["sources"], rest = parse_cli_flags(argv[1:])
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        argv = [argv[0]] + rest
     if len(argv) == 2 and argv[1] in ("--help", "-h"):
         print_help()
         return 0
@@ -3425,6 +3570,10 @@ def main(argv):
         print_help()
         return 1
     cmd = argv[1]
+    if cmd == "flags":
+        for name, takes_value in settings_flag_names().items():
+            print("%s %s" % (name, "value" if takes_value else "none"))
+        return 0
     if cmd == "clients":
         print("\n".join(clients()))
         return 0
