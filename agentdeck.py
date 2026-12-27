@@ -1205,14 +1205,14 @@ def is_pre_tool_use(data, raw=""):
 
 
 def no_client_output(data):
-    """hook-auto with no AgentDeck client for the payload (C7): fail closed like `hook` does. A
-    sub-agent's tool call is denied; the head is asked when the text rules or HEAD_ASKS match."""
+    """hook-auto with no AgentDeck client for the payload (C7). The hook is installed globally for
+    Copilot, so a session outside AgentDeck must keep working: only the text rules and the
+    blocked-owner scan (names from the global settings file) decide. A blocked owner is denied
+    for everyone; a text-rule match denies a sub-agent and asks the head; else no decision."""
     if not is_pre_tool_use(data):
         return None
-    if any(data.get(k) for k in AGENT_ID_KEYS):
-        return deny_output("Blocked by agentdeck: no AgentDeck client matched this session, so the guard "
-                           "cannot run. Report this action instead.")
-    call = data.get("toolCalls")[-1] if isinstance(data.get("toolCalls"), list) and data.get("toolCalls") else data
+    sub = any(data.get(k) for k in AGENT_ID_KEYS)
+    call =data.get("toolCalls")[-1] if isinstance(data.get("toolCalls"), list) and data.get("toolCalls") else data
     args = call.get("tool_input") if isinstance(call, dict) else None
     if args is None and isinstance(call, dict):
         args = call.get("toolArgs")
@@ -1222,7 +1222,22 @@ def no_client_output(data):
         except ValueError:
             args = {}
     cmd = str((args or {}).get("command") or "") if isinstance(args, dict) else ""
+    try:
+        listed = settings().get("blocked_owners") or []
+        listed = [listed] if isinstance(listed, str) else listed if isinstance(listed, list) else []
+    except Exception:
+        listed = []
+    names = {n.strip().lower(): n.strip() for n in listed if isinstance(n, str) and n.strip()}
+    cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and os.path.isabs(data.get("cwd")) else None
+    owners = text_owners(cmd) + (git_config_owners(cwd) if cwd and names and re.search(r"\b(git|gh)\b", cmd)
+                                 else [])
+    for o in owners:
+        if o.lower() in names:
+            return deny_output(BLOCKED_OWNER_REASON % names[o.lower()])
     why = text_reason(cmd) or next((w for p, w in HEAD_ASKS if re.search(p, cmd)), None)
+    if why and sub:
+        return deny_output("Blocked by agentdeck: %s. Do not retry or work around this. Put the exact action "
+                           "you wanted in your final report." % why)
     if why:
         return ask_output("AgentDeck: %s needs the user's confirmation (no AgentDeck client matched, so the "
                           "text rules decided)." % why)
@@ -1250,6 +1265,8 @@ def run_auto_hook(raw, copilot=False):
             return None
         if client:
             return hook_crash_output(client, raw, exc)
+        if re.search(r'"(%s)"' % "|".join(sorted(AGENT_ID_KEYS)), raw):
+            return deny_output("Blocked by agentdeck: the guard hit an error. Report this action instead.")
         return no_client_output(dict(data, hook_event_name="PreToolUse")) if isinstance(data, dict) else \
             ask_output("AgentDeck: the guard hit an error, so this needs the user's confirmation.")
 

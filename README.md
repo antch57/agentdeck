@@ -300,9 +300,11 @@ the guard itself fails (a bug, malformed settings), it falls back to the
 raw-text rules and the owner scan, never to allowing. All git lookups in one
 hook call share a cache and a 5 second budget, and each runs in its own
 process group that is killed on timeout. The Copilot `hook-auto` path fails
-closed the same way: on an error, or when no client matches the session, a
-sub-agent's tool call is denied and the head is asked when the raw-text rules
-match.
+closed the same way on an error. When no client matches the session (a normal
+Copilot session, since the hook is installed globally), only the raw-text
+rules and the blocked-owner scan (names from the global file) decide: a
+blocked owner is denied, a raw-text match denies a sub-agent and asks the
+head, and anything else gets no decision.
 
 **What the guard cannot do.** The guard is best-effort. It runs as the same
 Unix user as the agents, so:

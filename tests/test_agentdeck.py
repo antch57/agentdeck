@@ -3727,16 +3727,29 @@ class GuardClassTest(Base):
             self.assertIsNone(agentdeck.run_auto_hook(json.dumps(
                 {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
 
-    def test_hook_auto_with_no_client_fails_closed(self):
+    def test_hook_auto_with_no_client_decides_only_on_a_match(self):
         os.environ.pop("AGENTDECK_CLIENT", None)
-        sub = {"hook_event_name": "PreToolUse", "agent_id": "a1", "tool_name": "Bash",
-               "tool_input": {"command": "ls"}, "cwd": "/"}
-        out = agentdeck.run_auto_hook(json.dumps(sub))
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-        head = dict(sub, tool_input={"command": PUSH + " origin main"})
-        del head["agent_id"]
-        self.assertEqual(agentdeck.run_auto_hook(json.dumps(head))["hookSpecificOutput"]["permissionDecision"], "ask")
-        self.assertIsNone(agentdeck.run_auto_hook(json.dumps(dict(head, tool_input={"command": "ls"}))))
+        self.block(["evilcorp"], self.global_config)
+
+        def run(cmd, agent=None):
+            payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd},
+                       "cwd": "/"}
+            if agent:
+                payload["agent_id"] = agent
+            out = agentdeck.run_auto_hook(json.dumps(payload))
+            return out and out["hookSpecificOutput"]["permissionDecision"]
+        # A normal Copilot session outside AgentDeck keeps working.
+        for agent in (None, "a1"):
+            self.assertIsNone(run("ls", agent))
+            self.assertIsNone(run("git status", agent))
+        self.assertEqual(run(PUSH + " origin main", "a1"), "deny")
+        self.assertEqual(run(PUSH + " origin main"), "ask")
+        self.assertEqual(run("gh pr list -R evilcorp/x", "a1"), "deny")
+        self.assertEqual(run("gh pr list -R evilcorp/x"), "deny")
+        # An exception still fails closed for a sub-agent.
+        with patch.object(agentdeck, "handle_auto_hook", side_effect=RuntimeError("boom")):
+            self.assertEqual(run("ls", "a1"), "deny")
+            self.assertIsNone(run("ls"))
 
     def test_a_thousand_cds_parse_fast(self):
         cmd = "".join("cd /d%d; " % i for i in range(1000)) + "git status"
