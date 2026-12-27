@@ -1,8 +1,11 @@
+import contextlib
+import io
 import json
 import re
 import time
 import os
 import subprocess
+import shlex
 import shutil
 import sys
 import tempfile
@@ -14,6 +17,12 @@ HERE = Path(__file__).resolve().parent
 AGENTDECK = HERE.parent / "agentdeck.py"
 sys.path.insert(0, str(HERE.parent))
 import agentdeck  # noqa: E402
+
+
+def ad(*args):
+    """An agentdeck.py command line carrying the active settings flags (Base sets
+    --config and --workspaces), so subprocesses read the test's files."""
+    return [sys.executable, str(AGENTDECK), *agentdeck.cli_flags(), *args]
 
 
 def make_client(root):
@@ -38,9 +47,8 @@ def run_hook(root, payload, as_sent=False):
             and isinstance(inp, dict) and "subagent_type" not in inp):
         payload = dict(payload, tool_input=dict(inp, subagent_type="build"))
     env = dict(os.environ, AGENTDECK_ROOT=str(root), AGENTDECK_NOTIFY_LOG=str(Path(root) / "notify.log"),
-               AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"),
-               AGENTDECK_POPUP_LOG=str(Path(root) / "popup.log"))
-    p = subprocess.run([sys.executable, str(AGENTDECK), "hook", "acme"], input=json.dumps(payload),
+               AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"))
+    p = subprocess.run(ad("hook", "acme"), input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout
 
@@ -55,21 +63,34 @@ class Base(unittest.TestCase):
         os.environ["AGENTDECK_ROOT"] = str(self.root)
         self.global_config = self.root / "config.json"
         self.global_config.write_text("{}")
-        os.environ["AGENTDECK_CONFIG"] = str(self.global_config)
-        # Never let a test create workspaces under the real ~/da_lab/clients.
-        os.environ["AGENTDECK_WORKSPACES"] = str(self.root / "workspaces-home")
+        # The global file comes from --config, and never let a test create
+        # workspaces under the real ~/da_lab/clients. Subprocesses get the same
+        # flags through ad().
+        self.set_flags("--config", str(self.global_config),
+                       "--workspaces", str(self.root / "workspaces-home"))
+        # How those flags read in a command line, after any flags a test adds.
+        self.base_flags = agentdeck.cli_flags()
+        self.tail = "".join(" " + shlex.quote(a) for a in self.base_flags)
         os.environ["AGENTDECK_NOTIFY_LOG"] = str(self.root / "notify.log")  # never flash the real window
         os.environ["AGENTDECK_DESKTOP_LOG"] = str(self.root / "desktop.log")  # never post a real notification
+
+    def set_flags(self, *args):
+        """Apply settings flags in-process on top of the active ones, until the test ends."""
+        override = agentdeck.cli_override(args)
+        override.__enter__()
+        self.addCleanup(override.__exit__, None, None, None)
+
+    def drop_flag(self, key):
+        """Forget one active flag (restored when the test ends)."""
+        self.set_flags()
+        agentdeck.CLI["values"].pop(key, None)
+        agentdeck.CLI["sources"].pop(key, None)
 
     def tearDown(self):
         self.tmp.cleanup()
         os.environ.pop("AGENTDECK_ROOT", None)
-        os.environ.pop("AGENTDECK_CONFIG", None)
-        os.environ.pop("AGENTDECK_HOME", None)
         os.environ.pop("AGENTDECK_NOTIFY_LOG", None)
         os.environ.pop("AGENTDECK_DESKTOP_LOG", None)
-        os.environ.pop("AGENTDECK_POPUP_LOG", None)
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
 
 
 class CliTest(unittest.TestCase):
@@ -593,7 +614,9 @@ class ClaudeSessionTest(Base):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
-                   AGENTDECK_POPUP_LOG=str(self.root / "popup.log"))
+                   # A plugin hook line carries no flags: point the global file
+                   # at an empty temporary home instead of the real one.
+                   HOME=str(self.root / "home"))
         p = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
                            text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -905,7 +928,7 @@ class StackingTest(Base):
         cfg = json.loads((self.client / "agentdeck.settings.json").read_text())
         del cfg["workspace"]
         (self.client / "agentdeck.settings.json").write_text(json.dumps(cfg))
-        os.environ.pop("AGENTDECK_WORKSPACES")  # only computes the path; creates nothing
+        self.drop_flag("workspaces")  # only computes the path; creates nothing
         self.assertEqual(agentdeck.workspace("acme"), os.path.expanduser("~/da_lab/clients/acme"))
 
 
@@ -915,11 +938,7 @@ class NewClientTest(Base):
         self.global_config.write_text(json.dumps({"harness": "copilot"}))
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
-        os.environ["AGENTDECK_WORKSPACES"] = str(self.ws_home)
-
-    def tearDown(self):
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
-        super().tearDown()
+        self.set_flags("--workspaces", str(self.ws_home))
 
     def test_new_copilot_client_writes_no_harness_files_into_the_workspace(self):
         agentdeck.init_client("acme2")
@@ -935,20 +954,20 @@ class NewClientTest(Base):
 
     def test_profiles_can_live_outside_the_repository(self):
         profiles = self.root / "profiles"
-        os.environ["AGENTDECK_HOME"] = str(profiles)
+        self.set_flags("--home", str(profiles))
         agentdeck.init_client("portable")
         self.assertTrue((profiles / "portable" / "agentdeck.settings.json").exists())
         self.assertIn("portable", agentdeck.clients())
         self.assertEqual(agentdeck.client_dir("portable"), profiles / "portable")
 
-    def test_paths_can_come_from_agentdeck_config(self):
+    def test_paths_can_come_from_the_config_file(self):
         profiles = self.root / "configured-profiles"
         workspaces = self.root / "configured-workspaces"
         config = self.root / "settings" / "config.json"
         config.parent.mkdir()
         config.write_text(json.dumps({"home": str(profiles), "workspaces": str(workspaces)}))
-        os.environ.pop("AGENTDECK_WORKSPACES", None)
-        os.environ["AGENTDECK_CONFIG"] = str(config)
+        self.drop_flag("workspaces")
+        self.set_flags("--config", str(config))
         self.assertEqual(agentdeck.profiles_home(), profiles)
         self.assertEqual(agentdeck.workspaces_home(), str(workspaces))
         agentdeck.init_client("configured")
@@ -1656,7 +1675,7 @@ class DesktopTest(Base):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"))
-        p = subprocess.run([sys.executable, str(AGENTDECK), "wait", "acme", "approve", "the", "push"],
+        p = subprocess.run(ad("wait", "acme", "approve", "the", "push"),
                            capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("approve the push", (self.root / "desktop.log").read_text())
@@ -1760,7 +1779,7 @@ class UpdateTest(Base):
         self.assertGreater(icns.stat().st_size, 0)
 
     def test_desktop_command_from_the_shell(self):
-        p = subprocess.run([sys.executable, str(AGENTDECK), "desktop", "update", "update failed: tests"],
+        p = subprocess.run(ad("desktop", "update", "update failed: tests"),
                            env=dict(os.environ, AGENTDECK_DESKTOP_LOG=str(self.root / "d.log")), timeout=20)
         self.assertEqual(p.returncode, 0)
         self.assertIn("AgentDeck: update | update failed: tests", (self.root / "d.log").read_text())
@@ -1999,7 +2018,7 @@ class TeamsTest(Base):
         for a in agents.values():
             self.assertTrue(a["description"])
             self.assertIn("RESULT:", a["prompt"])        # shared subagent rules are included
-            self.assertIn("agentdeck.py feedback", a["prompt"])
+            self.assertIn("agentdeck.py%s feedback" % self.tail, a["prompt"])
         self.assertIn("Edit", agents["review"]["disallowedTools"])
         self.assertNotIn("disallowedTools", agents["build"])
 
@@ -2091,7 +2110,7 @@ class LedgerTest(Base):
         hooks = agentdeck.profile_hooks("acme")
         self.assertEqual(set(hooks), {"PreToolUse", "PostToolUse", "SubagentStart",
                                       "SubagentStop", "SessionStart", "UserPromptSubmit"})
-        command = "python3 %s hook acme" % Path(agentdeck.__file__).resolve()
+        command = "python3 %s%s hook acme" % (Path(agentdeck.__file__).resolve(), self.tail)
         for event, groups in hooks.items():
             self.assertTrue(groups, event)
             for group in groups:
@@ -2318,7 +2337,7 @@ class FeedbackTest(Base):
         agentdeck.add_feedback("acme", "delta", "bravo", "real issue")
         agentdeck.settle_feedback("acme", "1", "note", "keep this lesson")
         self.assertIn("taught note: keep this lesson", "\n".join(
-            subprocess.check_output([sys.executable, str(HERE.parent / "agentdeck.py"), "feedback_items", "acme", "--all"], text=True).splitlines()))
+            subprocess.check_output(ad("feedback_items", "acme", "--all"), text=True).splitlines()))
 
     def test_corrupt_feedback_events_are_ignored(self):
         f = agentdeck.feedback_file("acme")
@@ -2778,7 +2797,7 @@ class UsageDashboardTest(UsageBase):
 
     def cli(self, *args):
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), COLUMNS="100")
-        return subprocess.run([sys.executable, str(AGENTDECK), "usage", "acme"] + list(args),
+        return subprocess.run(ad("usage", "acme", *args),
                               capture_output=True, text=True, env=env)
 
     def test_row_format(self):
@@ -2995,17 +3014,18 @@ class LauncherNoSessionTest(Base):
             "PATH": "%s:%s" % (self.stub_dir, os.environ.get("PATH", "")),
             "TMUX_STUB_LOG": str(self.tmux_log),
             "AGENTDECK_ROOT": str(self.root),
-            "AGENTDECK_HOME": str(self.root / "clients"),
-            "AGENTDECK_WORKSPACES": str(self.root / "ws-home"),
-            "AGENTDECK_CONFIG": str(self.global_config),
             "AGENTDECK_UPDATE_STAMP": str(stamp),
             "COPILOT_HOME": str(self.root / "copilot-home"),
             "TERM": "dumb",
         })
 
+    def launcher_flags(self):
+        """Isolating flags every launch gets, after the test's own."""
+        return ["--config", str(self.global_config), "--workspaces", str(self.root / "ws-home")]
+
     def run_launcher(self, *args):
         launcher = HERE.parent / "bin" / "agentdeck"
-        return subprocess.run([str(launcher), "acme", *args], capture_output=True, text=True,
+        return subprocess.run([str(launcher), "acme", *args, *self.launcher_flags()], capture_output=True, text=True,
                               env=self.env, stdin=subprocess.DEVNULL, timeout=60, check=False)
 
     def new_session_lines(self):
@@ -3034,19 +3054,21 @@ class LauncherNoSessionTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         log = self.tmux_log.read_text()
         start = self.new_session_lines()[0]
-        self.assertIn("agentdeck.py --harness copilot launch-head acme", start)
+        tail = "".join(" " + shlex.quote(a) for a in self.launcher_flags())
+        self.assertIn("agentdeck.py --harness copilot%s launch-head acme" % tail, start)
         self.assertNotIn("AGENTDECK_HARNESS", log)
         self.assertTrue(start.rstrip().endswith("--fresh"), start)
         panes = [l for l in log.splitlines() if " split-window " in " %s " % l]
         self.assertTrue(panes and all("agentdeck.py --harness copilot " in l for l in panes), log)
-        self.assertTrue(any("agentdeck.py --harness copilot sub_agents acme" in l for l in panes), log)
+        self.assertTrue(any("agentdeck.py --harness copilot%s sub_agents acme" % tail in l for l in panes), log)
         self.assertIn("@agentdeck_harness copilot", log)
         self.assertIn("@agentdeck_flags --harness copilot", log)
 
     def test_short_harness_flags(self):
         p = self.run_launcher("--claude", "restart")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("agentdeck.py --claude launch-head", self.new_session_lines()[0])
+        self.assertIn("agentdeck.py --claude --config ", self.new_session_lines()[0])
+        self.assertIn(" launch-head acme", self.new_session_lines()[0])
 
     def test_any_settings_flag_reaches_every_pane(self):
         p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
@@ -3148,7 +3170,7 @@ class StablePathTest(Base):
     def test_hooks_permission_and_prompts_use_the_stable_path(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
         ws_home = self.root / "workspaces"
-        os.environ["AGENTDECK_WORKSPACES"] = str(ws_home)
+        self.set_flags("--workspaces", str(ws_home))
         with patch.object(agentdeck, "agentdeck_script", return_value=self.STABLE):
             self.assert_stable(json.dumps(agentdeck.profile_hooks("acme")))
             home = self.root / "copilot-home"
@@ -3180,7 +3202,7 @@ class StablePathTest(Base):
 class ThreadCliTest(Base):
     def run_cli(self, *args):
         return subprocess.run(
-            [sys.executable, str(AGENTDECK), *args],
+            ad(*args),
             capture_output=True,
             text=True,
             check=False,
@@ -3475,7 +3497,7 @@ class SettingsFlagsTest(Base):
         return {key: (value, source) for key, value, source in agentdeck.effective_config("acme")}
 
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(AGENTDECK)] + list(args),
+        return subprocess.run(ad(*args),
                               capture_output=True, text=True)
 
     def test_every_schema_key_has_a_unique_flag(self):
@@ -3634,7 +3656,7 @@ class SettingsFlagsTest(Base):
             self.assertEqual(self.rows()["notifier_app"],
                              (str(file_app), "global " + str(self.global_config)))
             self.assertNotEqual(agentdeck.find_notifier("acme"), str(env_app / "terminal-notifier"))
-            out = subprocess.run([sys.executable, str(AGENTDECK), "config", "acme"],
+            out = subprocess.run(ad("config", "acme"),
                                  capture_output=True, text=True, env=dict(os.environ))
         finally:
             if saved is None:
@@ -3657,7 +3679,7 @@ class SettingsFlagsTest(Base):
             agentdeck.init_client("fresh")
             profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
             self.assertEqual(profile["harness"], "claude")
-            out = subprocess.run([sys.executable, str(AGENTDECK), "config", "acme"],
+            out = subprocess.run(ad("config", "acme"),
                                  capture_output=True, text=True, env=dict(os.environ))
         finally:
             for k, v in saved.items():
@@ -3670,8 +3692,92 @@ class SettingsFlagsTest(Base):
         self.assertEqual(rows["harness"], ["claude", "built-in"])
         self.assertEqual(rows["personality"], ["default", "built-in"])
 
+    def config_rows(self, out):
+        return {l.split(None, 1)[0]: l.split(None, 2)[1:] for l in out.stdout.splitlines() if l.strip()}
+
+    def test_retired_location_variables_are_not_read(self):
+        env_config = self.root / "env-config.json"
+        env_config.write_text(json.dumps({"quiet_minutes": 99}))
+        home, workspaces = self.root / "global-home", self.root / "global-workspaces"
+        self.global_config.write_text(json.dumps({"home": str(home), "workspaces": str(workspaces)}))
+        self.drop_flag("workspaces")
+        retired = {"AGENTDECK_HOME": str(self.root / "env-home"),
+                   "AGENTDECK_WORKSPACES": str(self.root / "env-workspaces"),
+                   "AGENTDECK_CONFIG": str(env_config)}
+        with patch.dict(os.environ, retired):
+            rows = self.rows()
+            self.assertEqual(agentdeck.profiles_home(), home)
+            self.assertEqual(agentdeck.workspaces_home(), str(workspaces))
+            out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=dict(os.environ))
+        source = "global " + str(self.global_config)
+        self.assertEqual(rows["home"], (str(home), source))
+        self.assertEqual(rows["workspaces"], (str(workspaces), source))
+        self.assertEqual(rows["quiet_minutes"], (10, "built-in"))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        cli = self.config_rows(out)
+        self.assertEqual(cli["home"], [str(home), source])
+        self.assertEqual(cli["workspaces"], [str(workspaces), source])
+        self.assertEqual(cli["quiet_minutes"], ["10", "built-in"])
+
+    def test_config_file_comes_from_the_flag(self):
+        other = self.root / "other" / "settings.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"quiet_minutes": 7}))
+        self.set_flags("--config", str(other))
+        self.assertEqual(self.rows()["quiet_minutes"], (7, "global " + str(other)))
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--config", str(other), "config", "acme"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.config_rows(out)["quiet_minutes"], ["7", "global " + str(other)])
+
+    def test_local_file_sets_home(self):
+        local = self.root / "ws" / "agentdeck.settings.json"
+        local.write_text(json.dumps({"home": "/tmp/x"}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, cwd=str(local.parent))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "home", which is ignored there; only the global file or --home sets it'
+            % local])
+        self.assertEqual(self.config_rows(out)["home"], ["(unset)", "built-in"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.rows()["home"], ("(unset)", "built-in"))
+            self.assertEqual(agentdeck.profiles_home(), self.root / "clients")
+
+    def test_local_file_sets_workspace(self):
+        local = self.root / "ws" / "agentdeck.settings.json"
+        local.write_text(json.dumps({"workspace": "/tmp/w", "quiet_minutes": 3}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "workspace", which is ignored there; only the client profile or '
+            '--workspace sets it' % local])
+        rows = self.config_rows(out)
+        self.assertEqual(rows["workspace"], [str(self.root / "ws"), "acme profile"])
+        self.assertEqual(rows["quiet_minutes"], ["3", str(local)])
+
+    def test_profile_file_sets_workspaces(self):
+        self.drop_flag("workspaces")
+        self.set_profile(workspaces=str(self.root / "y"))
+        self.global_config.write_text(json.dumps({"workspaces": str(self.root / "g")}))
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        profile = self.client / "agentdeck.settings.json"
+        self.assertEqual(out.stderr.splitlines(), [
+            'warning: %s sets "workspaces", which is ignored there; only the global file or '
+            '--workspaces sets it' % profile])
+        source = "global " + str(self.global_config)
+        self.assertEqual(self.config_rows(out)["workspaces"], [str(self.root / "g"), source])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.rows()["workspaces"], (str(self.root / "g"), source))
+            self.assertEqual(agentdeck.workspaces_home(), str(self.root / "g"))
+            self.rows()
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+
     def test_config_lists_every_schema_key(self):
+        self.drop_flag("workspaces")
         rows = self.rows()
+        self.assertEqual(rows["config"], (str(self.global_config), "--config"))
         for e in agentdeck.SETTINGS_SCHEMA:
             key = e["key"]
             if e["type"].startswith("map:"):
@@ -3693,7 +3799,8 @@ class FlagsReachSubprocessesTest(Base):
     """Active settings flags ride along on hook commands and sub-agent prompts."""
 
     def test_cli_flags_round_trip(self):
-        self.assertEqual(agentdeck.cli_flags(), [])
+        self.assertEqual(agentdeck.cli_flags(), ["--config", str(self.global_config),
+                                                 "--workspaces", str(self.root / "workspaces-home")])
         args = ["--copilot", "--model", "design=opus", "--model", "build=haiku", "--no-autopilot",
                 "--quiet-minutes", "15", "--subagent-plugins", "a,b", "--plugin", "x@m=off",
                 "--harness-command", "my harness --fast"]
@@ -3711,7 +3818,8 @@ class FlagsReachSubprocessesTest(Base):
         with agentdeck.cli_override(["--harness", "copilot", "--personality", "two words"]):
             hooks = agentdeck.profile_hooks("acme")
         command = hooks["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(command, "python3 %s --harness copilot --personality 'two words' hook acme" % script)
+        self.assertEqual(command, "python3 %s --harness copilot --personality 'two words'%s hook acme"
+                         % (script, self.tail))
         self.assertTrue(agentdeck.is_agentdeck_hook_group(hooks["PreToolUse"][0]))
 
     def test_old_hook_text_still_matches(self):
@@ -3732,15 +3840,17 @@ class FlagsReachSubprocessesTest(Base):
             data = json.loads(Path(agentdeck.launch_settings("acme")).read_text())
             self.assertEqual(data["hooks"], agentdeck.profile_hooks("acme"))
         self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
-        self.assertIn("--model design=opus hook acme", data["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        self.assertIn("--model design=opus%s hook acme" % self.tail,
+                      data["hooks"]["SessionStart"][0]["hooks"][0]["command"])
 
     def test_agentdeck_placeholder_carries_the_flags(self):
         script = str(agentdeck.agentdeck_script())
         with agentdeck.cli_override(["--harness", "copilot"]):
             agents = json.loads(agentdeck.agents_json("acme"))
-        self.assertIn("python3 %s --harness copilot feedback acme" % script, agents["build"]["prompt"])
+        self.assertIn("python3 %s --harness copilot%s feedback acme" % (script, self.tail),
+                      agents["build"]["prompt"])
         agents = json.loads(agentdeck.agents_json("acme"))
-        self.assertIn("python3 %s feedback acme" % script, agents["build"]["prompt"])
+        self.assertIn("python3 %s%s feedback acme" % (script, self.tail), agents["build"]["prompt"])
 
 
 class StyleSplitTest(Base):

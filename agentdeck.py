@@ -93,8 +93,8 @@ def agentdeck_script(path=None):
 
 
 def config_path():
-    """Find the optional global or checkout-local AgentDeck config."""
-    explicit = os.environ.get("AGENTDECK_CONFIG")
+    """The global settings file: --config FILE, else ~/.agentdeck's if it exists."""
+    explicit = CLI["values"].get("config")
     if explicit:
         return Path(os.path.expanduser(explicit))
     candidate = Path.home() / ".agentdeck" / SETTINGS_FILE
@@ -240,9 +240,9 @@ def install_personality(source):
 
 
 def profiles_home():
-    """Directory containing client profiles, state, and connector settings."""
-    return Path(os.path.expanduser(os.environ.get("AGENTDECK_HOME") or
-                                   settings().get("home") or str(root() / "clients")))
+    """Directory containing client profiles, state, and connector settings:
+    --home, else the global file's home, else the checkout's clients/."""
+    return Path(os.path.expanduser(setting(None, "home") or str(root() / "clients")))
 
 
 def client_dir(client):
@@ -334,6 +334,8 @@ SETTINGS_SCHEMA = [
      "help": "plugin on or off, NAME=on|off (repeatable)", "scope": "any"},
     {"key": "skills", "flag": "--skill", "type": "map:skill", "default": None,
      "help": "skill state, NAME=STATE (repeatable)", "scope": "any"},
+    {"key": "config", "flag": "--config", "type": "str", "default": None,
+     "help": "global settings file to read", "scope": "flag"},
     {"key": "home", "flag": "--home", "type": "str", "default": None,
      "help": "AgentDeck home folder", "scope": "flag+global"},
     {"key": "workspaces", "flag": "--workspaces", "type": "str", "default": None,
@@ -498,7 +500,10 @@ def cli_override(args):
     if rest:
         raise RuntimeError("not a settings flag: %s" % rest[0])
     saved = dict(CLI)
-    CLI["values"], CLI["sources"] = values, sources
+    merged = dict(CLI["values"])
+    for key, value in values.items():
+        merged[key] = dict(merged.get(key) or {}, **value) if isinstance(value, dict) else value
+    CLI["values"], CLI["sources"] = merged, dict(CLI["sources"], **sources)
     try:
         yield
     finally:
@@ -530,13 +535,41 @@ def read_settings_file(path):
     return data
 
 
+# Which settings files may set a key, by its schema scope. A file that sets a
+# key outside its scope is not an error: the value is ignored with one warning.
+SCOPE_FILES = {"any": ("directory", "profile", "global"), "flag+global": ("global",),
+               "flag+profile": ("profile",), "flag": ()}
+SCOPE_HINT = {"flag+global": "the global file", "flag+profile": "the client profile"}
+WARNED = set()
+
+
+def scoped(kind, path, data):
+    """data without the keys a `kind` settings file may not set, warning once
+    per file and key on stderr."""
+    out = {}
+    for key, value in data.items():
+        entry = SCHEMA_BY_KEY.get(key)
+        if entry is None or kind in SCOPE_FILES[entry["scope"]]:
+            out[key] = value
+            continue
+        if (str(path), key) not in WARNED:
+            WARNED.add((str(path), key))
+            where = SCOPE_HINT.get(entry["scope"])
+            print('warning: %s sets "%s", which is ignored there; only %s sets it' % (
+                path, key, "%s or %s" % (where, entry["flag"]) if where else entry["flag"]),
+                file=sys.stderr)
+    return out
+
+
 def settings_layers(client):
     """[(source, data)] nearest first: directory files, the client profile, global."""
-    layers = [(str(f), read_settings_file(f)) for f in settings_files(client)] if client else []
+    layers = ([(str(f), scoped("directory", f, read_settings_file(f))) for f in settings_files(client)]
+              if client else [])
     if client:
-        layers.append(("%s profile" % client, config(client)))
+        layers.append(("%s profile" % client,
+                       scoped("profile", client_dir(client) / SETTINGS_FILE, config(client))))
     if config_path():
-        layers.append(("global " + str(config_path()), settings()))
+        layers.append(("global " + str(config_path()), scoped("global", config_path(), settings())))
     return layers
 
 
@@ -558,9 +591,8 @@ def setting(client, key):
 
 
 def workspaces_home():
-    return expand(os.environ.get("AGENTDECK_WORKSPACES") or
-                  settings().get("workspaces") or
-                  "~/da_lab/clients")
+    """--workspaces, else the global file's workspaces, else ~/da_lab/clients."""
+    return expand(setting(None, "workspaces") or "~/da_lab/clients")
 
 
 def expand(p):
@@ -569,7 +601,8 @@ def expand(p):
 
 def workspace(client):
     """The client's work folder: <workspace>/projects/<project>/{repos,worktrees}/."""
-    return expand(config(client).get("workspace") or os.path.join(workspaces_home(), client))
+    return expand(CLI["values"].get("workspace") or config(client).get("workspace") or
+                  os.path.join(workspaces_home(), client))
 
 
 def clients():
