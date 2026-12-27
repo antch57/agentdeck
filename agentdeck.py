@@ -1524,15 +1524,16 @@ def desktop(client, text):
             f.write("%s | %s\n" % (title, text))
         return
     try:
-        subprocess.Popen(desktop_cmd(client, text, find_notifier()),
+        subprocess.Popen(desktop_cmd(client, text, find_notifier(client)),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
 
-def find_notifier():
-    """AgentDeck.app first, then plain terminal-notifier."""
-    app = Path(os.environ.get("AGENTDECK_NOTIFIER_APP") or "~/Applications/AgentDeck.app").expanduser()
+def find_notifier(client=None):
+    """The notifier_app setting (default AgentDeck.app) first, then plain
+    terminal-notifier."""
+    app = Path(setting(client, "notifier_app") or "~/Applications/AgentDeck.app").expanduser()
     exe = app / "Contents" / "MacOS" / "terminal-notifier"
     return str(exe) if exe.exists() else shutil.which("terminal-notifier")
 

@@ -1696,11 +1696,16 @@ class DesktopTest(Base):
         app = self.root / "AgentDeck.app" / "Contents" / "MacOS"
         app.mkdir(parents=True)
         (app / "terminal-notifier").write_text("")
-        os.environ["AGENTDECK_NOTIFIER_APP"] = str(self.root / "AgentDeck.app")
-        try:
-            self.assertEqual(agentdeck.find_notifier(), str(app / "terminal-notifier"))
-        finally:
-            del os.environ["AGENTDECK_NOTIFIER_APP"]
+        self.global_config.write_text(json.dumps({"notifier_app": str(self.root / "AgentDeck.app")}))
+        self.assertEqual(agentdeck.find_notifier("acme"), str(app / "terminal-notifier"))
+
+    def test_notifier_app_flag_wins_over_the_file(self):
+        app = self.root / "Flag.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "terminal-notifier").write_text("")
+        self.global_config.write_text(json.dumps({"notifier_app": str(self.root / "missing.app")}))
+        with agentdeck.cli_override(["--notifier-app", str(self.root / "Flag.app")]):
+            self.assertEqual(agentdeck.find_notifier("acme"), str(app / "terminal-notifier"))
 
     def test_plain_notification_without_the_tool(self):
         cmd = agentdeck.desktop_cmd("acme", "alpha's done", None)
@@ -3616,6 +3621,29 @@ class SettingsFlagsTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         line = next(l for l in out.stdout.splitlines() if l.startswith("quiet_minutes "))
         self.assertEqual(line.split(None, 2)[1:], ["15", "global " + str(self.global_config)])
+
+    def test_retired_notifier_variable_is_not_read(self):
+        env_app = self.root / "env.app" / "Contents" / "MacOS"
+        env_app.mkdir(parents=True)
+        (env_app / "terminal-notifier").write_text("")
+        file_app = self.root / "file.app"
+        self.global_config.write_text(json.dumps({"notifier_app": str(file_app)}))
+        saved = os.environ.get("AGENTDECK_NOTIFIER_APP")
+        os.environ["AGENTDECK_NOTIFIER_APP"] = str(self.root / "env.app")
+        try:
+            self.assertEqual(self.rows()["notifier_app"],
+                             (str(file_app), "global " + str(self.global_config)))
+            self.assertNotEqual(agentdeck.find_notifier("acme"), str(env_app / "terminal-notifier"))
+            out = subprocess.run([sys.executable, str(AGENTDECK), "config", "acme"],
+                                 capture_output=True, text=True, env=dict(os.environ))
+        finally:
+            if saved is None:
+                os.environ.pop("AGENTDECK_NOTIFIER_APP", None)
+            else:
+                os.environ["AGENTDECK_NOTIFIER_APP"] = saved
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("notifier_app "))
+        self.assertEqual(line.split(None, 2)[1:], [str(file_app), "global " + str(self.global_config)])
 
     def test_retired_harness_and_personality_variables_are_not_read(self):
         saved = {k: os.environ.get(k) for k in ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY")}
