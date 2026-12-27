@@ -116,8 +116,8 @@ Homebrew is used for missing command-line tools and the optional
 Copilot is the current local adapter.
 
 Client profiles do not have to live in the checkout. Put `home` and
-`workspaces` in `~/.agentdeck/agentdeck.settings.json`. `AGENTDECK_HOME` and `AGENTDECK_WORKSPACES` override
-those values for a shell or process. The old `clients/` and
+`workspaces` in `~/.agentdeck/agentdeck.settings.json`. The `--home` and
+`--workspaces` flags override those values for one run. The old `clients/` and
 `~/da_lab/clients/` locations remain the defaults.
 
 The shorter developer setup is in `README.md`; the full bootstrap is:

@@ -64,6 +64,8 @@ def package_version():
 
 def print_help():
     print(__doc__.strip())
+    print()
+    print(settings_help())
 
 
 def root():
@@ -344,6 +346,63 @@ SETTINGS_SCHEMA = [
      "help": "this client's work folder", "scope": "flag+profile"},
 ]
 SCHEMA_BY_KEY = {e["key"]: e for e in SETTINGS_SCHEMA}
+
+# What the docs show as a key's default where the schema's own value is not
+# the whole story (built from code, or a path worked out at run time).
+DOC_DEFAULTS = {"models": "see Default models", "skills": "all on",
+                "home": "<checkout>/clients", "workspaces": "~/da_lab/clients",
+                "workspace": "<workspaces>/<client>"}
+SCOPE_TEXT = {"any": "any file", "flag": "flag only", "flag+global": "flag, global file",
+              "flag+profile": "flag, profile file"}
+METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "command": "CMD", "map:str": "ROLE=NAME",
+            "map:bool": "NAME=on|off", "map:skill": "NAME=STATE"}
+PATH_KEYS = ("config", "home", "workspaces", "workspace")
+
+
+def flag_text(entry):
+    """A setting's flag as the docs show it: booleans as --[no-]name."""
+    if entry["type"] == "bool":
+        return "--[no-]" + entry["flag"][2:]
+    return entry["flag"]
+
+
+def scope_text(entry):
+    """Where a setting may be set, besides a flag (every key takes its flag)."""
+    return SCOPE_TEXT[entry["scope"]]
+
+
+def doc_default(entry):
+    """A setting's default as the docs show it."""
+    key, value = entry["key"], entry["default"]
+    if key in DOC_DEFAULTS:
+        return DOC_DEFAULTS[key]
+    if value is None and isinstance(BUILTIN_DEFAULTS.get(key), dict):
+        value = BUILTIN_DEFAULTS[key]
+    if value is None:
+        return "unset"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, dict)):
+        return json.dumps(value)
+    return str(value)
+
+
+def settings_help():
+    """The settings part of --help, built from SETTINGS_SCHEMA."""
+    lines = ["Settings flags (before the subcommand; agentdeck <client> takes them anywhere",
+             "after the client). Each wins over every settings file for that run:"]
+    for e in SETTINGS_SCHEMA:
+        if e["type"] == "bool":
+            usage = flag_text(e)
+        else:
+            metavar = "PATH" if e["key"] in PATH_KEYS else METAVARS.get(e["type"], "TEXT")
+            usage = "%s %s" % (e["flag"], metavar)
+        lines.append("  %-30s %s" % (usage, e["help"]))
+        lines.append("  %-30s [key %s; %s; default: %s]"
+                     % ("", e["key"], scope_text(e), doc_default(e)))
+    lines.append("  %-30s same as --harness claude / --harness copilot" % "--claude, --copilot")
+    return "\n".join(lines)
+
 
 # User-facing variables AgentDeck no longer reads, and the setting that took
 # each one's place. One still set gets a pointer line and is otherwise ignored.

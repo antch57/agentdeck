@@ -4092,5 +4092,106 @@ class HarnessAgnosticSkillsTest(Base):
         self.assertEqual(agentdeck.harness_command("acme", self.root / "p.md"), ["other-cli", "acme"])
 
 
+def table_rows(text, name):
+    """The body rows of the README table between <!-- name:start --> and
+    <!-- name:end -->, as lists of cells with backticks stripped."""
+    m = re.search(r"<!-- %s:start -->(.*?)<!-- %s:end -->" % (name, name), text, re.S)
+    if not m:
+        return None
+    rows = []
+    for line in m.group(1).splitlines():
+        line = line.strip()
+        if not line.startswith("|") or set(line) <= set("|- "):
+            continue
+        rows.append([c.strip().replace("`", "") for c in line.strip("|").split("|")])
+    return rows[1:]   # drop the header
+
+
+def settings_docs_drift(text, schema):
+    """Every way the README settings table disagrees with the schema, each
+    naming its key; empty when they match."""
+    rows = table_rows(text, "settings-table")
+    if rows is None:
+        return ["README has no settings-table block"]
+    by_key = {r[0]: r for r in rows}
+    problems = []
+    for e in schema:
+        row = by_key.get(e["key"])
+        if row is None:
+            problems.append("%s: no README row" % e["key"])
+            continue
+        flag = row[1]
+        if flag != agentdeck.flag_text(e):
+            problems.append("%s: README flag %r, schema %r" % (e["key"], flag, agentdeck.flag_text(e)))
+        if row[2] != agentdeck.scope_text(e):
+            problems.append("%s: README scope %r, schema %r" % (e["key"], row[2], agentdeck.scope_text(e)))
+        if row[-1] != agentdeck.doc_default(e):
+            problems.append("%s: README default %r, schema %r" % (e["key"], row[-1], agentdeck.doc_default(e)))
+    known = {e["key"] for e in schema}
+    problems += ["%s: README row for a key not in the schema" % k for k in by_key if k not in known]
+    return problems
+
+
+class DocsParityTest(unittest.TestCase):
+    """--help, the README settings table and its Upgrading table follow the schema."""
+
+    README = (HERE.parent / "README.md").read_text()
+
+    def test_readme_settings_table_matches_the_schema(self):
+        self.assertEqual(settings_docs_drift(self.README, agentdeck.SETTINGS_SCHEMA), [])
+
+    def test_drift_is_caught(self):
+        extra = {"key": "brand_new", "flag": "--brand-new", "type": "str", "default": None,
+                 "help": "a key nobody documented", "scope": "any"}
+        problems = settings_docs_drift(self.README, agentdeck.SETTINGS_SCHEMA + [extra])
+        self.assertEqual(problems, ["brand_new: no README row"])
+
+    def test_changed_default_is_caught(self):
+        schema = [dict(e) for e in agentdeck.SETTINGS_SCHEMA]
+        quiet = next(e for e in schema if e["key"] == "quiet_minutes")
+        quiet["default"] = 99
+        problems = settings_docs_drift(self.README, schema)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertTrue(problems[0].startswith("quiet_minutes: README default"), problems)
+
+    def test_help_lists_every_setting(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        for e in agentdeck.SETTINGS_SCHEMA:
+            at = [i for i, l in enumerate(lines) if l.split()[:1] == [agentdeck.flag_text(e)]]
+            self.assertEqual(len(at), 1, e["key"])
+            entry = " ".join(lines[at[0]:at[0] + 2])   # flag and help, then key, scope, default
+            self.assertIn("[key %s;" % e["key"], entry)
+            self.assertIn("default: %s]" % agentdeck.doc_default(e), entry)
+        self.assertIn("--claude", out.stdout)
+        self.assertIn("--copilot", out.stdout)
+
+    def test_upgrading_table_matches_the_retired_variables(self):
+        rows = table_rows(self.README, "upgrading-table")
+        self.assertIsNotNone(rows, "README has no upgrading-table block")
+        by_name = {r[0]: r for r in rows}
+        self.assertEqual(sorted(by_name), sorted(agentdeck.RETIRED_ENV))
+        for name, key in agentdeck.RETIRED_ENV.items():
+            self.assertIn(agentdeck.SCHEMA_BY_KEY[key]["flag"], by_name[name][1], name)
+            if agentdeck.SCHEMA_BY_KEY[key]["scope"] != "flag":
+                self.assertIn(key, by_name[name][1], name)
+
+    def test_docs_name_no_retired_variable_as_a_setting(self):
+        for doc in ("README.md", "DESIGN.md", "NEXT.md"):
+            text = (HERE.parent / doc).read_text()
+            if doc == "README.md":   # the Upgrading table names them on purpose
+                text = re.sub(r"<!-- upgrading-table:start -->.*?<!-- upgrading-table:end -->", "",
+                              text, flags=re.S)
+            for name in agentdeck.RETIRED_ENV:
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
+
+    def test_internal_log_variables_stay_undocumented(self):
+        for doc in ("README.md", "DESIGN.md"):
+            text = (HERE.parent / doc).read_text()
+            for name in ("AGENTDECK_NOTIFY_LOG", "AGENTDECK_DESKTOP_LOG"):
+                self.assertFalse(name in text, "%s mentions %s" % (doc, name))
+
+
 if __name__ == "__main__":
     unittest.main()

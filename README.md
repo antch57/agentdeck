@@ -191,41 +191,56 @@ JSON
 
 ## Settings files
 
-`agentdeck.settings.json` can sit in any directory: a client's workspace, a
-folder above several client workspaces, your home folder. When AgentDeck
-starts a client it collects, from strongest to weakest:
+Every setting is a command-line flag or a key in an `agentdeck.settings.json`
+file; AgentDeck reads no settings from environment variables. The file can sit
+in any directory: a client's workspace, a folder above several client
+workspaces, your home folder. When AgentDeck starts a client it collects, from
+strongest to weakest:
 
-1. `agentdeck.settings.json` in the client's workspace, then in each folder
+1. Flags on the command line (this run only, see [flags](#settings-flags)).
+2. `agentdeck.settings.json` in the client's workspace, then in each folder
    above it up to your home folder (nearest first).
-2. The client profile's own `agentdeck.settings.json`.
-3. The global file: `AGENTDECK_CONFIG`, else
+3. The client profile's own `agentdeck.settings.json`.
+4. The global file: the one named by `--config FILE`, else
    `~/.agentdeck/agentdeck.settings.json`.
-4. Built-in defaults (in the code; there is no defaults file to edit).
+5. Built-in defaults (in the code; there is no defaults file to edit).
 
 They merge. A plain value (`style`, `quiet_minutes`, ...) comes from the
-strongest file that sets it. The objects `models`, `plugins` and `skills`
+strongest layer that sets it. The objects `models`, `plugins` and `skills`
 merge entry by entry, so a workspace file can change only `build` while the
-global file sets `qa`. `AGENTDECK_HOME`, `AGENTDECK_WORKSPACES` and
-`AGENTDECK_PERSONALITY` still win over the files. Nothing here ever edits
-`~/.claude/settings.json`. See every value and the file it came from:
+global file sets `qa`. Nothing here ever edits `~/.claude/settings.json`. See
+every value and where it came from:
 
 ```sh
 python3 agentdeck.py config <client>
 ```
 
-| Key | Purpose | Built-in default |
-| --- | --- | --- |
-| `harness` | Harness adapter used to launch the head agent | `claude` |
-| `harness_command` | Command template for a custom harness | unset |
-| `personality` | Voice and tone ([personality](#choose-a-personality)) | `default` |
-| `style` | Technical style ([technical style](#technical-style)) | `conventional` |
-| `quiet_minutes` | Minutes before an inactive subagent gets a waiting card | `10` |
-| `desktop_notifications` | Desktop notifications for waiting cards | `true` |
-| `autopilot` | Keep working without stopping to ask: Copilot `--autopilot`, Claude `--permission-mode auto` | `true` |
-| `models` | Model per role: `orchestrator`, `subagents` (built-in agent types such as general-purpose), or a group name | see below |
-| `plugins` | Plugins on or off for the head session (Claude or Copilot); `"*"` covers every installed plugin not named | `{"*": false}` |
-| `subagent_plugins` | Plugins (by name) whose skills the groups read from disk instead of the session loading them | `["superpowers"]` |
-| `skills` | Skills: `on`, `name-only`, `user-invocable-only` or `off` (Claude only: Copilot has no per-session skill switch) | all on |
+The "Set in" column says where a key may be set besides its flag (every key
+has one). The location keys `home` and `workspaces` belong to the global file,
+and `workspace` to the client profile: a nearer file that sets one is ignored
+for that key, with one warning naming the file and key, and AgentDeck starts
+normally. `agentdeck --help` prints the same list.
+
+<!-- settings-table:start -->
+| Key | Flag | Set in | Purpose | Built-in default |
+| --- | --- | --- | --- | --- |
+| `harness` | `--harness` | any file | Harness adapter used to launch the head agent (`claude` or `copilot`) | `claude` |
+| `harness_command` | `--harness-command` | any file | Command template for a custom harness | unset |
+| `personality` | `--personality` | any file | Voice and tone ([personality](#choose-a-personality)) | `default` |
+| `style` | `--style` | any file | Technical style ([technical style](#technical-style)) | `conventional` |
+| `quiet_minutes` | `--quiet-minutes` | any file | Minutes before an inactive subagent gets a waiting card | `10` |
+| `desktop_notifications` | `--[no-]desktop-notifications` | any file | Desktop notifications for waiting cards | `true` |
+| `notifier_app` | `--notifier-app` | any file | App that posts desktop notifications (unset: `~/Applications/AgentDeck.app`, then `terminal-notifier` on `PATH`) | unset |
+| `autopilot` | `--[no-]autopilot` | any file | Keep working without stopping to ask: Copilot `--autopilot`, Claude `--permission-mode auto` | `true` |
+| `subagent_plugins` | `--subagent-plugins` | any file | Plugins (by name, comma separated on the flag) whose skills the groups read from disk instead of the session loading them | `["superpowers"]` |
+| `models` | `--model` | any file | Model per role, `ROLE=NAME` on the flag (repeatable): `orchestrator`, `subagents` (built-in agent types such as general-purpose), or a group name | see Default models |
+| `plugins` | `--plugin` | any file | Plugins on or off for the head session (Claude or Copilot), `NAME=on` or `NAME=off` on the flag (repeatable); `"*"` covers every installed plugin not named | `{"*": false}` |
+| `skills` | `--skill` | any file | Skills, `NAME=STATE` on the flag (repeatable): `on`, `name-only`, `user-invocable-only` or `off` (Claude only: Copilot has no per-session skill switch) | all on |
+| `config` | `--config` | flag only | The global settings file to read instead of `~/.agentdeck/agentdeck.settings.json` | unset |
+| `home` | `--home` | flag, global file | Directory containing client profiles and state | `<checkout>/clients` |
+| `workspaces` | `--workspaces` | flag, global file | Directory containing client workspaces | `~/da_lab/clients` |
+| `workspace` | `--workspace` | flag, profile file | This client's workspace path | `<workspaces>/<client>` |
+<!-- settings-table:end -->
 
 Default models: **opus** where judgment is the job (design, build, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
@@ -252,22 +267,43 @@ the same way: run `openspec init --tools claude` or
 design group. Put a plugin in `plugins` with `true` to load it
 in the head agent's session after all.
 
-### Global-only keys
+### Settings flags
 
-| Key | Purpose | Default |
-| --- | --- | --- |
-| `home` | Directory containing client profiles and state | `<checkout>/clients` |
-| `workspaces` | Directory containing client workspaces | `~/da_lab/clients` |
-
-Paths may use `~`. These environment variables override the corresponding
-global JSON values:
+A flag wins over every settings file for that run. `agentdeck <client>` takes
+flags anywhere after the client, and every pane and hook of that window gets
+them; `agentdeck.py` takes them before the subcommand, because commands such
+as `wait` and `note` take free text. Booleans take `--name` and `--no-name`;
+`--model`, `--plugin` and `--skill` repeat and merge entry by entry, like the
+files. Paths may use `~`.
 
 ```sh
-AGENTDECK_CONFIG=/another/agentdeck.settings.json
-AGENTDECK_HOME=/another/profile/root
-AGENTDECK_WORKSPACES=/another/workspace/root
-AGENTDECK_PERSONALITY=focused
+agentdeck acme --model build=sonnet --no-autopilot
+agentdeck acme --config ~/alt/agentdeck.settings.json --workspaces ~/alt/clients
+python3 agentdeck.py --quiet-minutes 5 config acme
 ```
+
+A bad value stops the run with one line, for example
+`invalid quiet_minutes soon from --quiet-minutes: expected a number`; a bad
+value in a file names the file instead. Copilot's global hook (`hook-auto`)
+is shared by every client and carries no flags, so a one-off flag does not
+reach it: put a lasting choice in a settings file.
+
+### Upgrading from environment variables
+
+Older versions read these environment variables. AgentDeck now ignores them:
+one still set prints a warning naming its replacement. Move each value to the
+flag or the settings key:
+
+<!-- upgrading-table:start -->
+| Old variable | Use instead |
+| --- | --- |
+| `AGENTDECK_HARNESS` | `--harness` (or `--claude`, `--copilot`), or the `harness` key |
+| `AGENTDECK_PERSONALITY` | `--personality`, or the `personality` key |
+| `AGENTDECK_HOME` | `--home`, or the `home` key in the global file |
+| `AGENTDECK_WORKSPACES` | `--workspaces`, or the `workspaces` key in the global file |
+| `AGENTDECK_CONFIG` | `--config FILE` |
+| `AGENTDECK_NOTIFIER_APP` | `--notifier-app`, or the `notifier_app` key |
+<!-- upgrading-table:end -->
 
 ## Choose a personality
 
@@ -444,9 +480,10 @@ lives:
 }
 ```
 
-Any [settings](#settings-files) key may also go there, but the usual place
-for a client's settings is `agentdeck.settings.json` in its workspace, which
-new Claude clients get with empty `models`, `plugins` and `skills`:
+Any [settings](#settings-files) key whose "Set in" allows a profile or any
+file may also go there, but the usual place for a client's settings is
+`agentdeck.settings.json` in its workspace, which new Claude clients get with
+empty `models`, `plugins` and `skills`:
 
 ```json
 {
@@ -458,7 +495,6 @@ new Claude clients get with empty `models`, `plugins` and `skills`:
 
 | Key | Purpose | Default |
 | --- | --- | --- |
-| `workspace` | Override this client's workspace path | `<workspaces>/<client>` |
 | `connectors` | Connector names shown in the client status | `[]` |
 | `allowed_mcp_prefixes` | MCP tool prefixes allowed without an extra approval | `[]` |
 
@@ -702,7 +738,7 @@ rerun:
 Create its workspace directory and launch AgentDeck again:
 
 ```sh
-mkdir -p "${AGENTDECK_WORKSPACES:-$HOME/da_lab/clients}/<client>/projects"
+mkdir -p "$(python3 agentdeck.py workspace-home)/<client>/projects"
 agentdeck
 ```
 
