@@ -46,6 +46,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -459,6 +460,38 @@ def validate_setting(key, value, source):
     return out
 
 
+def cli_flags():
+    """The active settings flags as arguments, to pass on to AgentDeck's own
+    subprocesses (panes, hooks, sub-agent commands). parse_cli_flags reads them
+    back to the same values."""
+    out = []
+    for e in SETTINGS_SCHEMA:
+        key, kind = e["key"], e["type"]
+        if key not in CLI["values"]:
+            continue
+        value = CLI["values"][key]
+        if kind == "bool":
+            out.append(e["flag"] if value else "--no-" + e["flag"][2:])
+        elif kind.startswith("map:"):
+            for name, entry in value.items():
+                if kind == "map:bool":
+                    entry = "on" if entry else "off"
+                out += [e["flag"], "%s=%s" % (name, entry)]
+        elif kind == "list":
+            out += [e["flag"], ",".join(value)]
+        elif kind == "command" and isinstance(value, list):
+            out += [e["flag"], shlex.join(value)]
+        else:
+            out += [e["flag"], str(value)]
+    return out
+
+
+def agentdeck_command():
+    """agentdeck.py's path plus the active flags, as shell text: what hooks and
+    sub-agent prompts run."""
+    return " ".join([shlex.quote(str(agentdeck_script()))] + [shlex.quote(a) for a in cli_flags()])
+
+
 @contextlib.contextmanager
 def cli_override(args):
     """Apply settings flags in-process (for tests); restored on exit."""
@@ -624,7 +657,7 @@ def role_prompt(client):
     start = rules.index("## Lessons & Feedback")
     feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Copilot sub-agent feedback instructions", 1)
     feedback = feedback.replace("{client}", client).replace(
-        "{agentdeck}", str(agentdeck_script()))
+        "{agentdeck}", agentdeck_command())
     out.append("\n\n" + feedback)
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     if lessons:
@@ -703,7 +736,7 @@ AGENTDECK_RULE = re.compile(r"Bash\(python3 \S*agentdeck\.py \*\)$")
 
 def is_agentdeck_hook_group(group):
     return isinstance(group, dict) and any(
-        isinstance(h, dict) and re.search(r"agentdeck\.py hook\b", str(h.get("command", "")))
+        isinstance(h, dict) and re.search(r"agentdeck\.py'?\s(?:.*\s)?hook\b", str(h.get("command", "")))
         for h in group.get("hooks") or [])
 
 
@@ -970,7 +1003,7 @@ def profile_hooks(client):
     Each event maps to a list of matcher groups, each with a ``hooks`` array of
     command entries. Copilot hooks are built by install_copilot_hooks().
     """
-    command = "python3 %s hook %s" % (agentdeck_script(), client)
+    command = "python3 %s hook %s" % (agentdeck_command(), client)
 
     def group(matcher=None):
         entry = {"type": "command", "command": command, "timeout": 10}
@@ -2492,7 +2525,7 @@ def agents_json(client):
             agent["model"] = model
         if meta.get("disallowedTools"):
             agent["disallowedTools"] = [t.strip() for t in meta["disallowedTools"].split(",")]
-        agent["prompt"] = render_skill_refs(client, agent["prompt"]).replace("{client}", client).replace("{agentdeck}", str(agentdeck_script()))
+        agent["prompt"] = render_skill_refs(client, agent["prompt"]).replace("{client}", client).replace("{agentdeck}", agentdeck_command())
         lessons = lesson_context(client, (role, *TEAMS[role][1]))
         if lessons:
             agent["prompt"] += "\n\n" + lessons + "\n"

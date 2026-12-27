@@ -2944,9 +2944,11 @@ class UsagePaneTest(unittest.TestCase):
                             'case "$*" in\n'
                             '  *list-sessions*) echo old; echo new ;;\n'
                             '  *"display -p -t old:1.5"*) exit 1 ;;\n'
+                            '  *"show-options -v -t old @agentdeck_flags"*) echo "--harness copilot" ;;\n'
                             'esac\nexit 0\n' % log)
             fake.chmod(0o755)
-            script = 'say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+            script = ('say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
+                      + '\necho "after: $AGENTDECK"\n')
             env = dict(os.environ, PATH="%s:%s" % (d, os.environ["PATH"]))
             p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -2956,6 +2958,10 @@ class UsagePaneTest(unittest.TestCase):
         self.assertFalse(any("respawn-pane -k -t old:1.5" in c for c in calls), calls)
         self.assertTrue(any("respawn-pane -k -t new:1.5" in c and "usage new" in c for c in calls), calls)
         self.assertFalse(any("split-window" in c and "new:" in c for c in calls), calls)
+        # Each window keeps the flags it was launched with.
+        self.assertIn("-L agentdeck respawn-pane -k -t old:1.2 python3 /x/agentdeck.py --harness copilot sub_agents old", calls)
+        self.assertIn("-L agentdeck respawn-pane -k -t new:1.2 python3 /x/agentdeck.py sub_agents new", calls)
+        self.assertIn("after: python3 /x/agentdeck.py", p.stdout)
 
     def test_scripts_parse(self):
         p = subprocess.run(["bash", "-n", str(HERE.parent / "bin" / "agentdeck"),
@@ -3027,16 +3033,40 @@ class LauncherNoSessionTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         log = self.tmux_log.read_text()
         start = self.new_session_lines()[0]
-        self.assertIn("AGENTDECK_HARNESS=copilot", start)
+        self.assertIn("agentdeck.py --harness copilot launch-head acme", start)
+        self.assertNotIn("AGENTDECK_HARNESS", log)
         self.assertTrue(start.rstrip().endswith("--fresh"), start)
         panes = [l for l in log.splitlines() if " split-window " in " %s " % l]
-        self.assertTrue(panes and all("AGENTDECK_HARNESS=copilot" in l for l in panes), log)
+        self.assertTrue(panes and all("agentdeck.py --harness copilot " in l for l in panes), log)
+        self.assertTrue(any("agentdeck.py --harness copilot sub_agents acme" in l for l in panes), log)
         self.assertIn("@agentdeck_harness copilot", log)
+        self.assertIn("@agentdeck_flags --harness copilot", log)
 
     def test_short_harness_flags(self):
         p = self.run_launcher("--claude", "restart")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("AGENTDECK_HARNESS=claude", self.new_session_lines()[0])
+        self.assertIn("agentdeck.py --claude launch-head", self.new_session_lines()[0])
+
+    def test_any_settings_flag_reaches_every_pane(self):
+        p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
+                              "--notifier-app=My App")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        log = self.tmux_log.read_text()
+        lines = [l for l in log.splitlines() if " split-window " in " %s " % l or " new-session " in " %s " % l]
+        self.assertTrue(lines, log)
+        for line in lines:
+            self.assertIn("--model design=opus --no-autopilot --notifier-app=My\\ App ", line)
+
+    def test_flags_reach_a_subcommand(self):
+        p = self.run_launcher("harness", "--copilot")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "copilot")
+
+    def test_bad_flag_value_is_refused(self):
+        p = self.run_launcher("--quiet-minutes", "soon")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("invalid quiet_minutes soon from --quiet-minutes", p.stderr)
+        self.assertEqual(self.new_session_lines(), [])
 
     def test_bad_harness_name_is_refused(self):
         p = self.run_launcher("--harness", "rm -rf")
@@ -3617,6 +3647,60 @@ class SettingsFlagsTest(Base):
             self.assertEqual(rows["notifier_app"], ("Alerter", "--notifier-app"))
             self.assertEqual(rows["skills.pdf"], ("off", "--skill"))
             self.assertNotIn("skills", rows)
+
+
+class FlagsReachSubprocessesTest(Base):
+    """Active settings flags ride along on hook commands and sub-agent prompts."""
+
+    def test_cli_flags_round_trip(self):
+        self.assertEqual(agentdeck.cli_flags(), [])
+        args = ["--copilot", "--model", "design=opus", "--model", "build=haiku", "--no-autopilot",
+                "--quiet-minutes", "15", "--subagent-plugins", "a,b", "--plugin", "x@m=off",
+                "--harness-command", "my harness --fast"]
+        with agentdeck.cli_override(args):
+            flags = agentdeck.cli_flags()
+            self.assertIn("--harness", flags)
+            self.assertEqual(flags[flags.index("--harness") + 1], "copilot")
+            self.assertIn("--no-autopilot", flags)
+            values, sources, rest = agentdeck.parse_cli_flags(flags)
+            self.assertEqual(rest, [])
+            self.assertEqual(values, agentdeck.CLI["values"])
+
+    def test_hook_command_carries_the_flags(self):
+        script = agentdeck.agentdeck_script()
+        with agentdeck.cli_override(["--harness", "copilot", "--personality", "two words"]):
+            hooks = agentdeck.profile_hooks("acme")
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertEqual(command, "python3 %s --harness copilot --personality 'two words' hook acme" % script)
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(hooks["PreToolUse"][0]))
+
+    def test_old_hook_text_still_matches(self):
+        old = {"hooks": [{"type": "command", "command": "python3 /old/agentdeck.py hook acme"}]}
+        new = {"hooks": [{"type": "command",
+                          "command": "python3 /old/agentdeck.py --harness copilot --model design=opus hook acme"}]}
+        mine = {"hooks": [{"type": "command", "command": "python3 /x/other.py hook acme"}]}
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(old))
+        self.assertTrue(agentdeck.is_agentdeck_hook_group(new))
+        self.assertFalse(agentdeck.is_agentdeck_hook_group(mine))
+
+    def test_reinstalling_hooks_replaces_the_old_group(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps({"hooks": {
+            "SessionStart": [{"hooks": [{"type": "command", "command": "python3 /old/agentdeck.py hook acme"}]}],
+        }}))
+        with agentdeck.cli_override(["--model", "design=opus"]):
+            data = json.loads(Path(agentdeck.launch_settings("acme")).read_text())
+            self.assertEqual(data["hooks"], agentdeck.profile_hooks("acme"))
+        self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+        self.assertIn("--model design=opus hook acme", data["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+
+    def test_agentdeck_placeholder_carries_the_flags(self):
+        script = str(agentdeck.agentdeck_script())
+        with agentdeck.cli_override(["--harness", "copilot"]):
+            agents = json.loads(agentdeck.agents_json("acme"))
+        self.assertIn("python3 %s --harness copilot feedback acme" % script, agents["build"]["prompt"])
+        agents = json.loads(agentdeck.agents_json("acme"))
+        self.assertIn("python3 %s feedback acme" % script, agents["build"]["prompt"])
 
 
 class StyleSplitTest(Base):

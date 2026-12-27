@@ -88,7 +88,11 @@ sessions="$(tmux -L agentdeck list-sessions -F '#{session_name}' 2>/dev/null || 
 if [ -n "$sessions" ]; then
   tmux -L agentdeck set -g @agentdeck "$HOME_DIR/agentdeck.py"
   tmux -L agentdeck source-file "$HOME_DIR/tmux/agentdeck.tmux.conf"
+  base="$AGENTDECK"
   for c in $sessions; do
+    # Each window keeps the settings flags it was launched with.
+    flags="$(tmux -L agentdeck show-options -v -t "$c" @agentdeck_flags 2>/dev/null || true)"
+    AGENTDECK="$base${flags:+ $flags}"
     tmux -L agentdeck respawn-pane -k -t "$c:1.2" "$AGENTDECK sub_agents $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.3" "$AGENTDECK board $c" 2>/dev/null
     tmux -L agentdeck respawn-pane -k -t "$c:1.4" "$AGENTDECK book $c" 2>/dev/null
@@ -100,6 +104,7 @@ if [ -n "$sessions" ]; then
         tmux -L agentdeck select-pane -t "$c:1.5" -T "Usage" 2>/dev/null
     fi
   done
+  AGENTDECK="$base"
   say "windows: reloaded $(echo $sessions | wc -w | tr -d ' ') open ($(echo $sessions))"
 else
   say "windows: none open"
