@@ -345,6 +345,28 @@ SETTINGS_SCHEMA = [
 ]
 SCHEMA_BY_KEY = {e["key"]: e for e in SETTINGS_SCHEMA}
 
+# User-facing variables AgentDeck no longer reads, and the setting that took
+# each one's place. One still set gets a pointer line and is otherwise ignored.
+RETIRED_ENV = {"AGENTDECK_HARNESS": "harness", "AGENTDECK_PERSONALITY": "personality",
+               "AGENTDECK_HOME": "home", "AGENTDECK_WORKSPACES": "workspaces",
+               "AGENTDECK_CONFIG": "config", "AGENTDECK_NOTIFIER_APP": "notifier_app"}
+
+
+def retired_env_line(name):
+    """The pointer line for a retired variable: what to use instead."""
+    entry = SCHEMA_BY_KEY[RETIRED_ENV[name]]
+    use = entry["flag"]
+    if entry["scope"] == "any":
+        use += ' or the "%s" key' % entry["key"]
+    elif entry["scope"] == "flag+global":
+        use += ' or the "%s" key in the global file' % entry["key"]
+    return "warning: %s is no longer read and is ignored; use %s" % (name, use)
+
+
+def retired_env_set():
+    """The retired variables still set in the environment, in table order."""
+    return [name for name in RETIRED_ENV if name in os.environ]
+
 # Active command-line overrides: {key: value} and {key: flag text}.
 CLI = {"values": {}, "sources": {}}
 
@@ -3673,6 +3695,13 @@ def main(argv):
         print_help()
         return 1
     cmd = argv[1]
+    if cmd not in ("hook", "hook-auto"):   # hooks answer a harness: keep their stderr clean
+        for name in retired_env_set():
+            print(retired_env_line(name), file=sys.stderr)
+    if cmd == "retired-env":
+        for name in retired_env_set():
+            print(name)
+        return 0
     if cmd == "flags":
         for name, takes_value in settings_flag_names().items():
             print("%s %s" % (name, "value" if takes_value else "none"))

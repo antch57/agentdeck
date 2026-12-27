@@ -23,6 +23,9 @@ TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
 if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ] || [ "$1" = "--version" ] || [ "$1" = "-V" ]; }; then
   exec python3 "$HOME_DIR/agentdeck.py" "$1"
 fi
+# Retired AGENTDECK_* variables: warn once here, then drop them so the later
+# calls and the window's panes do not repeat it.
+for v in $(python3 "$HOME_DIR/agentdeck.py" retired-env); do unset "$v"; done
 # Direct calls go through ad, so flag values with spaces stay whole; tmux pane
 # commands use $AGENTDECK, which carries the same flags quoted as shell text.
 flags=()

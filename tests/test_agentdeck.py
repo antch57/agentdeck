@@ -18,6 +18,12 @@ AGENTDECK = HERE.parent / "agentdeck.py"
 sys.path.insert(0, str(HERE.parent))
 import agentdeck  # noqa: E402
 
+# Retired settings variables from the shell running the tests would add
+# warning lines to every command's stderr; RetiredEnvTest sets them on purpose.
+for _name in ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY", "AGENTDECK_HOME",
+              "AGENTDECK_WORKSPACES", "AGENTDECK_CONFIG", "AGENTDECK_NOTIFIER_APP"):
+    os.environ.pop(_name, None)
+
 
 def ad(*args):
     """An agentdeck.py command line carrying the active settings flags (Base sets
@@ -3851,6 +3857,66 @@ class FlagsReachSubprocessesTest(Base):
                       agents["build"]["prompt"])
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertIn("python3 %s%s feedback acme" % (script, self.tail), agents["build"]["prompt"])
+
+
+class RetiredEnvTest(Base):
+    """A retired AGENTDECK_* variable still set gets one pointer line and no effect."""
+
+    RETIRED = ("AGENTDECK_HARNESS", "AGENTDECK_PERSONALITY", "AGENTDECK_HOME",
+               "AGENTDECK_WORKSPACES", "AGENTDECK_CONFIG", "AGENTDECK_NOTIFIER_APP")
+
+    def test_an_old_environment_variable_is_ignored_with_a_pointer(self):
+        env = dict(os.environ, AGENTDECK_HARNESS="copilot")
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.splitlines()
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn("AGENTDECK_HARNESS", lines[0])
+        self.assertIn("--harness", lines[0])
+        self.assertIn('"harness" key', lines[0])
+        harness = next(l for l in out.stdout.splitlines() if l.startswith("harness "))
+        self.assertEqual(harness.split(None, 2)[1:], ["claude", "built-in"])
+
+    def test_every_retired_name_has_a_replacement(self):
+        self.assertEqual(sorted(agentdeck.RETIRED_ENV), sorted(self.RETIRED))
+        for name, key in agentdeck.RETIRED_ENV.items():
+            self.assertIn(key, agentdeck.SCHEMA_BY_KEY, name)
+            line = agentdeck.retired_env_line(name)
+            self.assertIn(name, line)
+            self.assertIn(agentdeck.SCHEMA_BY_KEY[key]["flag"], line)
+
+    def test_each_set_variable_gets_one_line(self):
+        env = dict(os.environ, **{name: "/tmp/x" for name in self.RETIRED})
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.splitlines()
+        self.assertEqual(len(lines), len(self.RETIRED), out.stderr)
+        for name in self.RETIRED:
+            self.assertEqual(sum(name + " " in l for l in lines), 1, name)
+        self.assertIn('"home" key in the global file', out.stderr)
+        self.assertIn("use --config", out.stderr)
+
+    def test_unset_variables_print_nothing(self):
+        out = subprocess.run(ad("config", "acme"), capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, "")
+
+    def test_hooks_stay_quiet(self):
+        env = dict(os.environ, AGENTDECK_HARNESS="copilot")
+        payload = {"hook_event_name": "Stop", "session_id": "s1"}
+        for args in (("hook", "acme"), ("hook-auto",)):
+            out = subprocess.run(ad(*args), input=json.dumps(payload), capture_output=True,
+                                 text=True, env=env)
+            self.assertNotIn("AGENTDECK_HARNESS", out.stderr, args)
+
+    def test_launcher_warns_once(self):
+        home = self.root / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), AGENTDECK_HARNESS="copilot")
+        launcher = HERE.parent / "bin" / "agentdeck"
+        out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sum("AGENTDECK_HARNESS" in l for l in out.stderr.splitlines()), 1, out.stderr)
 
 
 class StyleSplitTest(Base):
