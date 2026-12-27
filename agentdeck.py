@@ -306,11 +306,12 @@ def repo_defaults():
 
 # The source of truth for every user setting: config key, CLI flag, type,
 # default, help and where a file may set it. Types: str, num, bool, list
-# (comma separated), map:<kind> (repeatable NAME=VALUE flag, merged by entry).
+# (comma separated), command (a command line, or a list of words in a file),
+# map:<kind> (repeatable NAME=VALUE flag, merged by entry).
 SETTINGS_SCHEMA = [
     {"key": "harness", "flag": "--harness", "type": "str", "default": "claude",
      "help": "AI harness: claude or copilot", "scope": "any"},
-    {"key": "harness_command", "flag": "--harness-command", "type": "str", "default": None,
+    {"key": "harness_command", "flag": "--harness-command", "type": "command", "default": None,
      "help": "command that starts a custom harness", "scope": "any"},
     {"key": "personality", "flag": "--personality", "type": "str", "default": "default",
      "help": "personality name", "scope": "any"},
@@ -391,28 +392,71 @@ def parse_cli_flags(args):
         else:
             raise RuntimeError("%s needs a value" % name)
         if kind.startswith("map:"):
-            entry_name, sep, entry_value = raw.partition("=")
-            if not sep or not entry_name:
-                raise RuntimeError("invalid %s %s from %s: expected NAME=VALUE" % (key, raw, name))
-            if kind == "map:bool":
-                if entry_value not in ("on", "off"):
-                    raise RuntimeError("invalid %s %s from %s: expected on or off" % (key, raw, name))
-                entry_value = entry_value == "on"
-            elif kind == "map:skill" and entry_value not in SKILL_STATES:
-                raise RuntimeError("invalid %s %s from %s: expected one of %s"
-                                   % (key, raw, name, ", ".join(SKILL_STATES)))
-            values.setdefault(key, {})[entry_name] = entry_value
-        elif kind == "num":
-            try:
-                values[key] = float(raw) if "." in raw else int(raw)
-            except ValueError:
-                raise RuntimeError("invalid %s %s from %s: expected a number" % (key, raw, name)) from None
-        elif kind == "list":
-            values[key] = [v for v in raw.split(",") if v]
+            values.setdefault(key, {}).update(validate_setting(key, raw, name))
         else:
-            values[key] = raw
+            values[key] = validate_setting(key, raw, name)
         sources[key] = name
     return values, sources, list(args[i:])
+
+
+def validate_setting(key, value, source):
+    """The one check for a setting's value, from a flag (its text) or a settings
+    file (its JSON). Returns the value in its settled form; anything else raises
+    `invalid <key> <value> from <source>: expected <what>`."""
+    kind = SCHEMA_BY_KEY[key]["type"]
+    from_flag = source.startswith("--")
+
+    def bad(what, name=key, shown=value):
+        shown = shown if isinstance(shown, str) else json.dumps(shown)
+        raise RuntimeError("invalid %s %s from %s: expected %s" % (name, shown, source, what))
+
+    if kind == "str":
+        return value if isinstance(value, str) else bad("text")
+    if kind == "command":
+        if isinstance(value, str) or (isinstance(value, list) and value
+                                      and all(isinstance(v, str) for v in value)):
+            return value
+        bad("a command line or a list of words")
+    if kind == "num":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            try:
+                return float(value) if "." in value else int(value)
+            except ValueError:
+                pass
+        bad("a number")
+    if kind == "bool":
+        return value if isinstance(value, bool) else bad("true or false")
+    if kind == "list":
+        if isinstance(value, str):
+            return [v for v in value.split(",") if v]
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            return value
+        bad("a list of names")
+    # map:<kind>: a flag gives one NAME=VALUE entry, a file gives an object.
+    if isinstance(value, str):
+        name, sep, entry = value.partition("=")
+        if not sep or not name:
+            bad("NAME=VALUE")
+        value = {name: entry}
+    elif not isinstance(value, dict):
+        bad("an object")
+    out = {}
+    for name, entry in value.items():
+        label = "%s.%s" % (key, name)
+        if kind == "map:bool":
+            if from_flag and entry in ("on", "off"):
+                entry = entry == "on"
+            elif from_flag or not isinstance(entry, bool):
+                bad("on or off" if from_flag else "true or false", label, entry)
+        elif kind == "map:skill":
+            if entry not in SKILL_STATES:
+                bad("one of " + ", ".join(SKILL_STATES), label, entry)
+        elif not (isinstance(entry, str) and entry.strip()):
+            bad("a model name" if key == "models" else "a name", label, entry)
+        out[name] = entry
+    return out
 
 
 @contextlib.contextmanager
@@ -469,7 +513,10 @@ def setting_source(client, key):
         return CLI["sources"][key], CLI["values"][key]
     for source, data in settings_layers(client):
         if key in data:
-            return source, data[key]
+            value = data[key]
+            if key in SCHEMA_BY_KEY and not SCHEMA_BY_KEY[key]["type"].startswith("map:"):
+                value = validate_setting(key, value, source)
+            return source, value
     return "built-in", repo_defaults().get(key)
 
 
@@ -605,7 +652,7 @@ MODEL_ROLES = ("orchestrator", "subagents")
 SKILL_STATES = ("on", "name-only", "user-invocable-only", "off")
 
 
-def merged_section(client, key, value_ok, what):
+def merged_section(client, key):
     """The built-in object for key with every settings layer merged on top,
     farthest first, so the nearest layer wins per entry.
     Returns (merged, {entry: source})."""
@@ -615,11 +662,7 @@ def merged_section(client, key, value_ok, what):
         part = data.get(key)
         if part is None:
             continue
-        if not isinstance(part, dict):
-            raise RuntimeError("%s in %s must be an object" % (key, source))
-        bad = sorted(k for k, v in part.items() if not value_ok(v))
-        if bad:
-            raise RuntimeError("%s in %s: %s must be %s" % (key, source, ", ".join(bad), what))
+        part = validate_setting(key, part, source)
         merged.update(part)
         sources.update({k: source for k in part})
     part = CLI["values"].get(key)
@@ -632,7 +675,7 @@ def merged_section(client, key, value_ok, what):
 def client_models(client):
     """Model per role: built-in defaults with every settings layer on top. "default"
     means Claude's own choice."""
-    data, _ = merged_section(client, "models", lambda v: isinstance(v, str) and v.strip(), "a model name")
+    data, _ = merged_section(client, "models")
     unknown = sorted(set(data) - set(TEAMS) - set(MODEL_ROLES))
     if unknown:
         raise RuntimeError("unknown role(s) in models: %s (known: %s)"
@@ -648,11 +691,11 @@ def client_model(client, role):
 
 def client_plugins(client):
     """Plugin on/off. "*" sets every installed plugin not named."""
-    return merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")[0]
+    return merged_section(client, "plugins")[0]
 
 
 def client_skills(client):
-    return merged_section(client, "skills", lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))[0]
+    return merged_section(client, "skills")[0]
 
 
 AGENTDECK_RULE = re.compile(r"Bash\(python3 \S*agentdeck\.py \*\)$")
@@ -691,7 +734,7 @@ def launch_settings(client):
     subagents = client_model(client, "subagents")
     if subagents:
         data["env"] = dict(data.get("env") or {}, CLAUDE_CODE_SUBAGENT_MODEL=subagents)
-    plugins, sources = merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")
+    plugins, sources = merged_section(client, "plugins")
     star = plugins.pop("*", None)
     enabled = {k: star for k in installed_plugins()} if star is not None else {}
     enabled.update(data.get("enabledPlugins") or {})
@@ -716,10 +759,22 @@ def launch_settings(client):
 
 
 def effective_config(client):
-    """[(key, value, source)] for every setting, for `agentdeck.py config <client>`."""
+    """[(key, value, source)] for every schema setting, in schema order, for
+    `agentdeck.py config <client>`. Objects get one row per entry; an unset
+    value (or an empty object) shows "(unset)"."""
     rows = []
-    for key in ("harness", "personality", "style", "quiet_minutes", "desktop_notifications",
-                "autopilot", "subagent_plugins"):
+    client_models(client)  # validates role names
+    for entry in SETTINGS_SCHEMA:
+        key = entry["key"]
+        if entry["type"].startswith("map:"):
+            merged, sources = merged_section(client, key)
+            for name, value in merged.items():
+                if key == "models" and value == "default":
+                    value = "Claude default"
+                rows.append(("%s.%s" % (key, name), value, sources[name]))
+            if not merged:
+                rows.append((key, "(unset)", "built-in"))
+            continue
         source, value = setting_source(client, key)
         if key in CLI["values"]:
             pass
@@ -727,17 +782,7 @@ def effective_config(client):
             source, value = "AGENTDECK_PERSONALITY", os.environ["AGENTDECK_PERSONALITY"]
         elif key == "harness" and os.environ.get("AGENTDECK_HARNESS"):
             source, value = "--harness (AGENTDECK_HARNESS)", os.environ["AGENTDECK_HARNESS"]
-        rows.append((key, value, source))
-    checks = {"models": (lambda v: isinstance(v, str) and v.strip(), "a model name"),
-              "plugins": (lambda v: isinstance(v, bool), "true or false"),
-              "skills": (lambda v: v in SKILL_STATES, "one of " + ", ".join(SKILL_STATES))}
-    client_models(client)  # validates role names
-    for key, (ok, what) in checks.items():
-        merged, sources = merged_section(client, key, ok, what)
-        for name, value in merged.items():
-            if key == "models" and value == "default":
-                value = "Claude default"
-            rows.append(("%s.%s" % (key, name), value, sources[name]))
+        rows.append((key, "(unset)" if value is None else value, source))
     return rows
 
 
@@ -867,7 +912,7 @@ def copilot_session_plugins(client):
     """The plugin folders a Copilot session loads, by the same rules as Claude's
     enabledPlugins: "*" sets every installed plugin, the subagent plugins stay
     out (the groups read their skills from disk), and a named plugin wins."""
-    plugins, sources = merged_section(client, "plugins", lambda v: isinstance(v, bool), "true or false")
+    plugins, sources = merged_section(client, "plugins")
     star = plugins.pop("*", None)
     installed = copilot_installed_plugins()
     on = {key: (star if star is not None else enabled) for key, (_, enabled) in installed.items()}

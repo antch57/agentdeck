@@ -1,4 +1,5 @@
 import json
+import re
 import time
 import os
 import subprocess
@@ -3293,10 +3294,10 @@ class ClientConfigTest(Base):
         with self.assertRaisesRegex(RuntimeError, "unknown role.*biuld"):
             agentdeck.agents_json("acme")
         self.set_profile(models={"build": 5})
-        with self.assertRaisesRegex(RuntimeError, "build must be a model name"):
+        with self.assertRaisesRegex(RuntimeError, "invalid models.build 5 from acme profile: expected a model name"):
             agentdeck.agents_json("acme")
         self.set_profile(models={}, skills={"pdf": "maybe"})
-        with self.assertRaisesRegex(RuntimeError, "pdf must be one of"):
+        with self.assertRaisesRegex(RuntimeError, "invalid skills.pdf maybe from acme profile: expected one of"):
             agentdeck.launch_settings("acme")
 
     def test_launch_settings_layer_client_choices_over_its_claude_settings(self):
@@ -3542,6 +3543,80 @@ class SettingsFlagsTest(Base):
     def test_help_after_flags_still_prints_help(self):
         out = self.run_cli("--harness", "copilot", "--help")
         self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_bad_number(self):
+        out = self.run_cli("--quiet-minutes", "soon", "clients")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(out.stderr.strip(),
+                         "invalid quiet_minutes soon from --quiet-minutes: expected a number")
+
+    def test_one_validation_function_for_flags_and_files(self):
+        check = agentdeck.validate_setting
+        self.assertEqual(check("quiet_minutes", "7", "--quiet-minutes"), 7)
+        self.assertEqual(check("quiet_minutes", 2.5, "acme profile"), 2.5)
+        self.assertEqual(check("subagent_plugins", "a,b", "--subagent-plugins"), ["a", "b"])
+        self.assertEqual(check("subagent_plugins", ["a"], "acme profile"), ["a"])
+        self.assertEqual(check("plugins", "x=on", "--plugin"), {"x": True})
+        self.assertEqual(check("plugins", {"x": False}, "acme profile"), {"x": False})
+        self.assertEqual(check("harness_command", ["my-ai", "{prompt}"], "acme profile"),
+                         ["my-ai", "{prompt}"])
+        cases = [
+            (("quiet_minutes", True, "acme profile"),
+             "invalid quiet_minutes true from acme profile: expected a number"),
+            (("autopilot", "yes", "g.json"), "invalid autopilot yes from g.json: expected true or false"),
+            (("style", 3, "acme profile"), "invalid style 3 from acme profile: expected text"),
+            (("subagent_plugins", [1], "acme profile"),
+             "invalid subagent_plugins [1] from acme profile: expected a list of names"),
+            (("models", "build", "--model"), "invalid models build from --model: expected NAME=VALUE"),
+            (("models", {"build": 5}, "acme profile"),
+             "invalid models.build 5 from acme profile: expected a model name"),
+            (("plugins", "x=maybe", "--plugin"), "invalid plugins.x maybe from --plugin: expected on or off"),
+            (("plugins", {"x": "on"}, "acme profile"),
+             "invalid plugins.x on from acme profile: expected true or false"),
+            (("plugins", [], "acme profile"), "invalid plugins [] from acme profile: expected an object"),
+            (("skills", "pdf=maybe", "--skill"),
+             "invalid skills.pdf maybe from --skill: expected one of " + ", ".join(agentdeck.SKILL_STATES)),
+        ]
+        for args, message in cases:
+            with self.assertRaises(RuntimeError) as caught:
+                check(*args)
+            self.assertEqual(str(caught.exception), message)
+
+    def test_bad_file_value_names_its_file(self):
+        self.global_config.write_text(json.dumps({"quiet_minutes": "soon"}))
+        with self.assertRaisesRegex(RuntimeError, re.escape(
+                "invalid quiet_minutes soon from global %s: expected a number" % self.global_config)):
+            agentdeck.setting("acme", "quiet_minutes")
+        self.global_config.write_text("{}")
+        self.set_profile(skills={"pdf": "maybe"})
+        with self.assertRaisesRegex(RuntimeError, "invalid skills.pdf maybe from acme profile: expected one of"):
+            agentdeck.launch_settings("acme")
+
+    def test_source_is_shown_for_a_global_value(self):
+        self.global_config.write_text(json.dumps({"quiet_minutes": 15}))
+        self.assertEqual(self.rows()["quiet_minutes"], (15, "global " + str(self.global_config)))
+        out = self.run_cli("config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        line = next(l for l in out.stdout.splitlines() if l.startswith("quiet_minutes "))
+        self.assertEqual(line.split(None, 2)[1:], ["15", "global " + str(self.global_config)])
+
+    def test_config_lists_every_schema_key(self):
+        rows = self.rows()
+        for e in agentdeck.SETTINGS_SCHEMA:
+            key = e["key"]
+            if e["type"].startswith("map:"):
+                self.assertTrue(key in rows or any(r.startswith(key + ".") for r in rows), key)
+            else:
+                self.assertIn(key, rows)
+        for key in ("harness_command", "notifier_app", "home", "workspaces"):
+            self.assertEqual(rows[key], ("(unset)", "built-in"), key)
+        self.assertEqual(rows["workspace"], (str(self.root / "ws"), "acme profile"))
+        self.assertEqual(rows["skills"], ("(unset)", "built-in"))
+        with agentdeck.cli_override(["--notifier-app", "Alerter", "--skill", "pdf=off"]):
+            rows = self.rows()
+            self.assertEqual(rows["notifier_app"], ("Alerter", "--notifier-app"))
+            self.assertEqual(rows["skills.pdf"], ("off", "--skill"))
+            self.assertNotIn("skills", rows)
 
 
 class StyleSplitTest(Base):
