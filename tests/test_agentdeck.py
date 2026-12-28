@@ -2066,7 +2066,7 @@ class SetupTest(Base):
         expected = {"design": "opus", "review": "opus", "security": "opus",
                     "build": "sonnet", "qa": "sonnet", "integrations": "sonnet",
                     "triage": "haiku", "research": "sonnet",
-                    "documentation": "haiku", "release": "sonnet"}
+                    "documentation": "sonnet", "release": "haiku"}
         self.assertEqual(set(expected), set(agentdeck.TEAMS))
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertEqual({role: agent.get("model") for role, agent in agents.items()}, expected)

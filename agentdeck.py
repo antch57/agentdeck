@@ -301,7 +301,7 @@ BUILTIN_DEFAULTS = {
         "design": "opus", "build": "sonnet", "review": "opus", "security": "opus",
         "research": "sonnet", "qa": "sonnet", "integrations": "sonnet",
         # Haiku only where the output is cheap to check and the context is small.
-        "triage": "haiku", "documentation": "haiku", "release": "sonnet",
+        "triage": "haiku", "documentation": "sonnet", "release": "haiku",
     },
     # The session runs with every installed plugin off unless a settings file
     # turns one on. The subagent plugins stay off too: the groups read their
