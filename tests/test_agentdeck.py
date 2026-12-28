@@ -4152,6 +4152,18 @@ class GuardRoundE2Test(Base):
                          ("deny", "ask"))
         self.assertEqual(self.both("case a in a) $(printf gi%s t) fetch x;; esac"), ("deny", "ask"))
 
+    # -- 7: golf's minor reader items: sed script scan, bundled flags, uniq values
+
+    def test_sed_sort_and_uniq_reader_rules(self):
+        cfg = str(self.global_config)
+        for cmd in ["sed 's/http/w/' /etc/hosts", "sed 's/foo/pw/' /etc/hosts", "sed 's/$/ w/' /etc/hosts",
+                    "uniq -cf 1 /etc/hosts", "sort -u /etc/hosts"]:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
+        for cmd in ["sort -o%s /etc/hosts" % cfg, "sort -uo %s /etc/hosts" % cfg, "sed -ni p %s" % cfg,
+                    "sed -Ei s/a/b/ %s" % cfg, "sed 's/a/b/ew %s' /etc/hosts" % cfg]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        self.assertEqual(self.decide("sed 's/a/b/e' /etc/hosts", agent="a1", cwd=self.ad), "deny")
+
     # -- 5: the active settings are not another settings file
 
     def test_launch_with_the_active_settings_does_not_ask(self):

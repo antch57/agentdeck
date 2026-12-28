@@ -4158,17 +4158,23 @@ def agentdeck_roots():
 # take a value, so the value is not read as an operand.
 OUTPUT_OPERAND = {"uniq": {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"},
                   "xxd": {"-c", "-g", "-l", "-s", "-o", "-n", "-cols", "-groupsize", "-len", "-seek", "-name"}}
-# sed's w/W commands and the w flag of s/// write a file; e runs a command (round E).
-SED_WRITE = re.compile(r"(?:^|[;\n{}/\d$pgIiMm,])\s*[wW]\s*([^\s;}]+)")
-SED_EXEC = re.compile(r"(?:^|[;\n{}])\s*e(?:\s|$)|/[gpIiMm\d]*e[gpIiMm\d]*(?:$|[\s;}])")
+# sed's w/W commands and the w flag of s/// write a file; e (command or s flag) runs one (round E;
+# a real scan of the script since task 1.11, so `s/http/w/` is not a write).
+SED_ADDRESS = re.compile(r"\s*(?:\d+(?:~\d+)?|\$|/(?:\\.|[^/\\])*/[IM]*|\\(.)(?:\\.|(?!\1).)*\1[IM]*)?"
+                         r"(?:\s*,\s*(?:\d+|\$|/(?:\\.|[^/\\])*/[IM]*|[+~]\d+))?\s*!?\s*")
 
 
 def operands(args, value_opts):
+    letters = {o[1] for o in value_opts if len(o) == 2}
     out, i = [], 0
     while i < len(args):
         a = args[i]
         if a in value_opts:
             i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2:
+            k = next((k for k, ch in enumerate(a[1:], 1) if ch in letters), None)
+            i += 2 if k == len(a) - 1 else 1   # -cf 1: the value is the next word
             continue
         if not a.startswith("-") or a == "-":
             out.append(a)
@@ -4208,14 +4214,90 @@ def sed_scripts(args):
     return out or plain[:1]
 
 
+def sed_delimited(script, i, d, parts):
+    """Skip `parts` delimited sections starting after index i (the delimiter d); return the index
+    after the last delimiter, or len(script) when unterminated."""
+    for _ in range(parts):
+        i += 1
+        while i < len(script) and script[i] != d:
+            i += 2 if script[i] == "\\" else 1
+    return min(i + 1, len(script))
+
+
+def sed_script_effects(script):
+    """(files written, runs a command) for one sed script: w/W commands, the w and e flags of
+    s///, and the e command. Anything it can't follow counts as writing an unknown file."""
+    files, runs, i, n = [], False, 0, len(script)
+    while i < n:
+        m = SED_ADDRESS.match(script, i)
+        i = m.end() if m else i
+        if i >= n:
+            break
+        c = script[i]
+        if c in ";\n{} \t":
+            i += 1
+            continue
+        if c in "wW":
+            end = script.find("\n", i)
+            end = n if end < 0 else end
+            files.append(script[i + 1:end].strip())
+            i = end
+        elif c == "e":
+            runs, i = True, i + 1
+        elif c in "sy" and i + 1 < n:
+            d = script[i + 1]
+            i = sed_delimited(script, i + 1, d, 2)
+            if c == "s":
+                j = i
+                while j < n and script[j] not in ";\n} \t":
+                    if script[j] == "w":
+                        end = script.find("\n", j)
+                        end = n if end < 0 else end
+                        files.append(script[j + 1:end].strip())
+                        j = end
+                        break
+                    if script[j] == "e":
+                        runs = True
+                    j += 1
+                i = j
+        elif c in "aic":   # text to the end of the line
+            end = script.find("\n", i)
+            i = n if end < 0 else end
+        elif c in "bt:T" or c in "rRqQlL":   # a label or file name (read only) to the end of the command
+            end = min([k for k in (script.find(";", i), script.find("\n", i)) if k >= 0] or [n])
+            i = end
+        else:
+            i += 1
+    return files, runs
+
+
 def sed_write_files(args):
     """Files a sed script writes with w/W (or the s///w flag); [""] when it may run a command."""
     files = []
     for script in sed_scripts(args):
-        files += SED_WRITE.findall(script)
-        if SED_EXEC.search(script):
+        written, runs = sed_script_effects(script)
+        files += written
+        if runs:
             files.append("")
     return files
+
+
+def short_flag(args, letter, value_letters=""):
+    """Is `letter` set in a bundled short-flag word (sort -uo, sed -ni)? Scanning a bundle stops at
+    a letter that takes a value. Returns the attached value ("" when the value is the next word),
+    True when set with no value, or None."""
+    for j, a in enumerate(args):
+        if not a.startswith("-") or a.startswith("--") or len(a) < 2:
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch == letter:
+                rest = a[k + 1:]
+                if letter in value_letters:
+                    return rest or (args[j + 1] if j + 1 < len(args) else "")
+                return True
+            if ch in value_letters:
+                break
+    return None
 
 
 def git_output(args):
@@ -4248,8 +4330,10 @@ def write_targets(inv):
         targets += plain
     elif prog in WRITE_LAST_ARG and plain:
         targets.append(plain[-1])
-    elif prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args):
+    elif prog == "sed" and (any(a.startswith("--in-place") for a in args) or short_flag(args, "i", "ef")):
         targets += plain
+    elif prog == "sort" and short_flag(args, "o", "oktST"):
+        targets.append(short_flag(args, "o", "oktST"))
     elif prog == "dd":
         targets += [a[3:] for a in args if a.startswith("of=")]
     return targets
@@ -4259,8 +4343,8 @@ def precise_writer(inv):
     """Programs whose write targets write_targets() knows exactly."""
     prog, args = inv_prog(inv), inv["argv"][1:]
     return prog in WRITE_ALL_ARGS or prog in WRITE_LAST_ARG or prog == "dd" or bool(output_operand(inv)) or \
-        (prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args)) or \
-        (prog == "sed" and any(sed_write_files(args)))
+        (prog == "sed" and (any(a.startswith("--in-place") for a in args) or short_flag(args, "i", "ef"))) or \
+        (prog == "sed" and any(sed_write_files(args))) or (prog == "sort" and bool(short_flag(args, "o", "oktST")))
 
 
 def path_words(args):
@@ -4283,7 +4367,9 @@ def reader(inv):
         return True
     if prog in OUTPUT_OPERAND:
         return output_operand(inv) is None
-    if prog == "sed" and sed_write_files(args):
+    if prog == "sed" and (sed_write_files(args) or short_flag(args, "i", "ef")):
+        return False
+    if prog == "sort" and short_flag(args, "o", "oktST"):
         return False
     if prog in READER_UNLESS:
         bad = READER_UNLESS[prog]
