@@ -4516,6 +4516,11 @@ def could_reach(word, cwds, chain_dirs, names, target=True):
     prefix, tail = word[:m.start()], word[m.start():]
     if ".." in tail:
         return True
+    if target and "/" not in tail:
+        # The pattern names entries of one known folder, and none of its forms is a settings file
+        # name: it cannot write one, even where that folder is a settings-chain folder (/tmp is
+        # one on Linux CI, where the test client lives under /tmp).
+        return False
     head = prefix[:prefix.rfind("/") + 1] if "/" in prefix else ""
     head = os.path.expanduser(head) if head.startswith("~") else head
     if os.path.isabs(head):
