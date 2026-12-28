@@ -2971,6 +2971,8 @@ OWNER_EXPANSION = re.compile(
     r"|(?:^|\s)(?:-R|--repo|--owner)(?:=|\s+)['\"]?[^\s/'\"]*[$`]"
     r"|GH_REPO=['\"]?[^\s/'\"]*[$`]"
     r"|(?<![\w-])(?:owner|org|user|login)(?::|%3A)\s*['\"]?[$`]|(?<![\w-])(?:owner|org)=['\"]?[$`]", re.I)
+# owner/repo anywhere in a command the parser could not read (task 1.11).
+BARE_SLUG = re.compile(r"(?<![\w./~-])([A-Za-z0-9][\w.-]*)/[\w.-]+")
 OWNER_UNRESOLVED = "\x00unresolved"
 OWNER_LIST_MISSING = "\x00missing"
 OWNER_UNRESOLVED_REASON = ("AgentDeck: this command names a GitHub owner through an expansion the guard cannot "
@@ -3479,6 +3481,11 @@ def blocked_owner(client, tool, inp, cwd=None):
         except Exception:
             doubt = parse_failed = True
         doubt = doubt or st["failures"] > before or st["exhausted"]
+    if parse_failed and names and re.search(r"\b(git|gh)\b", cmd, re.I):
+        # The parser could not place the words, so a bare owner/repo slug anywhere counts (task 1.11).
+        found = hit(BARE_SLUG.findall(cmd))
+        if found:
+            return found
     if parse_failed and re.search(r"\b(git|gh)\b", cmd, re.I):
         network = True
     if names and unresolved:

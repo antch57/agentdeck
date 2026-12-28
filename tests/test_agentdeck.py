@@ -4122,6 +4122,15 @@ class GuardRoundE2Test(Base):
         msg = "python3 %s/agentdeck.py%s feedback acme a b \"$MSG\"" % (self.ad, self.tail)
         self.assertIsNone(self.decide(msg, cwd=self.root))
 
+    # -- 4: a bare slug in a command the parser cannot read
+
+    def test_bare_slug_in_an_unreadable_command_is_denied(self):
+        self.block(["evilcorp"], self.global_config)
+        pad = "$(" * 300 + "true" + ")" * 300
+        for cmd in ["case a in a) gh repo view evilcorp/x;; esac", "f() { gh repo view evilcorp/x; }; f",
+                    pad + " gh repo view evilcorp/x"]:
+            self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
