@@ -204,3 +204,10 @@ git and gh network commands are denied to sub-agents and asked of the head.
 
 This is a safety net, not a guarantee. Keep tokens and SSH keys for blocked
 accounts off the machine (see [What the guard cannot do](#what-the-guard-cannot-do)).
+
+## Rollback switch
+
+If the parser misjudges a command you trust, set `"guard_shell_parser": false`
+in a settings file. The guard then matches the raw command text, as AgentDeck
+did before the parser existed. It is a file-only key; see
+[Settings](settings.md).
