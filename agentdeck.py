@@ -1331,7 +1331,7 @@ def run_auto_hook(raw, copilot=False):
 def init_client(client):
     """Create a default profile for a client. Never overwrites existing files.
 
-    An existing Claude settings file only gets its flat hooks repaired in place.
+    Only missing files are written; an existing Claude settings file is left as is.
     """
     c = client_dir(client)
     c.mkdir(parents=True, exist_ok=True)
@@ -6019,8 +6019,7 @@ def ledger_context(client, now=None):
             "promised, carried across chats. "
             "Keep the threads current with `python3 %s thread %s save \"<one line>\"`, "
             "review them with `python3 %s thread %s list`, and close completed ones with "
-            "`python3 %s thread %s close <L number>`. The older `note`, `ledger`, and `close` "
-            "forms remain compatibility aliases. Check the board too (`python3 %s board %s --once`)." %
+            "`python3 %s thread %s close <L number>`. Check the board too (`python3 %s board %s --once`)." %
             (agentdeck, client, agentdeck, client, agentdeck, client, agentdeck, client) + fill)
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     return context + ("\n\n" + lessons if lessons else "")
