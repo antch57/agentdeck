@@ -3954,6 +3954,58 @@ class RetiredEnvTest(Base):
         self.assertEqual(sum("AGENTDECK_HARNESS" in l for l in out.stderr.splitlines()), 1, out.stderr)
 
 
+class DesignRoleTest(Base):
+    """The design role writes changes with the openspec CLI and checks facts before handoff."""
+
+    OPENSPEC_STEPS = ("openspec new change <change>",
+                      "openspec instructions <artifact> --change <change>",
+                      "openspec validate <change>")
+
+    def design_prompt(self):
+        return json.loads(agentdeck.agents_json("acme"))["design"]["prompt"]
+
+    def doc(self, name):
+        """A tracked file's text with line breaks folded, so phrases can span lines."""
+        return " ".join((HERE.parent / name).read_text().split())
+
+    def test_design_uses_the_openspec_cli_not_a_missing_skill(self):
+        prompt = " ".join(self.design_prompt().split())
+        self.assertNotIn("openspec-propose", prompt)
+        for step in self.OPENSPEC_STEPS:
+            self.assertIn(step, prompt)
+
+    def test_head_docs_describe_the_design_role_the_same_way(self):
+        for name in ("AGENTDECK.md", "agents/agentdeck.agent.md"):
+            text = self.doc(name)
+            self.assertNotIn("openspec-propose", text, name)
+            for step in self.OPENSPEC_STEPS:
+                self.assertIn(step, text, name)
+
+    def test_agentdeck_md_says_brief_md_is_written_by_hand(self):
+        self.assertIn("`brief.md` by hand", self.doc("AGENTDECK.md"))
+
+    def test_readme_does_not_promise_the_missing_skill(self):
+        readme = self.doc("README.md")
+        self.assertNotIn("openspec-propose", readme)
+        self.assertNotIn("CLI is set up", readme)
+        self.assertIn("creates the repo's `openspec/` folder", readme)
+        self.assertIn("installed separately", readme)
+
+    def test_design_checks_facts_against_the_base_branch_before_handoff(self):
+        body = self.doc("sub_agents/design/AGENT.md")
+        for phrase in ("Before handoff, check the change's facts against the base branch",
+                       "the test baseline",
+                       "cite functions by name",
+                       "the commit scope and trailer from `brief.md`",
+                       "tasks naming tracked files only",
+                       "every spec scenario passes under its own rule"):
+            self.assertIn(phrase, body)
+
+    def test_design_role_names_brainstorming_plainly(self):
+        self.assertIn("Brainstorming's \"human partner\" is AgentDeck",
+                      self.doc("sub_agents/design/AGENT.md"))
+
+
 class StyleSplitTest(Base):
     """Technical style (git, lint, PR conventions) is per client and separate from personality."""
 

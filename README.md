@@ -261,10 +261,10 @@ requesting-code-review for review), and the session may read those files
 without a permission prompt. This works under either harness: AgentDeck finds
 the plugin in the client harness's own plugin folder first
 (`~/.claude/plugins` or `~/.copilot/installed-plugins`), and allows the reads
-with `Read(...)` rules for Claude or `--add-dir` for Copilot. OpenSpec works
-the same way: run `openspec init --tools claude` or
-`--tools github-copilot` in each repo so `openspec-propose` is there for the
-design group. Put a plugin in `plugins` with `true` to load it
+with `Read(...)` rules for Claude or `--add-dir` for Copilot. OpenSpec is a
+CLI, installed separately: the design group runs it directly. Run
+`openspec init --tools claude` or `--tools github-copilot` in each repo; it
+creates the repo's `openspec/` folder and that tool's OpenSpec skills. Put a plugin in `plugins` with `true` to load it
 in the head agent's session after all.
 
 ### Settings flags

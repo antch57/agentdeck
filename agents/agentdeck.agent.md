@@ -19,8 +19,10 @@ coordinator merge shared findings. Avoid duplicate or overlapping agents; use
 one agent for a simple task or a single continuous trace.
 
 For every change, OpenSpec is mandatory: the design group must use the
-Superpowers brainstorming and `openspec-propose` skills, then create and
-validate `openspec/changes/<change>/` during planning before implementation.
+Superpowers brainstorming skill, then `openspec new change <change>`,
+`openspec instructions <artifact> --change <change>` for proposal, specs,
+design and tasks, and `openspec validate <change>`, to create and validate
+`openspec/changes/<change>/` during planning before implementation.
 Do not start build work until the user approves the proposal. Use `tasks.md`
 as the source of truth for implementation, verification, and review. Direct
 implementation or bypassing OpenSpec is not allowed.
