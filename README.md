@@ -273,7 +273,9 @@ to sub-agents and asked of the head. Program names are matched in lower case.
 Commands over 16 000 characters or 100 `cd` steps are not modelled at all: a
 blocked owner named in them is denied, otherwise a sub-agent is denied and the
 head asked. The whole decision also has a 7 second budget (the hook timeout is
-10 s); past it the same answer applies.
+10 s); past it the same answer applies. If the guard itself fails (a bug, a
+settings file it can't read), a sub-agent is denied and the head is asked for
+anything but a plain read.
 
 The guard is a safety net, not a sandbox: credentials are the real backstop
 (keep work-org tokens off the machine). Direct writes into the client's state

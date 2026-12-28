@@ -4505,6 +4505,8 @@ def guard_limit_output(client, tool, inp, aid, why):
 
 
 TIMED_OUT = "the guard ran out of time deciding this call"
+# Tools that only read: a broken guard still lets the head use them without asking.
+READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"}
 
 
 def guard_fallback(client, tool, inp, aid, cwd, exc):
@@ -4550,7 +4552,11 @@ def guard_fallback(client, tool, inp, aid, cwd, exc):
     if why:
         return ask_output("AgentDeck: %s needs the user's confirmation (the guard hit an error, so the "
                           "text rules decided)." % why)
-    return None
+    if tool in READ_ONLY_TOOLS:
+        return None
+    # Fail closed (round D): the guard could not decide, so the user does.
+    return ask_output("AgentDeck: the guard hit an error (%s), so this needs the user's confirmation."
+                      % (type(exc).__name__,))
 
 
 def hook_crash_output(client, raw, exc):

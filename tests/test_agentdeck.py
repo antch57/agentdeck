@@ -3269,7 +3269,7 @@ class GuardReviewBTest(Base):
         (self.client / "agentdeck.settings.json").write_text("{not json")
         self.assertEqual(self.decision("git push https://github.com/antch57/x main", agent="a1"), "deny")
         self.assertEqual(self.decision("gh pr create -R antch57/x -t t -b b"), "ask")
-        self.assertIsNone(self.hook("ls"))
+        self.assertEqual(self.decision("ls"), "ask")   # round D: the head fails closed
 
     def test_malformed_settings_keep_the_last_known_blocked_owners(self):
         self.assertEqual(self.decision("gh pr list -R fluentstream/api"), "deny")  # records them
@@ -3290,7 +3290,7 @@ class GuardReviewBTest(Base):
         with patch.object(agentdeck, "bash_reason", side_effect=RecursionError("deep")):
             self.assertEqual(self.in_process("git push origin main"), "ask")
             self.assertEqual(self.in_process("git push origin main", agent="a1"), "deny")
-            self.assertIsNone(self.in_process("ls"))
+            self.assertEqual(self.in_process("ls"), "ask")   # round D: the head fails closed
         with patch.object(agentdeck, "blocked_owner", side_effect=TypeError("bad")):
             self.assertEqual(self.in_process("gh pr list -R fluentstream/api"), "deny")
 
@@ -3724,8 +3724,9 @@ class GuardClassTest(Base):
         with patch.object(agentdeck, "handle_hook", side_effect=RuntimeError("boom")):
             self.assertEqual(agentdeck.run_auto_hook(sub)["hookSpecificOutput"]["permissionDecision"], "deny")
             self.assertEqual(agentdeck.run_auto_hook(head)["hookSpecificOutput"]["permissionDecision"], "ask")
-            self.assertIsNone(agentdeck.run_auto_hook(json.dumps(
-                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
+            out = agentdeck.run_auto_hook(json.dumps(   # round D: the head fails closed too
+                {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}))
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_hook_auto_with_no_client_decides_only_on_a_match(self):
         os.environ.pop("AGENTDECK_CLIENT", None)
@@ -3928,6 +3929,21 @@ class GuardRoundDTest(Base):
             out, took = self.timed("ls")
             self.assertEqual(out, "ask")
             self.assertLess(took, 5)
+
+    # -- the head fails closed when the settings can't be read
+
+    def test_head_is_asked_when_the_settings_are_unreadable(self):
+        self.global_config.write_text("{not json")
+        self.assertEqual(self.decide("git status", cwd=self.root), "ask")
+        self.assertEqual(self.decide("ls", cwd=self.root), "ask")
+        self.assertEqual(self.decide(tool="Write", inp={"file_path": str(self.root / "x"), "content": "x"}), "ask")
+        self.assertIsNone(self.decide(tool="Read", inp={"file_path": str(self.root / "x")}))
+        self.assertEqual(self.decide("git status", agent="a1", cwd=self.root), "deny")
+
+    def test_hook_crash_asks_the_head(self):
+        raw = json.dumps(dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"}))
+        out = agentdeck.hook_crash_output("acme", raw, RuntimeError("boom"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
     # -- read-only commands inside an AgentDeck checkout are not writes
 
