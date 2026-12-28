@@ -4099,6 +4099,18 @@ class GuardRoundE2Test(Base):
         self.assertEqual(self.decide("git difftool -y -x '%s origin main'" % PUSH, agent="a1"), "deny")
         self.assertNotEqual(self.decide("git difftool -y HEAD~1", agent="a1", cwd=self.root), "deny")
 
+    # -- 2: dot segments in owner URLs
+
+    def test_dot_segments_are_normalized_before_owner_matching(self):
+        self.block(["evilcorp"], self.global_config)
+        for cmd in ["curl https://github.com/antch57/../evilcorp/x", "wget https://github.com/./evilcorp/x",
+                    "git ls-remote https://github.com/antch57/../evilcorp/x",
+                    "git clone https://github.com/antch57/%2e%2e/evilcorp/x",
+                    "curl https://api.github.com/users/antch57/../evilcorp",
+                    "git fetch https://github.com/a/b/../../evilcorp/x"]:
+            self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
+        self.assertIsNone(self.decide("curl https://github.com/antch57/x/../y", cwd=self.root))
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

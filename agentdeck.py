@@ -3185,11 +3185,28 @@ def inv_owners(inv):
 def text_owners(text):
     """Every owner the text names in a GitHub URL or slug form (the always-on scan, C2), also after
     percent-decoding, since GitHub decodes `evil%63orp` (round E)."""
+    variants = [text]
     if "%" in text:
-        decoded = urllib.parse.unquote(text)
-        if decoded != text:
-            return _text_owners(text) + _text_owners(decoded)
-    return _text_owners(text)
+        variants.append(urllib.parse.unquote(text))
+    for t in list(variants):
+        if "/." in t:   # curl, wget and git resolve dot segments before they reach GitHub (task 1.11)
+            variants.append(dot_normalized(t))
+    owners = []
+    for t in dict.fromkeys(variants):
+        owners += _text_owners(t)
+    return owners
+
+
+def dot_normalized(text):
+    """text with URL dot segments resolved: `/./` dropped, `/<seg>/../` popped, a leading `/../`
+    after the host kept at the root."""
+    t = re.sub(r"/(?:\.(?=/|$|[\s'\"]))+", "", text)
+    while True:
+        n = re.sub(r"(?<!/)/(?!\.\.(?:/|$|[\s'\"]))[^/\s'\"]+/\.\.(?=/|$|[\s'\"])", "", t, count=1)
+        if n == t:
+            break
+        t = n
+    return re.sub(r"/\.\.(?=/|$|[\s'\"])", "", t)
 
 
 def _text_owners(text):
