@@ -84,7 +84,10 @@ Default models: **opus** where judgment is the job (design, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
 built-in subagents, and for build, research, qa, integrations and
 documentation; **haiku** for triage and release, where output is cheap to
-check. A model is an alias (`opus`, `sonnet`, `haiku`) or
+check. These defaults aim to cut token spend:
+spec and design carry the reasoning, so a well-specified build task does not
+need opus. For a very large repo, put build back on opus with
+`--model build=opus`. A model is an alias (`opus`, `sonnet`, `haiku`) or
 a full model id; `"default"` leaves the choice to the harness. On Copilot the
 aliases become Copilot's ids (`sonnet` → `claude-sonnet-5.5`); the
 orchestrator goes in with `--model` and each group's model in its agent
