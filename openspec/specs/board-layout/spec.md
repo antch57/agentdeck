@@ -1,4 +1,8 @@
-# Board layout
+# board-layout Specification
+
+## Purpose
+
+How the AgentDeck board lays out waiting decisions, open threads, active changes and completed changes in framed, width-safe sections.
 
 ## Requirements
 
