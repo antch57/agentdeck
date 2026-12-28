@@ -2341,12 +2341,6 @@ class ShellParser:
                     inv.setdefault("code", []).append(key + "=" + val)
                 elif GIT_CODE_CONFIG.match(key + "="):
                     inv.setdefault("code", []).append(self.root)
-            if sub == "grep":
-                for a in args:
-                    if a.startswith("-O") and len(a) > 2:
-                        inv.setdefault("code", []).append(a[2:])
-                    elif a.startswith("--open-files-in-pager="):
-                        inv.setdefault("code", []).append(a.split("=", 1)[1])
             inv.setdefault("code", []).extend(git_option_code(sub, args))
             if not inv["code"]:
                 del inv["code"]
@@ -2543,28 +2537,61 @@ def first_arg(args):
 
 # git options whose value is a command git runs (task 1.11): (short options, long options) per
 # subcommand. The value is code for the text rules and the protected-name check, like a -c value.
+# sub: (short letters that take a command, other short letters that take a value, long options
+# that take a command). Bundles (`-yx cmd`, `-yxcmd`) and long-option abbreviations of 3+
+# letters (`--extc=`, `--upload=`) count, as git accepts them (task 1.12).
 GIT_CODE_OPTS = {
-    "difftool": ({"-x"}, {"--extcmd"}), "mergetool": ({"-x"}, {"--extcmd"}),
-    "fetch": (set(), {"--upload-pack"}), "pull": (set(), {"--upload-pack"}),
-    "clone": ({"-u"}, {"--upload-pack"}), "ls-remote": (set(), {"--upload-pack", "--exec"}),
-    "fetch-pack": (set(), {"--upload-pack", "--exec"}), "archive": (set(), {"--exec"}),
-    "push": (set(), {"--receive-pack", "--exec"}), "send-pack": (set(), {"--receive-pack", "--exec"}),
+    "difftool": ("x", "t", {"--extcmd"}), "mergetool": ("x", "t", {"--extcmd"}),
+    "fetch": ("", "j", {"--upload-pack"}), "pull": ("", "j", {"--upload-pack"}),
+    "clone": ("u", "objc", {"--upload-pack"}), "ls-remote": ("", "", {"--upload-pack", "--exec"}),
+    "fetch-pack": ("", "", {"--upload-pack", "--exec"}), "archive": ("", "o", {"--exec"}),
+    "push": ("", "o", {"--receive-pack", "--exec"}), "send-pack": ("", "", {"--receive-pack", "--exec"}),
 }
+# git grep -O<pager> / --open-files-in-pager[=<pager>]: the value is only ever attached.
+GIT_GREP_VALUE_LETTERS = "efABCm"
+
+
+def git_long_match(name, longs):
+    """The long option `name` (no `=value`) stands for: itself or an abbreviation of 3+ letters."""
+    if len(name) < 5 or not name.startswith("--"):
+        return None
+    return next((o for o in sorted(longs) if o.startswith(name)), None)
 
 
 def git_option_code(sub, args):
     """The command values of a git call's command-running options (difftool -x, --upload-pack…)."""
-    short, long_ = GIT_CODE_OPTS.get(sub, (set(), set()))
     out = []
+    if sub == "grep":
+        for a in args:
+            name, eq, val = a.partition("=")
+            if eq and git_long_match(name, {"--open-files-in-pager"}):
+                out.append(val)
+            elif a.startswith("-") and not a.startswith("--"):
+                for k, ch in enumerate(a[1:], 1):
+                    if ch == "O":
+                        out.append(a[k + 1:])
+                        break
+                    if ch in GIT_GREP_VALUE_LETTERS:
+                        break
+        return [c for c in out if c]
+    if sub not in GIT_CODE_OPTS:
+        return []
+    code_letters, value_letters, longs = GIT_CODE_OPTS[sub]
     for j, a in enumerate(args):
         nxt = args[j + 1] if j + 1 < len(args) else ""
+        if a == "--":
+            break
         name, eq, val = a.partition("=")
-        if a in short or a in long_:
-            out.append(nxt)
-        elif eq and name in long_:
-            out.append(val)
-        elif any(a.startswith(s) and len(a) > len(s) for s in short):
-            out.append(a[2:])
+        if a.startswith("--"):
+            if git_long_match(name, longs):
+                out.append(val if eq else nxt)
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch in code_letters:
+                    out.append(a[k + 1:] or nxt)
+                    break
+                if ch in value_letters:
+                    break
     return [c for c in out if c]
 
 

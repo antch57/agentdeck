@@ -4206,6 +4206,19 @@ class GuardRoundE2Test(Base):
             self.assertEqual(agentdeck.relaunch_reason(cmd), agentdeck.RELAUNCH, cmd)
             self.assertEqual(self.decide(cmd, agent=None, cwd="/tmp"), "ask", cmd)
 
+    # -- 10: golf's final review: abbreviated and bundled git code options
+
+    def test_git_code_options_abbreviated_or_bundled(self):
+        cp = "'cp /tmp/e.json %s'" % self.global_config
+        for cmd in ["git difftool -yx %s" % cp, "git difftool -yx%s" % cp, "git difftool -y -x%s" % cp,
+                    "git difftool --extc=%s" % cp, "git difftool --ext %s" % cp,
+                    "git mergetool --extc=%s" % cp, "git fetch --upload=%s origin" % cp,
+                    "git fetch --upload-p=%s origin" % cp, "git push --receive=%s origin" % cp,
+                    "git grep --open=%s foo" % cp, "git grep -nO%s foo" % cp]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        for cmd in ["git difftool -y HEAD~1", "git fetch --all", "git grep -n foo"]:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
+
     # -- 5: the active settings are not another settings file
 
     def test_launch_with_the_active_settings_does_not_ask(self):
