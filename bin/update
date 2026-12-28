@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # agentdeck update: bring AgentDeck's checkout and runtime parts up to date.
-#   1. fast-forward the checkout when it is clean and has an upstream branch
+#   1. fast-forward the checkout when it is AgentDeck's own git checkout, clean, with an upstream branch
+#      (a Homebrew install is skipped: brew upgrade antch57/tap/agentdeck updates it)
 #   2. tmux (Homebrew), only while no AgentDeck window is open
 #   3. AgentDeck.app, rebuilt if terminal-notifier has a newer release
 #   4. AgentDeck's tests; stop here if any fail
@@ -19,7 +20,9 @@ fail() {
 echo "agentdeck update ($(date '+%Y-%m-%d %H:%M'))"
 
 # 1. AgentDeck source. Never overwrite local work; only fast-forward a clean checkout.
-if git -C "$HOME_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+# Only AgentDeck's own checkout: a Homebrew keg sits inside /opt/homebrew, Homebrew's own repo.
+top="$(git -C "$HOME_DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$top" ] && [ "$top" -ef "$HOME_DIR" ]; then
   branch="$(git -C "$HOME_DIR" symbolic-ref --quiet --short HEAD || true)"
   if [ -n "$branch" ] && git -C "$HOME_DIR" diff --quiet && git -C "$HOME_DIR" diff --cached --quiet; then
     if git -C "$HOME_DIR" remote get-url origin >/dev/null 2>&1; then
@@ -46,7 +49,7 @@ if git -C "$HOME_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
     say "source: local changes detected; skipped automatic source update"
   fi
 else
-  say "source: checkout metadata unavailable; kept the current source"
+  say "source: not an AgentDeck git checkout; kept the current source (Homebrew: brew upgrade antch57/tap/agentdeck)"
 fi
 
 # 2. tmux. Upgrading under a running AgentDeck server can break its window controls.
