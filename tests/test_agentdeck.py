@@ -4234,6 +4234,15 @@ class GuardRoundE2Test(Base):
                     "x=(1 2); env FOO=1 ls"]:
             self.assertEqual(self.both(cmd), (None, None), cmd)
 
+    # -- 12: golf: xxd's long single-dash flags are not bundles
+
+    def test_xxd_long_flags_keep_the_output_operand(self):
+        cfg = str(self.global_config)
+        for cmd in ["xxd -ps /etc/hosts %s" % cfg, "xxd -bits /etc/hosts %s" % cfg,
+                    "xxd -r -ps /etc/hosts %s" % cfg]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        self.assertEqual(self.both("xxd -ps /etc/hosts"), (None, None))
+
     # -- 5: the active settings are not another settings file
 
     def test_launch_with_the_active_settings_does_not_ask(self):

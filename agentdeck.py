@@ -4253,15 +4253,15 @@ SED_ADDRESS = re.compile(r"\s*(?:\d+(?:~\d+)?|\$|/(?:\\.|[^/\\])*/[IM]*|\\(.)(?:
                          r"(?:\s*,\s*(?:\d+|\$|/(?:\\.|[^/\\])*/[IM]*|[+~]\d+))?\s*!?\s*")
 
 
-def operands(args, value_opts):
-    letters = {o[1] for o in value_opts if len(o) == 2}
+def operands(args, value_opts, bundles=True):
+    letters = {o[1] for o in value_opts if len(o) == 2} if bundles else set()
     out, i = [], 0
     while i < len(args):
         a = args[i]
         if a in value_opts:
             i += 2
             continue
-        if a.startswith("-") and not a.startswith("--") and len(a) > 2:
+        if bundles and a.startswith("-") and not a.startswith("--") and len(a) > 2:
             k = next((k for k, ch in enumerate(a[1:], 1) if ch in letters), None)
             i += 2 if k == len(a) - 1 else 1   # -cf 1: the value is the next word
             continue
@@ -4276,7 +4276,8 @@ def output_operand(inv):
     prog = inv_prog(inv)
     if prog not in OUTPUT_OPERAND:
         return None
-    ops = operands(inv["argv"][1:], OUTPUT_OPERAND[prog])
+    # xxd's flags are long single-dash words (-ps, -bits), never bundles (task 1.12).
+    ops = operands(inv["argv"][1:], OUTPUT_OPERAND[prog], bundles=prog != "xxd")
     return ops[1] if len(ops) >= 2 else None
 
 
