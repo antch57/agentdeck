@@ -20,16 +20,15 @@ brew upgrade antch57/tap/agentdeck   # later, to move to a new release
 ```
 
 The formula installs the released source archive and links `agentdeck` onto
-your `PATH`; it depends on `gh`, `git`, `python` and `tmux`. Claude Code,
-Copilot CLI and `terminal-notifier` stay optional. Upgrade with
+your `PATH`; it depends on `gh`, `git`, `python` and `tmux`. Claude Code is a
+separate install, and `terminal-notifier` stays optional. Upgrade with
 `brew upgrade antch57/tap/agentdeck`, then relaunch (or `restart`) your
 windows. Do not use `agentdeck update` on a Homebrew install: it is for source
 clones.
 
 ### Full package installation
 
-Install the harness you want to use first. Claude Code is the default adapter;
-Copilot CLI is also supported.
+Install Claude Code first.
 
 ```sh
 git clone https://github.com/antch57/agentdeck.git ~/da_lab/tooling/agentdeck

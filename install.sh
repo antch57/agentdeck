@@ -86,14 +86,9 @@ for tool in python3 git tmux gh; do
 done
 
 if have claude; then
-  say "claude: $(command -v claude) (optional default harness)"
+  say "claude: $(command -v claude)"
 else
-  say "claude: not installed (install the harness selected in AgentDeck config)"
-fi
-if have copilot; then
-  say "copilot: $(command -v copilot) (global hook adapter available)"
-else
-  say "copilot: not installed (optional harness)"
+  say "claude: not installed (required)"
 fi
 
 if [ "$check_only" -eq 1 ]; then
@@ -134,10 +129,6 @@ echo
 if [ "$check_only" -eq 1 ]; then
   echo "AgentDeck prerequisite check passed."
 else
-  if have copilot; then
-    python3 "$repo_dir/agentdeck.py" install-hooks >/dev/null
-    echo "Copilot global hooks: installed"
-  fi
   echo "AgentDeck is installed."
   echo "Run: agentdeck              # list clients"
   echo "     agentdeck <client>     # open a client workspace"
