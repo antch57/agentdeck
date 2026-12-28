@@ -4021,6 +4021,44 @@ class GuardRoundETest(Base):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(pidfile.read_text()), 0)
 
+    # -- golf M8: the deadline's contract
+
+    def test_deadline_leaves_an_existing_timer_alone(self):
+        fired = []
+        old = signal.signal(signal.SIGALRM, lambda s, f: fired.append(1))
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        signal.setitimer(signal.ITIMER_REAL, 30)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        handler = signal.getsignal(signal.SIGALRM)
+        with agentdeck.guard_deadline(0.1):
+            time.sleep(0.3)   # no GuardTimeout: the outer timer was kept
+        self.assertGreater(signal.getitimer(signal.ITIMER_REAL)[0], 25)
+        self.assertIs(signal.getsignal(signal.SIGALRM), handler)
+        self.assertEqual(fired, [])
+
+    def test_deadline_is_a_no_op_off_the_main_thread(self):
+        out = []
+
+        def work():
+            try:
+                with agentdeck.guard_deadline(0.1):
+                    time.sleep(0.3)
+                out.append("ok")
+            except BaseException as exc:
+                out.append(exc)
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+        self.assertEqual(out, ["ok"])
+
+    def test_deadline_restores_the_handler_after_an_exception(self):
+        before = signal.getsignal(signal.SIGALRM)
+        with self.assertRaises(ValueError):
+            with agentdeck.guard_deadline(5):
+                raise ValueError("x")
+        self.assertIs(signal.getsignal(signal.SIGALRM), before)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
