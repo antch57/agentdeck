@@ -1,9 +1,5 @@
 # Troubleshooting
 
-
-
-## Troubleshooting
-
 **`agentdeck: command not found`**
 
 Add `~/bin` to `PATH`, then start a new shell:

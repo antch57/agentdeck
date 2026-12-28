@@ -4,10 +4,11 @@ Start, stop and restart clients, and pick their harness.
 
 ## Start AgentDeck
 
-Create a client workspace, then launch the client:
+Create a client workspace (the default location is `~/da_lab/clients`; see
+[Settings](settings.md) to change it), then launch the client:
 
 ```sh
-mkdir -p "$HOME/agentdeck-workspaces/<client>/projects"
+mkdir -p ~/da_lab/clients/<client>/projects
 agentdeck                  # list clients
 agentdeck <client>         # open or reattach the client
 agentdeck <client> fresh   # start a new conversation with the configured harness
@@ -47,7 +48,7 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 2. **Launch a client.** Create its workspace and open the dashboard:
 
    ```sh
-   mkdir -p "$HOME/agentdeck-workspaces/acme/projects"
+   mkdir -p ~/da_lab/clients/acme/projects
    agentdeck acme
    ```
 
@@ -106,7 +107,7 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 
    ```sh
    ./install.sh --check
-   agentdeck update
+   agentdeck update      # source clones only; Homebrew: see install.md
    ```
 
    If `agentdeck` is not found, add `"$HOME/bin"` to `PATH`. If AgentDeck is

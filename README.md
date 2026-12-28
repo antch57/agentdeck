@@ -56,18 +56,20 @@ agentdeck <client>           # open or reattach a client's dashboard
 agentdeck <client> stop      # stop it
 agentdeck <client> restart   # close and reopen, resuming the last chat
 agentdeck <client> fresh     # start a new chat
-agentdeck update             # update AgentDeck
+agentdeck update             # update a source clone (Homebrew: see docs/install.md)
 agentdeck --help             # every command and settings flag
-python3 agentdeck.py config <client>   # every setting's value and where it came from
+python3 agentdeck.py config <client>   # from a clone: every setting's value and source
 ```
 
 Settings are flags or keys in an `agentdeck.settings.json` file, never
 environment variables: `agentdeck acme --model build=sonnet` for one run, or a
-file for good. A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([guard](docs/guard.md)). If `agentdeck` is not found, add `~/bin` to your `PATH`.
+file for good. The `agentdeck` launcher does not route `config`: on a Homebrew
+install run `python3 /opt/homebrew/opt/agentdeck/libexec/agentdeck.py config <client>`.
+A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([guard](docs/guard.md)). If `agentdeck` is not found, add `~/bin` to your `PATH`.
 
 ## Learn more
 
-- [Install and update](docs/install.md): Homebrew, full package, uninstall, `agentdeck update`
+- [Install and update](docs/install.md): Homebrew, full package, uninstall, `agentdeck update` for source clones
 - [Launching clients](docs/launch.md): stop, restart, fresh, picking a harness
 - [Settings](docs/settings.md): settings files, the settings table, flags, models, personality, technical style, retired environment variables
 - [The dashboard](docs/board.md): board, open threads, usage

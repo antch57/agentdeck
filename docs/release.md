@@ -21,7 +21,10 @@ Releases are automated from Conventional Commits; nothing is tagged by hand.
    `.claude-plugin/marketplace.json` and `.github/plugin/marketplace.json`.
    They must stay at the same `MAJOR.MINOR.PATCH` version.
 2. **Tag.** Merging that pull request runs `tag-release.yml`, which checks the
-   manifests and pushes the matching annotated `vMAJOR.MINOR.PATCH` tag.
+   manifests and pushes the matching annotated `vMAJOR.MINOR.PATCH` tag. A tag pushed with the
+   workflow's `GITHUB_TOKEN` does not start other workflows, so the same job
+   then starts `release.yml` for that tag with `gh workflow run` (this needs the
+   `actions: write` permission).
 3. **GitHub Release.** The tag triggers `release.yml`, which builds the
    reproducible `.tar.gz` and `.zip` source archives and publishes them with
    the repository's `GITHUB_TOKEN`. Repository settings must allow GitHub

@@ -40,9 +40,11 @@ before anything is built. Install the `openspec` CLI separately, then:
    fails, is blocked, or does anything outside the machine or hard to undo
    (push, deploy, merge, migrations, real external systems). Say "stop" or
    "pause <change>" at any time, or "one at a time" to approve every task.
-4. **Review.** The review group runs the code-review skill. Pushes, pull
+4. **Review.** The review group runs the `superpowers:requesting-code-review` skill
+   (the `/code-review` command is not a substitute). Pushes, pull
    requests and merges wait for your yes.
-5. **Archive.** Once the pull request is merged and every task is ticked,
+5. **Archive (you or the head agent, after the merge; not a sub-agent
+   step).** Once the pull request is merged and every task is ticked,
    `openspec archive <change>` folds the change's spec deltas into the living
    specs in `openspec/specs/` and moves the change to the archive.
 

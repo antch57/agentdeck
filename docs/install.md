@@ -16,15 +16,15 @@ AgentDeck has three supported installation modes:
 
 ```sh
 brew install antch57/tap/agentdeck
-brew upgrade agentdeck      # later, to move to a new release
+brew upgrade antch57/tap/agentdeck   # later, to move to a new release
 ```
 
 The formula installs the released source archive and links `agentdeck` onto
 your `PATH`; it depends on `gh`, `git`, `python` and `tmux`. Claude Code,
-Copilot CLI and `terminal-notifier` stay optional. A Homebrew install has no
-git checkout, so `agentdeck update` skips the source step there (it still
-checks tmux and the notifier, runs the tests, and reloads open windows):
-upgrade AgentDeck itself with `brew upgrade agentdeck`.
+Copilot CLI and `terminal-notifier` stay optional. Upgrade with
+`brew upgrade antch57/tap/agentdeck`, then relaunch (or `restart`) your
+windows. Do not use `agentdeck update` on a Homebrew install: it is for source
+clones.
 
 ### Full package installation
 
@@ -84,9 +84,12 @@ Add that line to `~/.zprofile` or `~/.bash_profile` to keep it permanently.
 
 ## Update
 
+This is for a source clone (`./install.sh`). On a Homebrew install, use
+`brew upgrade antch57/tap/agentdeck` instead.
+
 `agentdeck update` is safe to run regularly. It fast-forwards a clean checkout
-from its `origin` branch, skips source updates when local changes are present
-(or when AgentDeck was installed with Homebrew), upgrades tmux when no
+from its `origin` branch, skips source updates when local changes are present,
+upgrades tmux when no
 AgentDeck window is open, rebuilds the notifier if `terminal-notifier` has a
 newer release, runs the test suite, and reloads the panes of open windows. The
 launcher also starts the updater's quiet weekly check automatically. From a
