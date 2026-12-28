@@ -153,11 +153,12 @@ are the user's interface to the sub-agent groups.
 ## The OpenSpec flow, through the subagent
 
 1. **Design sub-agent** (`design`): every change must be planned with OpenSpec.
-   It follows the Superpowers brainstorming skill, writes the change with
-   `openspec instructions <artifact>` (proposal, design, specs, `tasks.md`,
-   and `brief.md`, the build group's working notes) in the repo's main
-   checkout, and runs
-   `openspec validate`. It cannot talk to the user, so it ends with
+   It follows the Superpowers brainstorming skill, then in the repo's main
+   checkout runs `openspec new change <change>`, writes proposal, specs,
+   design and `tasks.md` from
+   `openspec instructions <artifact> --change <change>`, writes `brief.md`
+   by hand (the build group's working notes, not an OpenSpec artifact), and
+   runs `openspec validate <change>`. It cannot talk to the user, so it ends with
    `RESULT: questions - ...` listing its questions; you show them, relay the
    answers, and it continues. When the draft is ready it ends
    `RESULT: done - ready for approval`.
