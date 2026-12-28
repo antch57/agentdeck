@@ -3888,6 +3888,38 @@ class GuardSettingsSchemaTest(Base):
             self.assertIn("[key %s; file only;" % key, " ".join(out.stdout.split()), key)
 
 
+class GuardRoundDTest(Base):
+    """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
+    settings, and no false asks for read-only commands inside an AgentDeck checkout."""
+
+    def setUp(self):
+        super().setUp()
+        self.ad = str(AGENTDECK.resolve().parent)
+
+    decide = GuardClassTest.decide
+
+    # -- read-only commands inside an AgentDeck checkout are not writes
+
+    def test_read_only_commands_in_an_agentdeck_checkout_are_not_writes(self):
+        for cmd in ["git branch -a", "git branch --show-current", "git branch -vv", "git branch --list 'feat/*'",
+                    "git stash list", "git stash show -p", "git worktree list", "git remote -v",
+                    "git remote get-url origin", "git config --get user.name", "git config --list",
+                    "git tag -l", "git tag", "gh pr view 16 --repo antch57/agentdeck",
+                    "gh pr checks 16 --repo antch57/agentdeck", "gh pr list -R antch57/agentdeck",
+                    "curl -s https://example.com/a/b", "curl -sSL https://example.com/a/b | jq ."]:
+            self.assertFalse(agentdeck.edits_agentdeck("Bash", {"command": cmd}, cwd=self.ad), cmd)
+            self.assertNotEqual(self.decide(cmd, agent="a1", cwd=self.ad), "deny", cmd)
+            self.assertIsNone(self.decide(cmd, cwd=self.ad), cmd)
+
+    def test_writes_in_an_agentdeck_checkout_still_count(self):
+        for cmd in ["git branch -D old", "git branch new", "git branch -m a b", "git stash", "git stash pop",
+                    "git worktree add ../x", "git remote add up /tmp/x", "git config user.name x",
+                    "git tag v1", "git tag -d v1", "wget https://example.com/a/b",
+                    "curl -O https://example.com/a/b", "curl -sLO https://example.com/a/b",
+                    "gh pr checkout 16", "gh repo clone antch57/agentdeck", "gh release download v1"]:
+            self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": cmd}, cwd=self.ad), cmd)
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)

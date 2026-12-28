@@ -278,7 +278,9 @@ The guard is a safety net, not a sandbox: credentials are the real backstop
 directory, AgentDeck's own files or its settings (`~/.agentdeck/`, every
 `agentdeck.settings.json` and `agentdeck.json`, the profile's and workspace's
 `.mcp.json`) ask the head and are denied for sub-agents. Known readers (`cat`,
-`grep`, `sed -n`, `ls`, `diff`, `git log`/`show`/`diff`/`status`…) and
+`grep`, `sed -n`, `ls`, `diff`, `git log`/`show`/`diff`/`status`, listing forms
+such as `git branch -a`, `git stash list`, `git worktree list`, `git remote -v`,
+`git config --get`, `git tag -l`, and `gh … view|list|status|diff|checks`) and
 running `python3 agentdeck.py …` are fine, and so are `openspec`, `pytest`,
 `make` and `npm`/`cargo`/`go` test and run commands. Any other program is
 assumed to write every path it is given that exists or contains `/` (`perl

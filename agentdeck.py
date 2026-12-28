@@ -3814,6 +3814,112 @@ READER_UNLESS = {"sed": ("-i", "--in-place"), "sort": ("-o", "--output"),
 GIT_READS = {"log", "show", "diff", "status", "blame", "grep", "ls-files", "ls-tree", "rev-parse", "rev-list",
              "describe", "shortlog", "cat-file", "for-each-ref", "show-ref", "merge-base", "name-rev",
              "whatchanged", "version", "help", "var", "check-ignore", "check-attr", "count-objects"}
+# Read-only forms of git subcommands that also write (round D): (options allowed, options that take
+# the next word as their value, options that make plain words list patterns). A plain word without
+# a list option means a create (`git branch new`, `git tag v1`), so it is a write.
+GIT_LIST_FORMS = {
+    "branch": ({"-a", "--all", "-r", "--remotes", "-l", "--list", "-v", "-vv", "--verbose", "--show-current",
+                "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format",
+                "--color", "--no-color", "--column", "--no-column", "-i", "--ignore-case", "--omit-empty",
+                "--abbrev", "--no-abbrev", "-q", "--quiet"},
+               {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"},
+               {"-l", "--list"}),
+    "tag": ({"-l", "--list", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+             "--sort", "--format", "--color", "--no-color", "--column", "--no-column", "-i", "--ignore-case",
+             "--omit-empty"},
+            {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"},
+            {"-l", "--list"}),
+}
+GIT_SUB_READS = {"stash": {"list", "show"}, "worktree": {"list"}, "remote": {"show", "get-url"},
+                 "reflog": {"show"}, "notes": {"list", "show"}}
+GIT_CONFIG_READ_OPTS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color",
+                        "--get-colorbool", "-l", "--list"}
+GIT_CONFIG_WRITE_OPTS = {"-e", "--edit", "--unset", "--unset-all", "--add", "--replace-all", "--rename-section",
+                         "--remove-section"}
+# gh calls that only read (round D), and those that write into the working folder.
+GH_READ_VERBS = {"view", "list", "status", "diff", "checks"}
+GH_LOCAL_WRITES = {("pr", "checkout"), ("repo", "clone"), ("repo", "sync"), ("repo", "fork"), ("gist", "clone"),
+                   ("release", "download"), ("run", "download"), ("pr", "create")}
+# A URL is not a path, except file:// (round D). Downloaders that save into the folder still count it.
+URL_WORD = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+DOWNLOADERS = {"wget", "aria2c", "axel"}
+
+
+def git_list_form(sub, args):
+    """Is this `git branch` / `git tag` call a listing, never a create, delete or rename?"""
+    allowed, takes_value, listing = GIT_LIST_FORMS[sub]
+    plain, lists, i = 0, False, 0
+    while i < len(args):
+        a = args[i]
+        name = a.split("=", 1)[0]
+        if a in takes_value:
+            i += 2
+            continue
+        if a.startswith("--") or a in allowed:
+            if name not in allowed:
+                return False
+            lists = lists or name in listing
+        elif a.startswith("-") and len(a) > 1:
+            if not re.fullmatch(r"[avrlqi]+" if sub == "branch" else r"[lni]+\d*", a[1:]):
+                return False
+            lists = lists or "l" in a[1:]
+        else:
+            plain += 1
+        i += 1
+    return plain == 0 or lists
+
+
+def git_reads(argv):
+    """Does this git call only read? Read-only subcommands, plus the listing forms of branch, tag,
+    stash, worktree, remote and config (round D)."""
+    sub, args, _ = git_parts(argv)
+    if sub in GIT_READS:
+        return True
+    if sub in GIT_LIST_FORMS:
+        return git_list_form(sub, args)
+    plain = [a for a in args if not a.startswith("-")]
+    if sub == "config":
+        if any(a.split("=", 1)[0] in GIT_CONFIG_WRITE_OPTS for a in args):
+            return False
+        return any(a.split("=", 1)[0] in GIT_CONFIG_READ_OPTS for a in args) or plain[:1] in (["get"], ["list"])
+    if sub == "remote":
+        return all(a in ("-v", "--verbose") for a in args if a.startswith("-")) and \
+            (not plain or plain[0] in GIT_SUB_READS["remote"])
+    if sub in GIT_SUB_READS:
+        return bool(plain) and plain[0] in GIT_SUB_READS[sub]
+    return False
+
+
+def gh_call(args):
+    """(group, verb) of a gh call, or None when it starts with an option."""
+    words = []
+    for a in args:
+        if a.startswith("-"):
+            if not words:
+                return None
+            continue
+        words.append(a)
+        if len(words) == 2:
+            break
+    return tuple(words + [""] * (2 - len(words)))
+
+
+def gh_reads(args):
+    call = gh_call(args)
+    return bool(call) and (call[1] in GH_READ_VERBS or call == ("auth", "status") or call[0] == "search" or
+                           call == ("status", ""))
+
+
+def downloads_into_cwd(inv):
+    """wget and friends, or curl -O / --remote-name: a URL argument becomes a file in the folder."""
+    prog, args = inv_prog(inv), inv["argv"][1:]
+    if prog in DOWNLOADERS:
+        return True
+    return prog == "curl" and any(a in ("--remote-name", "--remote-name-all", "--remote-header-name") or
+                                  (a.startswith("-") and not a.startswith("--") and ("O" in a or "J" in a))
+                                  for a in args)
+
+
 # AgentDeck settings: by name anywhere, plus .mcp.json where AgentDeck reads it (design D3, B3).
 SETTINGS_NAMES = {SETTINGS_FILE, "agentdeck.json"}
 
@@ -3873,7 +3979,9 @@ def reader(inv):
                        (prog == "sed" and a.startswith("-i")) or (prog == "sort" and a.startswith("-o"))
                        for a in args)
     if prog == "git":
-        return git_parts(inv["argv"])[0] in GIT_READS
+        return git_reads(inv["argv"])
+    if prog == "gh":
+        return gh_reads(args)
     return False
 
 
@@ -4039,11 +4147,15 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
             if inv.get("code") and any(named(c) for c in inv["code"]):
                 return True
         elif not reader(inv):
-            words = [w for w in path_words(args) if counts(inv, w)]
+            words = [w for w in path_words(args) if not URL_WORD.match(w) or w.lower().startswith("file:")]
+            words = [w for w in words if counts(inv, w)]
             if inv_prog(inv) == "git":
                 gcwd = git_parts(inv["argv"], inv["cwd"])[2]
                 if gcwd and hit(gcwd):
                     return True
+            if (downloads_into_cwd(inv) or (inv_prog(inv) == "gh" and gh_call(args) in GH_LOCAL_WRITES)) and \
+                    any(hit(d) for d in inv_dirs(inv)):
+                return True
             if any_hit(inv, words, target=False) or any(named(c) for c in inv.get("code", ())):
                 return True
         elif inv.get("code") and any(named(c) for c in inv["code"]):
