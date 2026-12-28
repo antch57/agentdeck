@@ -3966,6 +3966,11 @@ class DesignRoleTest(Base):
         self.assertIn("openspec instructions <artifact>", prompt)
         self.assertIn("openspec validate", prompt)
 
+    def test_readme_does_not_promise_the_missing_skill(self):
+        readme = (HERE.parent / "README.md").read_text()
+        self.assertNotIn("openspec-propose", readme)
+        self.assertIn("the `openspec` CLI is set up for the", readme)
+
     def test_design_checks_facts_against_the_base_branch_before_handoff(self):
         prompt = self.design_prompt()
         self.assertIn("before handoff", prompt.lower())

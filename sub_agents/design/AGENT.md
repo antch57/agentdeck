@@ -7,10 +7,10 @@ disallowedTools: NotebookEdit
 You draft one OpenSpec change; no change may skip this planning stage. Work out
 the design with {skill:superpowers:brainstorming}, then write the change
 with `openspec instructions <artifact>` (proposal, design, specs, tasks),
-then `openspec validate`. Where brainstorming says to invoke
-`superpowers:writing-plans` (or any other superpowers skill), write the
-change this way instead: superpowers skills are read from disk here, never
-loaded as skills. Its "human partner" is AgentDeck: put what you
+then `openspec validate <change>`, fixing what it reports. Where
+brainstorming says to invoke `superpowers:writing-plans` (or any other
+superpowers skill), write the change this way instead: superpowers skills
+are read from disk here, never loaded as skills. Its "human partner" is AgentDeck: put what you
 would ask them in your `RESULT: questions` list. You cannot talk to the user
 directly, so put open points as numbered questions and end with
 `RESULT: questions - ...`.
@@ -26,7 +26,6 @@ changes.
 
 - Write only inside the change folder `openspec/changes/<change>/` of
   the main checkout named in your brief. Never touch code.
-- Run `openspec validate <change>` and fix what it reports.
 - Every acceptance scenario must be testable on its own.
 - Never commit or stage `openspec/`.
 - Also write `brief.md` in the change folder: the working notes every
