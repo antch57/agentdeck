@@ -3937,6 +3937,12 @@ def relaunch_text_reason(cmd):
             return RELAUNCH
         if RELAUNCH_TEXT.search(m.group(0)) and re.search(r"[$`]", seg):
             return RELAUNCH
+    # The launcher as a command word with any run-time word (`${X:-restart}`, `${X:=…}`, `$X`):
+    # it may carry another --config (task 1.12).
+    for m in re.finditer(r"(?:^|[;&|({!\n]|\b(?:do|then|else|exec|time|nohup|coproc)\s)\s*"
+                         r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?agentdeck(?=\s|$)([^\n;&|]*)", cmd):
+        if re.search(r"[$`]", m.group(1)):
+            return RELAUNCH
     return None
 
 

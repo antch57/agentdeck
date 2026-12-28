@@ -4187,6 +4187,16 @@ class GuardRoundE2Test(Base):
         self.assertIsNone(agentdeck.relaunch_reason("agentdeck acme --home %s" % home))
         self.assertEqual(agentdeck.relaunch_reason("agentdeck acme --home /tmp/h"), agentdeck.RELAUNCH)
 
+    # -- 9: casey #50: coproc does not hide the program word; ${X:-…} in a launch is a run-time word
+
+    def test_parameter_defaults_in_a_launch_ask(self):
+        for cmd in ["X='--config /tmp/e.json'; agentdeck acme ${X:-restart}",
+                    "agentdeck acme restart ${X:-}", "agentdeck acme restart ${X:=a}",
+                    "agentdeck acme restart ${X:?}", "agentdeck acme restart ${X-a}",
+                    "agentdeck acme restart ${X+a}"]:
+            self.assertEqual(agentdeck.relaunch_reason(cmd), agentdeck.RELAUNCH, cmd)
+            self.assertEqual(self.decide(cmd, agent=None, cwd="/tmp"), "ask", cmd)
+
     # -- 5: the active settings are not another settings file
 
     def test_launch_with_the_active_settings_does_not_ask(self):
