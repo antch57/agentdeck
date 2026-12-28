@@ -1331,7 +1331,7 @@ def run_auto_hook(raw, copilot=False):
 def init_client(client):
     """Create a default profile for a client. Never overwrites existing files.
 
-    An existing Claude settings file only gets its flat hooks repaired in place.
+    Only missing files are written; an existing Claude settings file is left as is.
     """
     c = client_dir(client)
     c.mkdir(parents=True, exist_ok=True)
