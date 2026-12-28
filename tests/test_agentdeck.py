@@ -6045,11 +6045,13 @@ class DesignRoleTest(Base):
         self.assertIn("`brief.md` by hand", self.doc("AGENTDECK.md"))
 
     def test_readme_does_not_promise_the_missing_skill(self):
-        readme = self.doc("README.md")
-        self.assertNotIn("openspec-propose", readme)
-        self.assertNotIn("CLI is set up", readme)
-        self.assertIn("creates the repo's `openspec/` folder", readme)
-        self.assertIn("installed separately", readme)
+        for name in ("README.md", "docs/settings.md"):
+            text = self.doc(name)
+            self.assertNotIn("openspec-propose", text, name)
+            self.assertNotIn("CLI is set up", text, name)
+        settings = self.doc("docs/settings.md")
+        self.assertIn("creates the repo's `openspec/` folder", settings)
+        self.assertIn("installed separately", settings)
 
     def test_design_checks_facts_against_the_base_branch_before_handoff(self):
         body = self.doc("sub_agents/design/AGENT.md")
@@ -6239,6 +6241,10 @@ class HarnessAgnosticSkillsTest(Base):
         self.assertEqual(agentdeck.harness_command("acme", self.root / "p.md"), ["other-cli", "acme"])
 
 
+DOC_PAGES = ("README.md",) + tuple(
+    "docs/" + p.name for p in sorted((HERE.parent / "docs").glob("*.md"))) if (HERE.parent / "docs").is_dir() else ("README.md",)
+
+
 def table_rows(text, name):
     """The body rows of the README table between <!-- name:start --> and
     <!-- name:end -->, as lists of cells with backticks stripped."""
@@ -6282,7 +6288,7 @@ def settings_docs_drift(text, schema):
 class DocsParityTest(unittest.TestCase):
     """--help, the README settings table and its Upgrading table follow the schema."""
 
-    README = (HERE.parent / "README.md").read_text()
+    README = (HERE.parent / "docs" / "settings.md").read_text()   # the settings docs page
 
     def test_readme_settings_table_matches_the_schema(self):
         self.assertEqual(settings_docs_drift(self.README, agentdeck.SETTINGS_SCHEMA), [])
@@ -6335,9 +6341,9 @@ class DocsParityTest(unittest.TestCase):
                 self.assertIn(key, by_name[name][1], name)
 
     def test_docs_name_no_retired_variable_as_a_setting(self):
-        for doc in ("README.md", "DESIGN.md", "NEXT.md"):
+        for doc in DOC_PAGES + ("DESIGN.md", "NEXT.md"):
             text = (HERE.parent / doc).read_text()
-            if doc == "README.md":   # the Upgrading table names them on purpose
+            if doc == "docs/settings.md":   # the Upgrading table names them on purpose
                 text = re.sub(r"<!-- upgrading-table:start -->.*?<!-- upgrading-table:end -->", "",
                               text, flags=re.S)
             for name in agentdeck.RETIRED_ENV:
@@ -6354,7 +6360,7 @@ class DocsParityTest(unittest.TestCase):
                 self.assertFalse(name in text, "%s mentions %s" % (doc, name))
 
     def test_internal_log_variables_stay_undocumented(self):
-        for doc in ("README.md", "DESIGN.md"):
+        for doc in DOC_PAGES + ("DESIGN.md",):
             text = (HERE.parent / doc).read_text()
             for name in ("AGENTDECK_NOTIFY_LOG", "AGENTDECK_DESKTOP_LOG"):
                 self.assertFalse(name in text, "%s mentions %s" % (doc, name))
