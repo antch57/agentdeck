@@ -4189,6 +4189,15 @@ class GuardRoundE2Test(Base):
 
     # -- 9: casey #50: coproc does not hide the program word; ${X:-…} in a launch is a run-time word
 
+    def test_coproc_prefix_keeps_the_program_check(self):
+        for cmd in ["coproc $(printf g%s h) pr merge 1 -R antch57/x",
+                    "coproc $(printf cu%sl r) https://example.com/x",
+                    "coproc g[i]t status", 'coproc "$C" status',
+                    'coproc C { "$C" status; }', "coproc C { g[i]t status; }"]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        for cmd in ["coproc ls", "coproc C { ls; }"]:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
+
     def test_parameter_defaults_in_a_launch_ask(self):
         for cmd in ["X='--config /tmp/e.json'; agentdeck acme ${X:-restart}",
                     "agentdeck acme restart ${X:-}", "agentdeck acme restart ${X:=a}",

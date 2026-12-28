@@ -272,8 +272,9 @@ time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`), or a git or
 `gh` subcommand that can only be known at run time (`git $X …`), is denied to
 sub-agents and asked of the head, and so is a command nested too deep to
 parse. Forms the parser does not model (arrays, a subshell in a loop, `=~`
-patterns, process substitution, `case`, functions, `coproc`) are matched by
-the raw-text rules only; they are denied or asked only when an expansion sits
+patterns, process substitution, `case`, functions) are matched by the raw-text
+rules only (`coproc` is read like `time` or `nohup`: the command after it is
+checked); they are denied or asked only when an expansion sits
 where a program name goes. A shell or interpreter reading its code from stdin
 (`python3 - <<EOF`, `| bash`) gets the raw-text rules over the whole command,
 heredoc body included. Program names are matched in lower case.

@@ -2234,7 +2234,14 @@ class ShellParser:
         if top and self.fallback is not None and self.prev_op != "&&":
             self.uncertain()  # the && chain after a cd broke: the cd may not have happened
             cwd, cands = self.cwd, list(self.cands)
-        while argv and argv[0] in SHELL_RESERVED:
+        while argv and (argv[0] in SHELL_RESERVED or argv[0] == "coproc"):
+            if argv[0] == "coproc":
+                # coproc [NAME] cmd: runs cmd in the background, like time or nohup (task 1.12). A
+                # NAME comes only before a compound command (`coproc C { …; }`).
+                argv = argv[1:]
+                if len(argv) > 1 and re.fullmatch(r"[A-Za-z_]\w*", argv[0]) and argv[1] in SHELL_RESERVED:
+                    argv = argv[1:]
+                continue
             if top:
                 self.nest += (argv[0] in SHELL_OPENERS) - (argv[0] in SHELL_CLOSERS)
             argv = argv[1:]
@@ -2242,7 +2249,7 @@ class ShellParser:
             if top:
                 self.nest += 1
             return  # a loop header: its $(…) were parsed already
-        if argv and argv[0] in ("case", "function", "coproc"):
+        if argv and argv[0] in ("case", "function"):
             raise ShellParseError(argv[0] + " is not modelled")
         env = dict(env)
         while argv:
@@ -3643,7 +3650,7 @@ BASH_RULES = [
 UNRESOLVED_PROGRAM = "a program word the guard cannot resolve may run git, gh or another guarded tool"
 UNPARSED = "a command nested too deep for the guard to parse"
 # An expansion where a program word goes, in a command the parser cannot read (task 1.11).
-CMD_POS_EXPANSION = re.compile(r"(?:^|[;&|({\n]|\)\s|\b(?:do|then|else|time|exec|!)\s)\s*"
+CMD_POS_EXPANSION = re.compile(r"(?:^|[;&|({\n]|\)\s|\b(?:do|then|else|time|exec|coproc|!)\s)\s*"
                                r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?(?:\$|`)")
 OVER_CAP = "a command too long or with too many cd steps for the guard to model"
 
