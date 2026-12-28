@@ -2413,7 +2413,10 @@ class ShellParser:
                 return None  # a script operand (a file, /dev/stdin, <(…)): not analysed
         if i < len(rest) and rest[i] != "-":
             return None
-        raise ShellParseError("a shell reading its commands from stdin")
+        # Strict: not modelled. Lenient: the caller gives the text rules the whole command, heredoc
+        # body included (design D1), instead of failing the parse (task 1.11).
+        self.unmodelled("a shell reading its commands from stdin")
+        return None
 
     def interpreter_code(self, prog, rest, env, redirects, cwd):
         code, i, exits, dash = [], 0, False, False
@@ -2472,7 +2475,8 @@ class ShellParser:
             return code
         if exits and not dash:
             return []  # --version, --help and the like print and exit
-        raise ShellParseError("an interpreter reading its code from stdin")
+        self.unmodelled("an interpreter reading its code from stdin")
+        return [self.root]  # lenient: the text rules check the whole command, heredoc body included
 
 
 def parse_command(cmd, cwd=None, strict=True):
@@ -3637,7 +3641,10 @@ BASH_RULES = [
     (lambda inv: bool(inv.get("injected_alias")), "a git command from config injected through the environment"),
 ]
 UNRESOLVED_PROGRAM = "a program word the guard cannot resolve may run git, gh or another guarded tool"
-UNPARSED = "a command the guard cannot parse at all (nested too deep or an unmodelled construct)"
+UNPARSED = "a command nested too deep for the guard to parse"
+# An expansion where a program word goes, in a command the parser cannot read (task 1.11).
+CMD_POS_EXPANSION = re.compile(r"(?:^|[;&|({\n]|\)\s|\b(?:do|then|else|time|exec|!)\s)\s*"
+                               r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?(?:\$|`)")
 OVER_CAP = "a command too long or with too many cd steps for the guard to model"
 
 
@@ -3664,8 +3671,13 @@ def unparsed_reason(cmd, cwd=None):
         return OVER_CAP
     try:
         invs = parse_command(cmd, cwd, strict=False)
-    except ShellParseError:
-        return UNPARSED  # neither parse can model it: fail closed (round E)
+    except ShellParseError as exc:
+        # Neither parse can model it (round E, narrowed in task 1.11). Deep nesting hides anything, so
+        # it is doubt; otherwise (case, functions, arrays, =~, process substitution) only an expansion
+        # where a program word goes is, and the text rules have already run over the whole command.
+        if "nested too deep" in str(exc):
+            return UNPARSED
+        return UNRESOLVED_PROGRAM if CMD_POS_EXPANSION.search(cmd) else None
     for inv in invs:
         w = inv["argv"][0] if inv["argv"] else ""
         if w and (UNRESOLVED_WORD.search(w) or "{" in w) and hidden_program(w):

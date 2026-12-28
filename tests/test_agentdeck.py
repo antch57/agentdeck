@@ -3934,7 +3934,7 @@ class GuardRoundETest(Base):
     def test_deep_nesting_does_not_turn_the_parser_denies_off(self):
         cmd = "$(" * 300 + "true" + ")" * 300 + " $(printf cu%sl r) https://example.com/x"
         self.assertEqual(self.both(cmd), ("deny", "ask"))
-        self.assertEqual(agentdeck.bash_reason("coproc ls"), agentdeck.UNPARSED)
+        self.assertEqual(agentdeck.bash_reason("$(" * 300 + "true" + ")" * 300), agentdeck.UNPARSED)
 
     # -- I1: an unresolved word in the git or gh subcommand slot
 
@@ -4130,6 +4130,27 @@ class GuardRoundE2Test(Base):
         for cmd in ["case a in a) gh repo view evilcorp/x;; esac", "f() { gh repo view evilcorp/x; }; f",
                     pad + " gh repo view evilcorp/x"]:
             self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
+
+    # -- 6: golf's critical: common shell forms the parser can't fully read stay allowed
+
+    COMMON_FORMS = [
+        "python3 - <<'EOF'\nprint(1)\nEOF", "bash <<'EOF'\nls\nEOF", "echo hi | python3",
+        "node - <<'EOF'\nconsole.log(1)\nEOF", "ruby - <<'EOF'\nputs 1\nEOF", "cat f | bash",
+        "for f in a b; do echo $f; done", "while read l; do echo $l; done < f",
+        "cat <<'EOF' > /tmp/out.txt\nhello\nEOF", "arr=(a b c); echo ${arr[0]}",
+        "for d in a b; do (cd $d && git status -s); done", "[[ $a =~ ^(x|y)$ ]] && echo y",
+        "cat < <(ls)", "ls > >(tee /tmp/f)", "for f in a b; do case $f in a) echo 1;; esac; done",
+        "coproc ls", "f() { echo; }; f"]
+
+    def test_common_shell_forms_stay_allowed(self):
+        for cmd in self.COMMON_FORMS:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
+
+    def test_stdin_code_and_hidden_programs_are_still_checked(self):
+        self.assertEqual(self.both("bash <<'EOF'\n%s origin main\nEOF" % PUSH), ("deny", "ask"))
+        self.assertEqual(self.both("python3 - <<'EOF'\nimport os; os.system('%s origin')\nEOF" % PUSH),
+                         ("deny", "ask"))
+        self.assertEqual(self.both("case a in a) $(printf gi%s t) fetch x;; esac"), ("deny", "ask"))
 
     # -- 5: the active settings are not another settings file
 
