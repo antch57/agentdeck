@@ -6019,8 +6019,7 @@ def ledger_context(client, now=None):
             "promised, carried across chats. "
             "Keep the threads current with `python3 %s thread %s save \"<one line>\"`, "
             "review them with `python3 %s thread %s list`, and close completed ones with "
-            "`python3 %s thread %s close <L number>`. The older `note`, `ledger`, and `close` "
-            "forms remain compatibility aliases. Check the board too (`python3 %s board %s --once`)." %
+            "`python3 %s thread %s close <L number>`. Check the board too (`python3 %s board %s --once`)." %
             (agentdeck, client, agentdeck, client, agentdeck, client, agentdeck, client) + fill)
     lessons = lesson_context(client, ("agentdeck", "head", "dispatcher"))
     return context + ("\n\n" + lessons if lessons else "")

@@ -5418,6 +5418,12 @@ class ThreadCliTest(Base):
         self.assertIn("carry this into the next session", context)
         self.assertIn("○ L1 · carry this into the next session", board)
 
+    def test_ledger_context_does_not_claim_removed_aliases(self):
+        context = agentdeck.ledger_context("acme")
+        self.assertIn("thread acme save", context)
+        self.assertNotIn("compatibility alias", context)
+        self.assertNotIn("`note`, `ledger`, and `close`", context)
+
     def test_cli_list_tolerates_malformed_historical_lines(self):
         ledger = agentdeck.ledger_file("acme")
         ledger.write_text("not json\n" + json.dumps({
