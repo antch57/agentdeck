@@ -3929,6 +3929,22 @@ class GuardRoundETest(Base):
                     "sed -n 1p /etc/hosts", "sed 's/a/b/' /etc/hosts", "git grep foo"]:
             self.assertEqual(self.both(cmd), (None, None), cmd)
 
+    # -- H2: a command neither parse can model fails closed
+
+    def test_deep_nesting_does_not_turn_the_parser_denies_off(self):
+        cmd = "$(" * 300 + "true" + ")" * 300 + " $(printf cu%sl r) https://example.com/x"
+        self.assertEqual(self.both(cmd), ("deny", "ask"))
+        self.assertEqual(agentdeck.bash_reason("coproc ls"), agentdeck.UNPARSED)
+
+    # -- I1: an unresolved word in the git or gh subcommand slot
+
+    def test_unresolved_git_or_gh_subcommand_is_doubt(self):
+        for cmd in ["X=%s; git $X origin" % PUSH.split()[1], 'git "$X" origin', "git ${X} origin",
+                    "git $(echo st) x", "gh ${S} list"]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+            if cmd.startswith("git"):   # the text rules already name the other one
+                self.assertEqual(agentdeck.bash_reason(cmd), agentdeck.UNRESOLVED_PROGRAM, cmd)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

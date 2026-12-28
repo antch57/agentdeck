@@ -3531,6 +3531,7 @@ BASH_RULES = [
     (lambda inv: bool(inv.get("injected_alias")), "a git command from config injected through the environment"),
 ]
 UNRESOLVED_PROGRAM = "a program word the guard cannot resolve may run git, gh or another guarded tool"
+UNPARSED = "a command the guard cannot parse at all (nested too deep or an unmodelled construct)"
 OVER_CAP = "a command too long or with too many cd steps for the guard to model"
 
 
@@ -3558,11 +3559,15 @@ def unparsed_reason(cmd, cwd=None):
     try:
         invs = parse_command(cmd, cwd, strict=False)
     except ShellParseError:
-        return None
+        return UNPARSED  # neither parse can model it: fail closed (round E)
     for inv in invs:
         w = inv["argv"][0] if inv["argv"] else ""
         if w and (UNRESOLVED_WORD.search(w) or "{" in w) and hidden_program(w):
             return UNRESOLVED_PROGRAM
+        prog = inv_prog(inv)
+        sub = git_parts(inv["argv"])[0] if prog == "git" else first_arg(inv["argv"][1:]) if prog == "gh" else None
+        if sub and (UNRESOLVED_WORD.search(sub) or "{" in sub):
+            return UNRESOLVED_PROGRAM  # git $X …: the subcommand can't be known (round E)
     return None
 
 
