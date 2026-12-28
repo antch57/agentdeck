@@ -3955,6 +3955,17 @@ class GuardRoundETest(Base):
         self.git("init", "-q", "--bare", str(bare))
         self.assertNotEqual(self.decide("git send-pack %s main" % bare, agent="a1", cwd=r), "deny")
 
+    # -- H3: remote reads resolve the remote like fetch
+
+    def test_remote_reads_of_a_blocked_origin_are_denied(self):
+        self.block(["evilcorp"], self.global_config)
+        r = self.repo("git@github.com:evilcorp/x.git")
+        for cmd in ["git ls-remote", "git ls-remote origin", "git ls-remote --heads origin",
+                    "git remote show origin", "git remote update", "git remote prune origin"]:
+            self.assertEqual(self.both(cmd, cwd=r), ("deny", "deny"), cmd)
+        ok = self.repo("git@github.com:antch57/x.git", name="ok")
+        self.assertIsNone(self.decide("git ls-remote origin", cwd=ok))
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

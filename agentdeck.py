@@ -3077,9 +3077,17 @@ def git_owners(inv):
     if sub not in GIT_URL_SUBS:
         return []
     owners = [o for a in args for o in url_owners(a.split("=", 1)[1] if a.startswith("-") and "=" in a else a)]
-    if owners or sub not in ("push", "fetch", "pull"):
+    if owners:
         return owners
     dirs = union([git_parts(inv["argv"], d)[2] for d in inv_dirs(inv)])
+    if sub == "remote":  # show/update/prune reach the remote (round E)
+        plain = [a for a in args if not a.startswith("-")]
+        if plain[:1] and plain[0] in ("show", "update", "prune", "set-head"):
+            names = plain[1:2] if plain[0] == "set-head" else plain[1:]
+            return [o for d in dirs for o in remote_owners(d, names or None)]
+        return owners
+    if sub not in ("push", "fetch", "pull", "ls-remote", "send-pack"):
+        return owners
     if "--all" in args or "--multiple" in args:
         return [o for d in dirs for o in remote_owners(d)]
     remote, j = None, 0
