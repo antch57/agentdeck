@@ -55,6 +55,7 @@ import threading
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 # ---------- paths and config ----------
@@ -3121,7 +3122,16 @@ def inv_owners(inv):
 
 
 def text_owners(text):
-    """Every owner the text names in a GitHub URL or slug form (the always-on scan, C2)."""
+    """Every owner the text names in a GitHub URL or slug form (the always-on scan, C2), also after
+    percent-decoding, since GitHub decodes `evil%63orp` (round E)."""
+    if "%" in text:
+        decoded = urllib.parse.unquote(text)
+        if decoded != text:
+            return _text_owners(text) + _text_owners(decoded)
+    return _text_owners(text)
+
+
+def _text_owners(text):
     owners = [a or b for a, b in GITHUB_URL_OWNER.findall(text)] + TEXT_OWNER.findall(text)
     owners += BREW_TAP_OWNER.findall(text)
     owners += [repo_spec_owner(s) for s in TEXT_REPO_SPEC.findall(text)]
@@ -4602,6 +4612,7 @@ def guard_limit_output(client, tool, inp, aid, why):
     configured blocked owner named in the text is denied, a sub-agent is denied, the head is asked.
     Only substring checks run, so it is quick at any size."""
     cmd = str((inp or {}).get("command") or "").lower() if isinstance(inp, dict) else ""
+    cmd += " " + urllib.parse.unquote(cmd) if "%" in cmd else ""
     try:
         names = blocked_owner_names(client)[0]
     except Exception:

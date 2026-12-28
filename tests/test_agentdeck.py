@@ -3966,6 +3966,14 @@ class GuardRoundETest(Base):
         ok = self.repo("git@github.com:antch57/x.git", name="ok")
         self.assertIsNone(self.decide("git ls-remote origin", cwd=ok))
 
+    # -- M1: percent-encoded owners
+
+    def test_percent_encoded_owners_are_decoded(self):
+        self.block(["evilcorp"], self.global_config)
+        for cmd in ["gh api repos/evil%63orp/x", "git clone https://github.com/%65vilcorp/x",
+                    "curl -s https://api.github.com/repos/%65vilcorp/x", "git ls-remote https://github.com/evil%63orp/x"]:
+            self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
