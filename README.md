@@ -370,6 +370,14 @@ Unix user as the agents, so:
   `diff.external`, `core.pager`) are not read. Expect more of this class.
 - Outside AgentDeck (no client matched), any command over 16 000 characters
   asks the head.
+- A shell fed run-time text on stdin (`echo $P | sh`, `curl $U | sh`,
+  `bash -s <<< "$X"`) gets the raw-text rules only, with no extra doubt.
+- Some false asks remain: a `$VAR/path` program word in a command the parser
+  can't read, and sed `a\`/`i\`/`c\` text or a trailing `# w x` comment read
+  as a write.
+- In short: a determined agent can get past the guard. It is a seatbelt for
+  honest mistakes; credentials and a read-only settings file are the real
+  control.
 
 The real controls are credentials and the harness's permission prompt. The
 GitHub tokens and SSH keys on the machine must have no access to the accounts
