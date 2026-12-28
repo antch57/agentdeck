@@ -274,8 +274,9 @@ sub-agents and asked of the head, and so is a command nested too deep to
 parse. Forms the parser does not model (arrays, a subshell in a loop, `=~`
 patterns, process substitution, `case`, functions) are matched by the raw-text
 rules only (`coproc` is read like `time` or `nohup`: the command after it is
-checked); they are denied or asked only when an expansion sits
-where a program name goes. A shell or interpreter reading its code from stdin
+checked); in those, an expansion where a program name goes, in a git or `gh`
+subcommand slot (`git $X status`), or as the command of a wrapper (`eval "$X"`,
+`sudo $P`, `bash -c "$X"`) is still denied to sub-agents and asked of the head. A shell or interpreter reading its code from stdin
 (`python3 - <<EOF`, `| bash`) gets the raw-text rules over the whole command,
 heredoc body included. Program names are matched in lower case.
 Commands over 16 000 characters or 100 `cd` steps are not modelled at all: a

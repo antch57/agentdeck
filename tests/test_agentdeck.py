@@ -4219,6 +4219,21 @@ class GuardRoundE2Test(Base):
         for cmd in ["git difftool -y HEAD~1", "git fetch --all", "git grep -n foo"]:
             self.assertEqual(self.both(cmd), (None, None), cmd)
 
+    # -- 11: golf: run-time subcommands and wrapper arguments after an unmodelled form
+
+    def test_runtime_words_after_an_unmodelled_form_stay_doubtful(self):
+        for cmd in ["x=(1 2); git $X status", "case a in a) git $X status;; esac",
+                    "f() { git $X status; }", "cat < <(ls); git $X status",
+                    "x=(1 2); git -C /tmp $X status", "x=(1 2); gh $X list"]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        for wrapped in ['eval "$X"', 'bash -c "$X"', "sh -c $X", "env $P", "sudo $P", "xargs $P",
+                        "command $P", "timeout 5 $P", "nohup $P", "exec $P", "nice $P", "builtin $P"]:
+            cmd = "x=(1 2); " + wrapped
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        for cmd in ["x=(1 2); git status $X", "x=(1 2); git log -n $N", "x=(1 2); echo $X",
+                    "x=(1 2); env FOO=1 ls"]:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
+
     # -- 5: the active settings are not another settings file
 
     def test_launch_with_the_active_settings_does_not_ask(self):

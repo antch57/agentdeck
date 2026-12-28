@@ -3677,8 +3677,14 @@ BASH_RULES = [
 UNRESOLVED_PROGRAM = "a program word the guard cannot resolve may run git, gh or another guarded tool"
 UNPARSED = "a command nested too deep for the guard to parse"
 # An expansion where a program word goes, in a command the parser cannot read (task 1.11).
-CMD_POS_EXPANSION = re.compile(r"(?:^|[;&|({\n]|\)\s|\b(?:do|then|else|time|exec|coproc|!)\s)\s*"
-                               r"(?:[A-Za-z_]\w*=\S*\s+)*[\"']?(?:\$|`)")
+CMD_POS = r"(?:^|[;&|({\n]|\)\s|\b(?:do|then|else|time|exec|coproc|!)\s)\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+CMD_POS_EXPANSION = re.compile(CMD_POS + r"[\"']?(?:\$|`)")
+# The same doubt the parser raises, for the text fallback (task 1.12): a git or gh subcommand only
+# known at run time, a wrapper whose command is an expansion, and `sh -c "$X"`.
+TEXT_SUB_EXPANSION = re.compile(CMD_POS + r"(?:\S*/)?(?:git|gh)\s+(?:-[Cc]\s+\S+\s+|-\S+\s+)*[\"']?[$`]")
+TEXT_WRAPPER_EXPANSION = re.compile(
+    CMD_POS + r"(?:\S*/)?(?:(?:eval|exec|xargs|env|sudo|command|nohup|timeout|nice|time|builtin|coproc)"
+    r"(?:\s+(?:-\S+|\d+[smhd]?|[A-Za-z_]\w*=\S*))*|(?:ba|z|da|k)?sh\s+(?:-\S+\s+)*-\w*c)\s+[\"']?[$`]")
 OVER_CAP = "a command too long or with too many cd steps for the guard to model"
 
 
@@ -3711,7 +3717,8 @@ def unparsed_reason(cmd, cwd=None):
         # where a program word goes is, and the text rules have already run over the whole command.
         if "nested too deep" in str(exc):
             return UNPARSED
-        return UNRESOLVED_PROGRAM if CMD_POS_EXPANSION.search(cmd) else None
+        doubt = (CMD_POS_EXPANSION, TEXT_SUB_EXPANSION, TEXT_WRAPPER_EXPANSION)
+        return UNRESOLVED_PROGRAM if any(r.search(cmd) for r in doubt) else None
     for inv in invs:
         w = inv["argv"][0] if inv["argv"] else ""
         if w and (UNRESOLVED_WORD.search(w) or "{" in w) and hidden_program(w):
