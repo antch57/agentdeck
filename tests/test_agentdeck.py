@@ -1042,7 +1042,7 @@ class NewClientTest(Base):
 
     def test_copilot_groups_run_on_their_configured_models(self):
         _, agents = self.copilot_agents()
-        self.assertIn('model: "claude-opus-5.5"', (agents / "agentdeck-build.agent.md").read_text())
+        self.assertIn('model: "claude-opus-5.5"', (agents / "agentdeck-design.agent.md").read_text())
         self.assertIn('model: "claude-sonnet-5.5"', (agents / "agentdeck-research.agent.md").read_text())
         self.assertNotIn("model:", (agents / "agentdeck.agent.md").read_text().split("---")[1])
 
@@ -2064,9 +2064,9 @@ class SetupTest(Base):
 
     def test_every_group_runs_on_its_expected_model(self):
         expected = {"design": "opus", "review": "opus", "security": "opus",
-                    "build": "opus", "qa": "sonnet", "integrations": "sonnet",
-                    "triage": "sonnet", "research": "sonnet",
-                    "documentation": "sonnet", "release": "sonnet"}
+                    "build": "sonnet", "qa": "sonnet", "integrations": "sonnet",
+                    "triage": "haiku", "research": "sonnet",
+                    "documentation": "haiku", "release": "sonnet"}
         self.assertEqual(set(expected), set(agentdeck.TEAMS))
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertEqual({role: agent.get("model") for role, agent in agents.items()}, expected)
