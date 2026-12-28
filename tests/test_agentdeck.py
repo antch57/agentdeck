@@ -1044,6 +1044,7 @@ class NewClientTest(Base):
         _, agents = self.copilot_agents()
         self.assertIn('model: "claude-opus-5.5"', (agents / "agentdeck-design.agent.md").read_text())
         self.assertIn('model: "claude-sonnet-5.5"', (agents / "agentdeck-research.agent.md").read_text())
+        self.assertIn('model: "claude-haiku-5.5"', (agents / "agentdeck-triage.agent.md").read_text())
         self.assertNotIn("model:", (agents / "agentdeck.agent.md").read_text().split("---")[1])
 
     def test_copilot_model_names_map_from_claude_aliases(self):

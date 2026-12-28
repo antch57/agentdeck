@@ -300,7 +300,7 @@ BUILTIN_DEFAULTS = {
         "orchestrator": "sonnet", "subagents": "sonnet",
         "design": "opus", "build": "sonnet", "review": "opus", "security": "opus",
         "research": "sonnet", "qa": "sonnet", "integrations": "sonnet",
-        # Haiku only where the output is cheap to check and the context is small.
+        # Haiku only where the output is cheap to check.
         "triage": "haiku", "documentation": "sonnet", "release": "haiku",
     },
     # The session runs with every installed plugin off unless a settings file

@@ -118,7 +118,7 @@ files. Paths may use `~`. An open window keeps the flags it was launched with:
 `agentdeck update` and its panes reuse them.
 
 ```sh
-agentdeck acme --model build=sonnet --no-autopilot
+agentdeck acme --model build=opus --no-autopilot
 agentdeck acme --config ~/alt/agentdeck.settings.json --workspaces ~/alt/clients
 python3 agentdeck.py --quiet-minutes 5 config acme
 ```
@@ -228,7 +228,7 @@ empty `models`, `plugins` and `skills`:
 
 ```json
 {
-  "models": { "build": "sonnet", "research": "haiku" },
+  "models": { "build": "opus", "research": "haiku" },
   "plugins": { "code-review@claude-plugins-official": true },
   "skills": { "pdf": "off" }
 }
