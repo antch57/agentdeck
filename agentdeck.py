@@ -2495,8 +2495,11 @@ def first_arg(args):
     return next((a for a in args if not a.startswith("-")), None)
 
 
+PUSH_SUBS = ("push", "send-pack")
+
+
 def rule_git_push(inv):
-    return inv_prog(inv) == "git" and git_parts(inv["argv"])[0] == "push"
+    return inv_prog(inv) == "git" and git_parts(inv["argv"])[0] in PUSH_SUBS
 
 
 # git's own commands: an alias never shadows one of these, so only other words are looked up.
@@ -2822,7 +2825,7 @@ def local_push(inv, invs):
     if inv["env"]:
         return False
     argv, cwd, i = inv["argv"], inv["cwd"], 1
-    while i < len(argv) and argv[i] != "push":
+    while i < len(argv) and argv[i] not in PUSH_SUBS:
         if argv[i] == "-C" and i + 1 < len(argv):
             cwd = shell_dir(cwd, argv[i + 1])
             i += 2

@@ -3945,6 +3945,16 @@ class GuardRoundETest(Base):
             if cmd.startswith("git"):   # the text rules already name the other one
                 self.assertEqual(agentdeck.bash_reason(cmd), agentdeck.UNRESOLVED_PROGRAM, cmd)
 
+    # -- I2: send-pack is a push
+
+    def test_send_pack_is_a_push_unless_local(self):
+        r = self.repo("git@github.com:antch57/x.git")
+        self.assertEqual(self.decide("git send-pack origin main", agent="a1", cwd=r), "deny")
+        self.assertEqual(self.decide("git send-pack git@github.com:antch57/x.git main", cwd=r), "ask")
+        bare = self.root / "bare.git"
+        self.git("init", "-q", "--bare", str(bare))
+        self.assertNotEqual(self.decide("git send-pack %s main" % bare, agent="a1", cwd=r), "deny")
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
