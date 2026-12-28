@@ -5062,6 +5062,97 @@ class UsagePaneTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
 
 
+class UpdateSourceStepTest(unittest.TestCase):
+    """bin/update step 1 fetches and merges only AgentDeck's own checkout, never an outer repo."""
+
+    BREW = "brew upgrade antch57/tap/agentdeck"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com",
+                        GIT_CEILING_DIRECTORIES=str(self.root))
+        text = (HERE.parent / "bin" / "update").read_text()
+        self.block = re.search(r"\n(# 1\. AgentDeck source.*?\nfi)\n", text, re.S).group(1)
+
+    def git(self, cwd, *args):
+        p = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def repo_behind_origin(self, name):
+        """A clone of a bare origin whose main is one commit ahead of it; returns (clone, origin head)."""
+        origin = self.root / (name + "-origin.git")
+        self.git(self.root, "init", "--quiet", "--bare", "-b", "main", str(origin))
+        clone = self.root / name
+        self.git(self.root, "clone", "--quiet", str(origin), str(clone))
+        (clone / "file.txt").write_text("one\n")
+        (clone / ".gitignore").write_text("Cellar/\n")
+        self.git(clone, "add", "-A")
+        self.git(clone, "commit", "--quiet", "-m", "one")
+        self.git(clone, "push", "--quiet", "origin", "main")
+        other = self.root / (name + "-other")
+        self.git(self.root, "clone", "--quiet", str(origin), str(other))
+        (other / "file.txt").write_text("two\n")
+        self.git(other, "commit", "--quiet", "-am", "two")
+        self.git(other, "push", "--quiet", "origin", "main")
+        return clone, self.git(other, "rev-parse", "HEAD")
+
+    def run_step(self, home_dir):
+        script = ('say() { echo "  $*"; }\n'
+                  'fail() { echo "update stopped: $*"; exit 1; }\n'
+                  'HOME_DIR=%s\n' % shlex.quote(str(home_dir)) + self.block + "\n")
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=self.env)
+
+    def assert_skipped(self, p):
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("update stopped", p.stdout)
+        lines = [line for line in p.stdout.splitlines() if line.strip().startswith("source:")]
+        self.assertEqual(len(lines), 1, p.stdout)
+        self.assertIn(self.BREW, lines[0])
+
+    def test_keg_inside_outer_repo_is_skipped_and_untouched(self):
+        outer, _ahead = self.repo_behind_origin("homebrew")
+        keg = outer / "Cellar" / "agentdeck" / "0.8.0" / "libexec"
+        keg.mkdir(parents=True)
+        fetch_head = outer / ".git" / "FETCH_HEAD"
+
+        def snapshot():
+            return (self.git(outer, "rev-parse", "HEAD"),
+                    self.git(outer, "for-each-ref", "refs/remotes/origin/"),
+                    fetch_head.read_bytes() if fetch_head.exists() else None)
+
+        before = snapshot()
+        p = self.run_step(keg)
+        self.assertEqual(snapshot(), before, p.stdout + p.stderr)
+        self.assert_skipped(p)
+
+    def test_folder_without_git_is_skipped(self):
+        plain = self.root / "plain" / "libexec"
+        plain.mkdir(parents=True)
+        self.assert_skipped(self.run_step(plain))
+
+    def test_clean_checkout_behind_origin_fast_forwards(self):
+        clone, ahead = self.repo_behind_origin("src")
+        p = self.run_step(clone)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), ahead)
+        self.assertIn("source: updated to " + self.git(clone, "rev-parse", "--short", ahead), p.stdout)
+
+    def test_checkout_with_local_changes_is_left_alone(self):
+        clone, _ahead = self.repo_behind_origin("dirty")
+        head = self.git(clone, "rev-parse", "HEAD")
+        (clone / "file.txt").write_text("local work\n")
+        p = self.run_step(clone)
+        self.assertEqual(self.git(clone, "rev-parse", "HEAD"), head)
+        self.assertEqual((clone / "file.txt").read_text(), "local work\n")
+        self.assertIn("source: local changes detected; skipped automatic source update", p.stdout)
+
+
 class LauncherNoSessionTest(Base):
     """bin/agentdeck fresh/restart must start the session when no tmux session or server exists."""
 
