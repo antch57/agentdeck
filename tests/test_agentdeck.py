@@ -3974,6 +3974,19 @@ class GuardRoundETest(Base):
                     "curl -s https://api.github.com/repos/%65vilcorp/x", "git ls-remote https://github.com/evil%63orp/x"]:
             self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
 
+    # -- M2: relaunching AgentDeck with another settings file or home
+
+    def test_head_is_asked_to_relaunch_with_other_settings(self):
+        other = self.root / "empty.json"
+        for cmd in ["agentdeck acme restart --config %s" % other, "agentdeck acme --home /tmp/h",
+                    "python3 %s/agentdeck.py --workspaces /tmp/w launch-head acme p.md" % self.ad,
+                    "agentdeck acme fresh --workspace=/tmp/x", "agentdeck --config=%s acme" % other]:
+            self.assertEqual(self.decide(cmd, cwd=self.root), "ask", cmd)
+        # The active flags themselves (the head's own {agentdeck} commands) are fine.
+        same = "python3 %s/agentdeck.py%s feedback acme a b c" % (self.ad, self.tail)
+        self.assertIsNone(self.decide(same, cwd=self.root))
+        self.assertIsNone(self.decide("agentdeck acme restart", cwd=self.root))
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

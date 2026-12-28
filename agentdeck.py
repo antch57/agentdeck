@@ -3783,6 +3783,37 @@ HEAD_ASKS = [
 ]
 
 
+RELAUNCH_KEYS = ("config", "home", "workspace", "workspaces")
+RELAUNCH = ("running AgentDeck with another settings file, home or workspace (it changes which blocked owners "
+            "and settings apply)")
+RELAUNCH_TEXT = re.compile(r"agentdeck(?:\.py)?\b[^\n;&|]*\s--(?:config|home|workspaces?)\b")
+
+
+def relaunch_reason(cmd, shell_parser=True, cwd=None):
+    """An AgentDeck command that sets --config, --home, --workspace or --workspaces to something
+    other than the active value (round E): that window's hooks would read other settings, so a
+    blocked_owners list could drop out. The head is asked; sub-agents may not run it at all."""
+    def differs(key, value):
+        active = CLI["values"].get(key)
+        return not active or not value or expand(value) != expand(active)
+    if not shell_parser:
+        return RELAUNCH if RELAUNCH_TEXT.search(cmd) else None
+    try:
+        invs = parse_command(cmd, cwd)
+    except ShellParseError:
+        return RELAUNCH if RELAUNCH_TEXT.search(cmd) else None
+    for inv in invs:
+        if inv_prog(inv) != "agentdeck" and agentdeck_cli_call(inv) is None:
+            continue
+        words = inv["argv"][1:]
+        for i, w in enumerate(words):
+            name, eq, val = w.partition("=")
+            if name.startswith("--") and name[2:] in RELAUNCH_KEYS:
+                if differs(name[2:], val if eq else (words[i + 1] if i + 1 < len(words) else "")):
+                    return RELAUNCH
+    return None
+
+
 def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True, cwd=None):
     """Outward or hard-to-undo actions by the user require confirmation, whatever the
     permission mode. The subagent rules decide what they would be; the head may do them, with a yes."""
@@ -3795,6 +3826,9 @@ def head_needs_yes(tool, inp, allowed_prefixes, ws, shell_parser=True, cwd=None)
         for pat, why in HEAD_ASKS:
             if re.search(pat, inp.get("command", "")):
                 return why
+        why = relaunch_reason(inp.get("command", "") or "", shell_parser, cwd)
+        if why:
+            return why
     if tool == "Bash" or tool.startswith("mcp__"):
         return guard(tool, inp, True, allowed_prefixes, ws, shell_parser, cwd)
     return None
