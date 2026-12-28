@@ -295,11 +295,13 @@ BUILTIN_DEFAULTS = {
     # GitHub owners (accounts or orgs) the guard denies outright, for everyone. Case-insensitive.
     "blocked_owners": [],
     "models": {
-        # The orchestrator mostly coordinates; judgment-heavy groups get opus.
+        # The orchestrator mostly coordinates; the planning and judgment groups
+        # get opus. Build runs on sonnet: a well-specified task does not need opus.
         "orchestrator": "sonnet", "subagents": "sonnet",
-        "design": "opus", "build": "opus", "review": "opus", "security": "opus",
+        "design": "opus", "build": "sonnet", "review": "opus", "security": "opus",
         "research": "sonnet", "qa": "sonnet", "integrations": "sonnet",
-        "triage": "sonnet", "documentation": "sonnet", "release": "sonnet",
+        # Haiku only where the output is cheap to check.
+        "triage": "haiku", "documentation": "sonnet", "release": "haiku",
     },
     # The session runs with every installed plugin off unless a settings file
     # turns one on. The subagent plugins stay off too: the groups read their

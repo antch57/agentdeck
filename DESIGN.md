@@ -557,11 +557,17 @@ code line together.
   one role while a workspace overrides another. Files hold only overrides,
   so better built-in defaults reach existing clients. `agentdeck.py config
   <client>` shows each value and its source file.
-- Default models: opus for design, build, review, security; sonnet for the
+- Default models: opus for design, review, security; sonnet for the
   orchestrator (`claude --model`), built-in subagents
-  (CLAUDE_CODE_SUBAGENT_MODEL), research, qa, integrations, triage,
-  documentation, release. Research was haiku; it feeds design decisions, so
-  wrong facts cost more than the tokens saved.
+  (CLAUDE_CODE_SUBAGENT_MODEL), build, research, qa, integrations,
+  documentation; haiku for triage and release. Research was haiku; it feeds
+  design decisions, so wrong facts cost more than the tokens saved.
+  Update 2026-12-28 (token cost): build moved from opus to sonnet on the idea
+  that a well-specified task needs no opus (spec and design carry the
+  reasoning; revisit for a very large repo). Triage and release moved to
+  haiku, where output is cheap to check; documentation stays sonnet.
+  Security stays opus on purpose: a missed vulnerability costs more than the
+  tokens.
 - Plugins default to all off (`"*": false`) in the head agent's session.
   Superpowers is a `subagent_plugins` entry: kept off in the session (its
   SessionStart hook would push the orchestrator to load skills before

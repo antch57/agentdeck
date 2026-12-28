@@ -80,10 +80,11 @@ normally. `agentdeck --help` prints the same list.
 | `allow_card_hours` | none | file only | Hours before an ALLOW card expires (planned; not read yet) | `24` |
 <!-- settings-table:end -->
 
-Default models: **opus** where judgment is the job (design, build, review,
+Default models: **opus** where judgment is the job (design, review,
 security); **sonnet** for the orchestrator, which mostly coordinates, for
-built-in subagents, and for research, qa, integrations, triage,
-documentation and release. A model is an alias (`opus`, `sonnet`, `haiku`) or
+built-in subagents, and for build, research, qa, integrations and
+documentation; **haiku** for triage and release, where output is cheap to
+check. A model is an alias (`opus`, `sonnet`, `haiku`) or
 a full model id; `"default"` leaves the choice to the harness. On Copilot the
 aliases become Copilot's ids (`sonnet` → `claude-sonnet-5.5`); the
 orchestrator goes in with `--model` and each group's model in its agent
@@ -117,7 +118,7 @@ files. Paths may use `~`. An open window keeps the flags it was launched with:
 `agentdeck update` and its panes reuse them.
 
 ```sh
-agentdeck acme --model build=sonnet --no-autopilot
+agentdeck acme --model build=opus --no-autopilot
 agentdeck acme --config ~/alt/agentdeck.settings.json --workspaces ~/alt/clients
 python3 agentdeck.py --quiet-minutes 5 config acme
 ```
@@ -227,7 +228,7 @@ empty `models`, `plugins` and `skills`:
 
 ```json
 {
-  "models": { "build": "sonnet", "research": "haiku" },
+  "models": { "build": "opus", "research": "haiku" },
   "plugins": { "code-review@claude-plugins-official": true },
   "skills": { "pdf": "off" }
 }

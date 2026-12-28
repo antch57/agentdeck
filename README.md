@@ -62,7 +62,7 @@ python3 agentdeck.py config <client>   # from a clone: every setting's value and
 ```
 
 Settings are flags or keys in an `agentdeck.settings.json` file, never
-environment variables: `agentdeck acme --model build=sonnet` for one run, or a
+environment variables: `agentdeck acme --model build=opus` for one run, or a
 file for good. The `agentdeck` launcher does not route `config`: on a Homebrew
 install run `python3 /opt/homebrew/opt/agentdeck/libexec/agentdeck.py config <client>`.
 A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([guard](docs/guard.md)). If `agentdeck` is not found, add `~/bin` to your `PATH`.
