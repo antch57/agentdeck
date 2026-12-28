@@ -2,20 +2,20 @@
 
 ## Purpose
 
-How AgentDeck generates and repairs the hooks and permission rules in a client's Claude Code settings.
+How AgentDeck generates the hooks and permission rules in a client's Claude Code launch settings, and keeps its script paths stable across Homebrew upgrades.
 
 ## Requirements
 
 ### Requirement: Generated Claude hooks use Claude Code's format
 
-`profile_hooks(client)` MUST return the AgentDeck hooks in Claude Code's nested format: each event maps to a list of matcher groups, each group has a `hooks` array of `{"type": "command", "command": ..., "timeout": 10}` entries, and no entry uses `timeoutSec` or carries `command` at the group level.
+`profile_hooks(client)` MUST return the AgentDeck hooks in Claude Code's nested format: each event maps to a list of matcher groups, each group has a `hooks` array of `{"type": "command", "command": ..., "timeout": 10}` entries, and no entry uses `timeoutSec` or carries `command` at the group level. The command MUST be `python3 <agentdeck_command()> hook <client>`, where `agentdeck_command()` is the shell-quoted script path followed by the active settings flags.
 
 #### Scenario: All six events are nested
 
 - **GIVEN** a client `acme`
 - **WHEN** `profile_hooks("acme")` is called
 - **THEN** it has the keys `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `SessionStart` and `UserPromptSubmit`
-- **AND** every group in every event has a `hooks` list whose entries have `type` `command`, the command `python3 <agentdeck.py> hook acme` and `timeout` 10
+- **AND** every group in every event has a `hooks` list whose entries have `type` `command`, the command `python3 <agentdeck_command()> hook acme` and `timeout` 10
 - **AND** no group or entry contains `timeoutSec`, and no group contains `command`.
 
 #### Scenario: Matchers are kept on the group
@@ -26,11 +26,17 @@ How AgentDeck generates and repairs the hooks and permission rules in a client's
 - **AND** the `PostToolUse` group has `matcher` `Agent|Task`
 - **AND** the groups of the other four events have no `matcher`.
 
-#### Scenario: A new Claude profile writes the nested format
+#### Scenario: The hook command carries the active flags
+
+- **GIVEN** settings flags `--harness copilot --personality "two words"` are active
+- **WHEN** `profile_hooks("acme")` is called
+- **THEN** the command is `python3 <agentdeck.py> --harness copilot --personality 'two words' hook acme`, each word shell-quoted.
+
+#### Scenario: A new Claude profile stores no AgentDeck paths
 
 - **GIVEN** the global harness is `claude` and client `foobar` has no profile
 - **WHEN** `init_client("foobar")` runs
-- **THEN** `clients/foobar/.claude/settings.json` has `hooks` equal to `profile_hooks("foobar")`.
+- **THEN** `clients/foobar/.claude/settings.json` has no `hooks` key and does not contain `agentdeck.py`.
 
 ### Requirement: New Claude profiles omit Write permission rules
 
@@ -54,68 +60,29 @@ The Copilot hook file written by `install_copilot_hooks()` MUST keep the `{"vers
 - **THEN** the written file has `version` 1
 - **AND** each event entry has `type`, `command` and `timeoutSec` at the top level and no `hooks` key.
 
-### Requirement: Existing flat Claude hooks are repaired without losing edits
+### Requirement: AgentDeck hooks and command rule are regenerated at every Claude launch
 
-AgentDeck MUST convert flat hook entries in an existing client's `.claude/settings.json` to the nested format, leave every other key and every already-nested entry unchanged, keep a backup of the original, and do nothing when the file needs no repair or cannot be read safely.
+`launch_settings(client)` MUST build the settings file passed with `--settings` from the client's `.claude/settings.json` (or an empty object when it is missing), drop every hook group whose command runs `agentdeck.py ... hook` and every `Bash(python3 <...>agentdeck.py *)` rule, then append `profile_hooks(client)` per event and `Bash(python3 <agentdeck_script()> *)`. Every other hook group, rule and key MUST be kept. The stored client file is not rewritten.
 
-#### Scenario: Flat hooks are converted and other keys kept
+#### Scenario: Stale AgentDeck hooks and rule are replaced and others kept
 
-- **GIVEN** a client settings file with flat hooks (as generated before this change), a custom `permissions.allow` entry `Bash(make *)` and a custom env var `FOO=1`
-- **WHEN** `repair_claude_settings(client)` runs
-- **THEN** it returns True
-- **AND** the file's `hooks` are in the nested format, with `timeoutSec` renamed to `timeout` and each entry's `matcher` moved to its group
-- **AND** `permissions`, `env`, `enabledPlugins` and every other key equal their values before the repair
-- **AND** `settings.json.bak` holds the original bytes.
+- **GIVEN** a client settings file whose `PreToolUse` holds an AgentDeck group naming `/old/worktree/agentdeck.py` and a user group `{"matcher": "Bash", ...}`, a user `Stop` hook, and `permissions.allow` of `Bash(python3 /old/worktree/agentdeck.py *)` and `Bash(make *)`
+- **WHEN** `launch_settings("acme")` runs
+- **THEN** the output contains no `/old/worktree`
+- **AND** `PreToolUse` is the user group followed by `profile_hooks("acme")["PreToolUse"]`, and `Stop` is unchanged
+- **AND** `permissions.allow` is `Bash(make *)` followed by `Bash(python3 <agentdeck_script()> *)`.
 
-#### Scenario: Mixed hooks convert only the flat entries
-
-- **GIVEN** a settings file whose `PreToolUse` holds one nested user-defined group and one flat AgentDeck entry
-- **WHEN** the repair runs
-- **THEN** the nested group is unchanged and in its original position
-- **AND** the flat entry is converted in its original position.
-
-#### Scenario: Repair is idempotent
-
-- **GIVEN** a settings file that is already in the nested format (for example the reference `clients/agentdeck/.claude/settings.json` shape)
-- **WHEN** the repair runs
-- **THEN** it returns False
-- **AND** the file's bytes and modification time are unchanged and no backup is written.
-
-#### Scenario: Unreadable settings are left alone
-
-- **GIVEN** a settings file that is not valid JSON
-- **WHEN** the repair runs
-- **THEN** it returns False without raising
-- **AND** the file is unchanged, no backup is written, and one warning naming the file is printed to stderr.
-
-#### Scenario: Missing settings are ignored
+#### Scenario: Hooks exist without stored settings
 
 - **GIVEN** a client with no `.claude/settings.json`
-- **WHEN** the repair runs
-- **THEN** it returns False and creates no file.
+- **WHEN** `launch_settings("acme")` runs
+- **THEN** its `hooks` equal `profile_hooks("acme")`.
 
-### Requirement: Repair runs at Claude launch and on init
+#### Scenario: Launch is idempotent
 
-`launch_head()` MUST run the repair before building the Claude command when the client's harness is `claude`, and `init_client()` MUST run it when the Claude settings file already exists. Neither runs it for other harnesses.
-
-#### Scenario: Launch repairs before exec
-
-- **GIVEN** a Claude client whose settings file has flat hooks, with `os.execvp` and `os.chdir` mocked
-- **WHEN** `launch_head(client, prompt_file)` runs
-- **THEN** the settings file is in the nested format before `os.execvp` is called
-- **AND** the `--settings` argument passed to `execvp` names that file.
-
-#### Scenario: Init repairs an existing file
-
-- **GIVEN** the global harness is `claude` and an existing client settings file with flat hooks
-- **WHEN** `init_client(client)` runs
-- **THEN** the file's hooks are in the nested format and its other keys are unchanged.
-
-#### Scenario: Copilot launch does not touch Claude settings
-
-- **GIVEN** a client whose harness is `copilot` and whose `.claude/settings.json` has flat hooks, with `os.execvp` mocked
-- **WHEN** `launch_head(client, prompt_file)` runs
-- **THEN** the `.claude/settings.json` bytes are unchanged.
+- **GIVEN** a client settings file equal to a previous `launch_settings` output
+- **WHEN** `launch_settings("acme")` runs again
+- **THEN** the output is unchanged, with one AgentDeck group per event.
 
 ### Requirement: Fresh and restart launch when nothing is running
 
@@ -136,7 +103,7 @@ AgentDeck MUST convert flat hook entries in an existing client's `.claude/settin
 
 ### Requirement: Generated paths survive a Homebrew upgrade
 
-When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<version>/<rest>` and `<prefix>/opt/agentdeck/<rest>` resolves to the same file, every script path AgentDeck writes into hook files, permissions and prompts MUST use the `opt` path. Otherwise the resolved path MUST be used unchanged.
+When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<version>/<rest>` and `<prefix>/opt/agentdeck/<rest>` resolves to the same file, every script path AgentDeck writes into hook files, launch settings, permissions and prompts MUST use the `opt` path. Launch-time files are rewritten at every launch, so none keeps a stale versioned path. Otherwise the resolved path MUST be used unchanged.
 
 #### Scenario: Cellar path maps to opt
 
@@ -153,7 +120,7 @@ When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<v
 #### Scenario: Hooks, permission and prompts use the stable path
 
 - **GIVEN** `agentdeck_script()` returns a stable path different from the resolved script path (patched in the test)
-- **WHEN** `profile_hooks()`, `install_copilot_hooks()`, `init_client()` (Claude), `role_prompt()`, `agents_json()` and `ledger_context()` are produced
+- **WHEN** `profile_hooks()`, `install_copilot_hooks()`, `launch_settings()` (Claude), `role_prompt()`, `agents_json()` and `ledger_context()` are produced
 - **THEN** every command and the `Bash(python3 <path> *)` rule contain the stable path
 - **AND** none contains the resolved Cellar path.
 
@@ -163,35 +130,12 @@ When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<v
 - **WHEN** `edits_agentdeck("Bash", {"command": "python3 <stable path> board acme"})` and `edits_agentdeck("Edit", {"file_path": "<stable root>/agentdeck.py"})` are evaluated
 - **THEN** the first is False and the second is True.
 
-### Requirement: Stale versioned paths are repaired
-
-The Claude settings repair MUST rewrite every versioned `.../Cellar/agentdeck/<version>/libexec/agentdeck.py` in hook commands and `permissions.allow` entries to the current stable path, and AgentDeck MUST do the same for the global Copilot hook file at launch. Nothing else in either file changes.
-
-#### Scenario: Stale Claude hook and permission paths rewritten
-
-- **GIVEN** a nested-format Claude settings file whose hook commands and `Bash(python3 ... *)` rule name `/opt/homebrew/Cellar/agentdeck/0.2.1/libexec/agentdeck.py`, plus a user rule `Bash(make *)`, and a stable path that differs
-- **WHEN** `repair_claude_settings(client)` runs
-- **THEN** it returns True and every hook command and that rule name the stable path
-- **AND** `Bash(make *)`, all other keys and the hook structure are unchanged, and `settings.json.bak` holds the original bytes.
-
-#### Scenario: Current paths are left alone
-
-- **GIVEN** a nested-format settings file whose paths already equal the stable path
-- **WHEN** the repair runs
-- **THEN** it returns False and the file is not rewritten.
-
-#### Scenario: Global Copilot hook file repaired at launch
-
-- **GIVEN** a global Copilot home whose `hooks/agentdeck.json` commands name a versioned Cellar path, with `os.execvp` and `os.chdir` mocked
-- **WHEN** `launch_head(client, prompt_file)` runs for a Copilot client
-- **THEN** that file's commands name the stable path and its `version`, events and `timeoutSec` are unchanged.
-
 ### Requirement: Generated settings load in Claude Code
 
-A settings file produced by `init_client()` or by the repair MUST load in the real Claude Code CLI without a settings error.
+A settings file produced by `launch_settings()` MUST load in the real Claude Code CLI without a settings error.
 
 #### Scenario: Manual check with the claude CLI
 
-- **GIVEN** a settings file generated by `init_client()` for a scratch client, and a copy of a pre-change flat file after repair
-- **WHEN** `claude --settings <file> -p "reply with ok"` is run for each
+- **GIVEN** a settings file generated by `launch_settings()` for a scratch client created by `init_client()`
+- **WHEN** `claude --settings <file> -p "reply with ok"` is run
 - **THEN** the output contains no settings validation error (such as "Hook matcher 'hooks' must be an array of hook entries" or a "settings did not load" notice).

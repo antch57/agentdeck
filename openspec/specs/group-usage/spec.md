@@ -97,7 +97,7 @@ MUST show as `0%`.
 The dashboard MUST count subagents that started within the last 30 days by
 default. `--days N` (or `--days=N`) MUST change the window to N days, and
 `--days 0` MUST count all recorded runs. The header MUST read `last 1 day`
-for a one-day window and `last N days` otherwise. A non-numeric or negative `--days` value MUST exit
+for a one-day window, `all time` for `--days 0`, and `last N days` otherwise. A non-numeric or negative `--days` value MUST exit
 non-zero with a usage message.
 
 #### Scenario: Old runs fall outside the default window
@@ -105,7 +105,7 @@ non-zero with a usage message.
 - **GIVEN** a `build` run started 40 days ago and a `build` run started today
 - **WHEN** `agentdeck.py usage acme --once` runs
 - **THEN** `build` shows 1 run
-- **AND** with `--days 0` it shows 2 runs.
+- **AND** with `--days 0` the header reads `all time` and `build` shows 2 runs.
 
 #### Scenario: Equals form of the window
 
@@ -129,7 +129,7 @@ without it the pane MUST refresh like the board.
 
 #### Scenario: Row format
 
-- **GIVEN** `build` configured with `model: sonnet`, 1,200,000 tokens in 5 runs that used `claude-sonnet-4-5`, and 34% of the total
+- **GIVEN** the `models` setting maps `build` to `sonnet`, and `build` has 1,200,000 tokens in 5 runs that used `claude-sonnet-4-5`, and 34% of the total
 - **WHEN** `agentdeck.py usage acme --once` runs
 - **THEN** the `build` row starts with `build · sonnet · 34%` and contains `1.2M tokens` and `5 runs`.
 
@@ -147,28 +147,29 @@ without it the pane MUST refresh like the board.
 
 #### Scenario: Very narrow pane keeps the share
 
-- **GIVEN** a pane 36 columns wide (anything under 50 columns) and `documentation` configured with `model: haiku` holding 34% of the total
+- **GIVEN** a pane 36 columns wide (anything under 50 columns) and the `models` setting maps `documentation` to `haiku`, holding 34% of the total
 - **WHEN** the dashboard renders
 - **THEN** the `documentation` row starts with `documentation · 34% · haiku`, with no bar and no `(ran …)` note
 - **AND** no line is wider than 36 columns.
 
 ### Requirement: Model shown per group
 
-The model in a group's row MUST be the `model:` value from the group's
-`AGENT.md` frontmatter, or `inherit` when unset. The `other` row MUST show
+The model in a group's row MUST be the group's value in the client's
+resolved `models` setting (built-in defaults layered with its settings files
+and flags), or `inherit` when that value is `default`. The `other` row MUST show
 `mixed`. When the group's runs in the
 window mostly used a different model family, the row MUST add
 `(ran <family>)` after the configured model.
 
 #### Scenario: Configured and actual model differ
 
-- **GIVEN** `review` configured with `model: opus` whose runs used `claude-sonnet-4-5`
+- **GIVEN** the `models` setting maps `review` to `opus`, and its runs used `claude-sonnet-4-5`
 - **WHEN** the dashboard renders
 - **THEN** the `review` row starts with `review · opus (ran sonnet) ·`.
 
-#### Scenario: Group with no model configured
+#### Scenario: Group left to the harness default
 
-- **GIVEN** `triage` with no `model:` line in its `AGENT.md`
+- **GIVEN** the `models` setting maps `triage` to `default`
 - **WHEN** the dashboard renders
 - **THEN** the `triage` row starts with `triage · inherit ·`.
 

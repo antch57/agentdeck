@@ -42,9 +42,9 @@ The CLI MUST provide `agentdeck.py thread <client> list` using the existing ledg
 - **WHEN** the board is rendered
 - **THEN** it appears in the `OPEN THREADS` section with its existing ID, age, and ordering.
 
-### Requirement: Close threads without breaking compatibility
+### Requirement: Close threads
 
-The CLI MUST provide `agentdeck.py thread <client> close <id...>` with the existing ID normalization and close-event semantics, and MUST preserve the legacy `note`, `ledger`, and `close` commands as aliases.
+The CLI MUST provide `agentdeck.py thread <client> close <id...>` with the existing ID normalization and close-event semantics. `thread` is the only ledger command; there are no top-level `note`, `ledger` or `close` commands.
 
 #### Scenario: Close through the new workflow
 
@@ -54,15 +54,9 @@ The CLI MUST provide `agentdeck.py thread <client> close <id...>` with the exist
 - **AND** subsequent open-thread listings omit its text
 - **AND** the existing recently-closed board check behavior remains available.
 
-#### Scenario: Legacy commands remain usable
-
-- **GIVEN** an existing client profile and ledger
-- **WHEN** the user uses `agentdeck.py note`, `agentdeck.py ledger`, or `agentdeck.py close`
-- **THEN** the commands retain their current output and storage semantics.
-
 ### Requirement: Document the workflow
 
-The main CLI help and the head-agent ledger guidance MUST describe the save/list/close workflow and identify compatibility aliases.
+The main CLI help and the head-agent ledger guidance MUST describe the `thread` save/list/close workflow.
 
 #### Scenario: A new user can discover saving
 
