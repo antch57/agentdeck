@@ -3890,19 +3890,66 @@ RELAUNCH = ("running AgentDeck with another settings file, home or workspace (it
 RELAUNCH_TEXT = re.compile(r"agentdeck(?:\.py)?\b[^\n;&|]*\s--(?:config|home|workspaces?)\b")
 
 
+RELAUNCH_VALUE_TEXT = re.compile(r"--(config|home|workspaces?)(?:=|\s+)['\"]?([^\s'\";&|]*)")
+
+
+def active_location(key):
+    """The value AgentDeck uses now for a location key: its flag, else the effective default
+    (None for `workspace`, which depends on the client)."""
+    if CLI["values"].get(key):
+        return CLI["values"][key]
+    try:
+        if key == "config":
+            return str(config_path() or Path.home() / ".agentdeck" / SETTINGS_FILE)
+        if key == "home":
+            return str(profiles_home())
+        if key == "workspaces":
+            return workspaces_home()
+    except Exception:
+        return None
+    return None
+
+
+def other_location(key, value):
+    """Does a --config/--home/--workspace(s) value differ from the active one (task 1.11)?"""
+    active = active_location(key)
+    if not active or not value or UNRESOLVED_WORD.search(value):
+        return True
+    return os.path.realpath(expand(value)) != os.path.realpath(expand(active))
+
+
+def location_flags_differ(words):
+    """Any --config/--home/--workspace(s) word in an AgentDeck argv set to another value."""
+    for i, w in enumerate(words):
+        name, eq, val = w.partition("=")
+        if name.startswith("--") and name[2:] in RELAUNCH_KEYS:
+            if other_location(name[2:], val if eq else (words[i + 1] if i + 1 < len(words) else "")):
+                return True
+    return False
+
+
+def relaunch_text_reason(cmd):
+    """The text form, for commands the parser can't read: ask when an AgentDeck command names a
+    location flag with another value, or carries a word only known at run time."""
+    for m in re.finditer(r"agentdeck(?:\.py)?\b([^\n;&|]*)", cmd):
+        seg = m.group(1)
+        if any(other_location(k, v) for k, v in RELAUNCH_VALUE_TEXT.findall(seg)):
+            return RELAUNCH
+        if RELAUNCH_TEXT.search(m.group(0)) and re.search(r"[$`]", seg):
+            return RELAUNCH
+    return None
+
+
 def relaunch_reason(cmd, shell_parser=True, cwd=None):
     """An AgentDeck command that sets --config, --home, --workspace or --workspaces to something
     other than the active value (round E): that window's hooks would read other settings, so a
     blocked_owners list could drop out. The head is asked; sub-agents may not run it at all."""
-    def differs(key, value):
-        active = CLI["values"].get(key)
-        return not active or not value or expand(value) != expand(active)
     if not shell_parser:
-        return RELAUNCH if RELAUNCH_TEXT.search(cmd) else None
+        return relaunch_text_reason(cmd)
     try:
         invs = parse_command(cmd, cwd)
     except ShellParseError:
-        return RELAUNCH if RELAUNCH_TEXT.search(cmd) else None
+        return relaunch_text_reason(cmd)
     for inv in invs:
         call = agentdeck_cli_call(inv)
         if inv_prog(inv) != "agentdeck" and call is None:
@@ -3915,13 +3962,8 @@ def relaunch_reason(cmd, shell_parser=True, cwd=None):
         else:
             sub, rest = call
             unknown = [sub] + (rest if sub == "launch-head" else [])
-        if any(UNRESOLVED_WORD.search(w) for w in unknown):
+        if any(UNRESOLVED_WORD.search(w) for w in unknown) or location_flags_differ(words):
             return RELAUNCH
-        for i, w in enumerate(words):
-            name, eq, val = w.partition("=")
-            if name.startswith("--") and name[2:] in RELAUNCH_KEYS:
-                if differs(name[2:], val if eq else (words[i + 1] if i + 1 < len(words) else "")):
-                    return RELAUNCH
     return None
 
 
@@ -4796,6 +4838,8 @@ def agentdeck_cli_reason(cmd, shell_parser=True, cwd=None, state=None):
         return why % sub if sub else (forged if forges_yes(cmd, state) else None)
     for inv in invs:
         call = agentdeck_cli_call(inv)
+        if call and cli_allowed(*call) and location_flags_differ(inv["argv"][1:]):
+            return why % "with another --config, --home or --workspace"
         if call and not cli_allowed(*call):
             return why % call[0]
         if call:

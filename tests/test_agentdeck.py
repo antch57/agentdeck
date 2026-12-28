@@ -3823,7 +3823,8 @@ class GuardSettingsSchemaTest(Base):
     def test_subagent_cli_skips_settings_flags_before_the_subcommand(self):
         ad = "python3 %s/agentdeck.py" % self.ad
         for flags in ["--harness copilot", "--harness=copilot --no-autopilot", "--copilot",
-                      "--config /tmp/x.json --model build=sonnet", "--quiet-minutes 5"]:
+                      # the active --config (another one is denied since task 1.11)
+                      "--config %s --model build=sonnet" % self.global_config, "--quiet-minutes 5"]:
             cmd = '%s %s feedback acme delta bravo "the spec was vague"' % (ad, flags)
             self.assertNotEqual(self.decide(cmd, agent="a1"), "deny", cmd)
             self.assertEqual(self.decide("%s %s hook acme < /tmp/p" % (ad, flags), agent="a1"), "deny", flags)
@@ -4163,6 +4164,28 @@ class GuardRoundE2Test(Base):
                     "sed -Ei s/a/b/ %s" % cfg, "sed 's/a/b/ew %s' /etc/hosts" % cfg]:
             self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
         self.assertEqual(self.decide("sed 's/a/b/e' /etc/hosts", agent="a1", cwd=self.ad), "deny")
+
+    # -- 8: golf's relaunch items: text fallback, sub-agents, default paths
+
+    def test_relaunch_text_fallback_uses_the_active_value(self):
+        own = "python3 %s/agentdeck.py --config %s feedback acme a b c" % (self.ad, self.global_config)
+        other = "python3 %s/agentdeck.py --config /tmp/other.json feedback acme a b c" % self.ad
+        self.assertIsNone(agentdeck.relaunch_reason(own, shell_parser=False))
+        self.assertEqual(agentdeck.relaunch_reason(other, shell_parser=False), agentdeck.RELAUNCH)
+        unreadable = "case a in a) echo;; esac; "
+        self.assertIsNone(agentdeck.relaunch_reason(unreadable + own))
+        self.assertEqual(agentdeck.relaunch_reason(unreadable + other), agentdeck.RELAUNCH)
+
+    def test_subagents_may_not_use_other_settings_on_allowed_commands(self):
+        ad = "python3 %s/agentdeck.py" % self.ad
+        self.assertEqual(self.decide("%s --config /tmp/other.json feedback acme a b c" % ad, agent="a1"), "deny")
+        self.assertEqual(self.decide("%s --home /tmp/h feedback_items acme" % ad, agent="a1"), "deny")
+        self.assertNotEqual(self.decide("%s%s feedback acme a b c" % (ad, self.tail), agent="a1"), "deny")
+
+    def test_a_flag_equal_to_the_default_does_not_ask(self):
+        home = str(agentdeck.profiles_home())
+        self.assertIsNone(agentdeck.relaunch_reason("agentdeck acme --home %s" % home))
+        self.assertEqual(agentdeck.relaunch_reason("agentdeck acme --home /tmp/h"), agentdeck.RELAUNCH)
 
     # -- 5: the active settings are not another settings file
 
