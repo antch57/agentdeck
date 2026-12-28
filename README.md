@@ -331,10 +331,18 @@ Unix user as the agents, so:
   without reading `~/.ssh/config`.
 - The `blocked_owners` check covers Bash `gh`/`git` (and GitHub URLs in any
   command), not MCP GitHub tools.
+- Known ways past the `blocked_owners` check: `gh` organization flags and
+  numeric ids (`gh secret list -o org`, `gh api repositories/<id>`), git
+  config pulled in through `git -c include.path=…` or `GIT_CONFIG_GLOBAL`,
+  `git lfs`, `xargs git …`, URLs in `.gitmodules`, a repo copied or linked
+  elsewhere within the same command, a glob in a script path, and a script
+  written to a file and then run.
 
 The real controls are credentials and the harness's permission prompt. The
 GitHub tokens and SSH keys on the machine must have no access to the accounts
-you block, and no push rights where a push needs your yes. Keep the harness's
+you block, and no push rights where a push needs your yes: a GitHub token
+scoped to your own account only, no SSO authorization for a work organization,
+and a separate SSH key for sub-agents. Keep the harness's
 own permission prompt or sandbox as the last gate for anything outward.
 
 Default models: **opus** where judgment is the job (design, build, review,
