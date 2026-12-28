@@ -4111,6 +4111,17 @@ class GuardRoundE2Test(Base):
             self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
         self.assertIsNone(self.decide("curl https://github.com/antch57/x/../y", cwd=self.root))
 
+    # -- 3: unresolved words in an AgentDeck launch
+
+    def test_unresolved_words_in_an_agentdeck_launch_ask(self):
+        for cmd in ["FLAGS='--config /tmp/e.json'; agentdeck acme restart $FLAGS",
+                    "agentdeck acme restart $(echo --config x)", "agentdeck acme --$(echo config) x",
+                    "set -- --config x; agentdeck acme restart \"$@\"",
+                    "python3 %s/agentdeck.py $FLAGS launch-head acme p.md" % self.ad]:
+            self.assertEqual(self.decide(cmd, cwd=self.root), "ask", cmd)
+        msg = "python3 %s/agentdeck.py%s feedback acme a b \"$MSG\"" % (self.ad, self.tail)
+        self.assertIsNone(self.decide(msg, cwd=self.root))
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

@@ -3885,9 +3885,19 @@ def relaunch_reason(cmd, shell_parser=True, cwd=None):
     except ShellParseError:
         return RELAUNCH if RELAUNCH_TEXT.search(cmd) else None
     for inv in invs:
-        if inv_prog(inv) != "agentdeck" and agentdeck_cli_call(inv) is None:
+        call = agentdeck_cli_call(inv)
+        if inv_prog(inv) != "agentdeck" and call is None:
             continue
         words = inv["argv"][1:]
+        # A word only known at run time may be a settings flag (task 1.11): anywhere in a launcher
+        # call, or where agentdeck.py reads its flags and subcommand (and all of launch-head).
+        if inv_prog(inv) == "agentdeck":
+            unknown = words
+        else:
+            sub, rest = call
+            unknown = [sub] + (rest if sub == "launch-head" else [])
+        if any(UNRESOLVED_WORD.search(w) for w in unknown):
+            return RELAUNCH
         for i, w in enumerate(words):
             name, eq, val = w.partition("=")
             if name.startswith("--") and name[2:] in RELAUNCH_KEYS:
