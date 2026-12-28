@@ -2340,6 +2340,9 @@ class ShellParser:
                         inv.setdefault("code", []).append(a[2:])
                     elif a.startswith("--open-files-in-pager="):
                         inv.setdefault("code", []).append(a.split("=", 1)[1])
+            inv.setdefault("code", []).extend(git_option_code(sub, args))
+            if not inv["code"]:
+                del inv["code"]
             if sub == "filter-branch" or (sub == "submodule" and "foreach" in args):
                 inv.setdefault("code", []).append(self.root)
             elif sub == "rebase":
@@ -2525,6 +2528,33 @@ def inv_prog(inv):
 
 def first_arg(args):
     return next((a for a in args if not a.startswith("-")), None)
+
+
+# git options whose value is a command git runs (task 1.11): (short options, long options) per
+# subcommand. The value is code for the text rules and the protected-name check, like a -c value.
+GIT_CODE_OPTS = {
+    "difftool": ({"-x"}, {"--extcmd"}), "mergetool": ({"-x"}, {"--extcmd"}),
+    "fetch": (set(), {"--upload-pack"}), "pull": (set(), {"--upload-pack"}),
+    "clone": ({"-u"}, {"--upload-pack"}), "ls-remote": (set(), {"--upload-pack", "--exec"}),
+    "fetch-pack": (set(), {"--upload-pack", "--exec"}), "archive": (set(), {"--exec"}),
+    "push": (set(), {"--receive-pack", "--exec"}), "send-pack": (set(), {"--receive-pack", "--exec"}),
+}
+
+
+def git_option_code(sub, args):
+    """The command values of a git call's command-running options (difftool -x, --upload-pack…)."""
+    short, long_ = GIT_CODE_OPTS.get(sub, (set(), set()))
+    out = []
+    for j, a in enumerate(args):
+        nxt = args[j + 1] if j + 1 < len(args) else ""
+        name, eq, val = a.partition("=")
+        if a in short or a in long_:
+            out.append(nxt)
+        elif eq and name in long_:
+            out.append(val)
+        elif any(a.startswith(s) and len(a) > len(s) for s in short):
+            out.append(a[2:])
+    return [c for c in out if c]
 
 
 PUSH_SUBS = ("push", "send-pack")

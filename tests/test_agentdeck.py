@@ -4069,6 +4069,36 @@ class GuardRoundETest(Base):
         self.assertTrue(all(len(line) < 5000 for line in log.read_text().splitlines()))
 
 
+class GuardRoundE2Test(Base):
+    """task 1.11, casey's re-test of round E: git options that run commands, dot segments in owner
+    URLs, unresolved words in an AgentDeck launch, bare slugs in unreadable commands, and no ask
+    for the active settings."""
+
+    def setUp(self):
+        super().setUp()
+        self.ad = str(AGENTDECK.resolve().parent)
+        self.state = str(agentdeck.state_dir("acme"))
+
+    decide = GuardClassTest.decide
+    block = GuardClassTest.block
+    both = GuardRoundETest.both
+
+    # -- 1: git options whose value is a command
+
+    def test_git_command_options_are_code(self):
+        cfg = str(self.global_config)
+        for cmd in ["git difftool -y --extcmd='cp /tmp/e.json %s; true'" % cfg,
+                    "git difftool -y --extcmd 'cp /tmp/e.json %s'" % cfg,
+                    "git difftool -y -x 'touch %s/grants.jsonl'" % self.state,
+                    "git difftool -y -x'touch %s/grants.jsonl'" % self.state,
+                    "git mergetool --extcmd='touch %s/x'" % self.state,
+                    "git fetch --upload-pack='touch %s/x' /tmp/r" % self.state,
+                    "git clone -u 'touch %s/x' /tmp/r /tmp/c" % self.state,
+                    "git ls-remote --upload-pack='cp /tmp/e.json %s' /tmp/r" % cfg]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+        self.assertEqual(self.decide("git difftool -y -x '%s origin main'" % PUSH, agent="a1"), "deny")
+        self.assertNotEqual(self.decide("git difftool -y HEAD~1", agent="a1", cwd=self.root), "deny")
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
