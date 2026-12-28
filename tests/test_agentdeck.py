@@ -4131,6 +4131,13 @@ class GuardRoundE2Test(Base):
                     pad + " gh repo view evilcorp/x"]:
             self.assertEqual(self.both(cmd), ("deny", "deny"), cmd)
 
+    # -- 5: the active settings are not another settings file
+
+    def test_launch_with_the_active_settings_does_not_ask(self):
+        self.assertIsNone(self.decide("agentdeck acme restart%s" % self.tail, cwd=self.root))
+        self.assertIsNone(self.decide("agentdeck acme restart --config %s" % self.global_config, cwd=self.root))
+
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

@@ -4435,7 +4435,9 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
     for inv in invs:
         if any_hit(inv, inv["redirects"]):
             return True
-        if not inv["argv"] or runs_agentdeck(inv, roots):
+        # AgentDeck itself (the agentdeck launcher too) reads its settings paths, never writes them;
+        # another settings file on a launch is the relaunch ask (task 1.11).
+        if not inv["argv"] or runs_agentdeck(inv, roots) or inv_prog(inv) == "agentdeck":
             continue
         args = inv["argv"][1:]
         if INTERPRETERS.match(inv_prog(inv)) and "-m" in args:
