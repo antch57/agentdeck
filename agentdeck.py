@@ -3700,9 +3700,13 @@ def guard(tool, inp, is_subagent, allowed_prefixes, ws, shell_parser=True, cwd=N
 # ---------- hook ----------
 
 
+LOGGED_COMMAND = 2000  # characters of a command kept in events and cards (round E)
+
+
 def describe_now(tool, inp):
     if tool == "Bash":
-        return "running " + " ".join(inp.get("command", "").split())
+        text = " ".join(str(inp.get("command", ""))[:4000].split())
+        return "running " + (text[:LOGGED_COMMAND] + "…" if len(text) > LOGGED_COMMAND else text)
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         return "editing " + Path(edit_path(inp) or "?").name
     if tool == "Read":

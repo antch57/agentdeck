@@ -4059,6 +4059,16 @@ class GuardRoundETest(Base):
         self.assertIs(signal.getsignal(signal.SIGALRM), before)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL)[0], 0)
 
+    # -- L1: the log never holds a huge command whole
+
+    def test_logged_commands_are_truncated(self):
+        cmd = "echo " + "x" * 200000
+        self.assertLessEqual(len(agentdeck.describe_now("Bash", {"command": cmd})), 2100)
+        self.decide("echo " + "x" * 10000, agent="a1", cwd=self.root)   # under the cap, so it is logged
+        log = agentdeck.state_dir("acme") / "events.jsonl"
+        self.assertTrue(all(len(line) < 5000 for line in log.read_text().splitlines()))
+
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
