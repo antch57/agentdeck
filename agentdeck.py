@@ -2302,6 +2302,12 @@ class ShellParser:
                     inv.setdefault("code", []).append(key + "=" + val)
                 elif GIT_CODE_CONFIG.match(key + "="):
                     inv.setdefault("code", []).append(self.root)
+            if sub == "grep":
+                for a in args:
+                    if a.startswith("-O") and len(a) > 2:
+                        inv.setdefault("code", []).append(a[2:])
+                    elif a.startswith("--open-files-in-pager="):
+                        inv.setdefault("code", []).append(a.split("=", 1)[1])
             if sub == "filter-branch" or (sub == "submodule" and "foreach" in args):
                 inv.setdefault("code", []).append(self.root)
             elif sub == "rebase":
@@ -3850,7 +3856,7 @@ WRITE_TARGET_OPTS = {"-t", "--target-directory"}
 # interpreters is assumed to write every path it is given (fail closed, design D3).
 READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "ls", "wc", "diff",
            "cmp", "stat", "file", "realpath", "readlink", "basename", "dirname", "echo", "printf", "cd",
-           "pushd", "popd", "test", "[", "[[", "jq", "nl", "uniq", "cut", "tr", "column", "bat", "od", "xxd",
+           "pushd", "popd", "test", "[", "[[", "jq", "nl", "cut", "tr", "column", "bat", "od",
            "hexdump", "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "du", "tree", "true", "false",
            "which", "type", "pwd", "strings", "comm", "join", "paste", "fold", "rev", "tac"}
 # Readers unless one of these options turns them into writers.
@@ -3919,6 +3925,9 @@ def git_reads(argv):
     """Does this git call only read? Read-only subcommands, plus the listing forms of branch, tag,
     stash, worktree, remote and config (round D)."""
     sub, args, _ = git_parts(argv)
+    if git_output(args) is not None or (sub == "grep" and any(
+            a.startswith(("-O", "--open-files-in-pager")) for a in args)):
+        return False  # --output writes a file; grep -O runs a command (round E)
     if sub in GIT_READS:
         return True
     if sub in GIT_LIST_FORMS:
@@ -3974,10 +3983,91 @@ def agentdeck_roots():
     return {str(Path(__file__).resolve().parent), str(agentdeck_script().parent)}
 
 
+# Readers with an output operand (round E): `uniq IN OUT`, `xxd [-r] IN OUT`. Their options that
+# take a value, so the value is not read as an operand.
+OUTPUT_OPERAND = {"uniq": {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"},
+                  "xxd": {"-c", "-g", "-l", "-s", "-o", "-n", "-cols", "-groupsize", "-len", "-seek", "-name"}}
+# sed's w/W commands and the w flag of s/// write a file; e runs a command (round E).
+SED_WRITE = re.compile(r"(?:^|[;\n{}/\d$pgIiMm,])\s*[wW]\s*([^\s;}]+)")
+SED_EXEC = re.compile(r"(?:^|[;\n{}])\s*e(?:\s|$)|/[gpIiMm\d]*e[gpIiMm\d]*(?:$|[\s;}])")
+
+
+def operands(args, value_opts):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in value_opts:
+            i += 2
+            continue
+        if not a.startswith("-") or a == "-":
+            out.append(a)
+        i += 1
+    return out
+
+
+def output_operand(inv):
+    """The output file of `uniq IN OUT` / `xxd IN OUT`, or None."""
+    prog = inv_prog(inv)
+    if prog not in OUTPUT_OPERAND:
+        return None
+    ops = operands(inv["argv"][1:], OUTPUT_OPERAND[prog])
+    return ops[1] if len(ops) >= 2 else None
+
+
+def sed_scripts(args):
+    """The script words of a sed call: -e/--expression values, else the first plain word."""
+    out, plain, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--expression") and i + 1 < len(args):
+            out.append(args[i + 1])
+            i += 2
+            continue
+        if a.startswith("--expression="):
+            out.append(a.split("=", 1)[1])
+        elif a.startswith("-e") and len(a) > 2:
+            out.append(a[2:])
+        elif a in ("-f", "--file"):
+            out.append(";w " + (args[i + 1] if i + 1 < len(args) else ""))  # a script file: unknown, writes
+            i += 2
+            continue
+        elif not a.startswith("-"):
+            plain.append(a)
+        i += 1
+    return out or plain[:1]
+
+
+def sed_write_files(args):
+    """Files a sed script writes with w/W (or the s///w flag); [""] when it may run a command."""
+    files = []
+    for script in sed_scripts(args):
+        files += SED_WRITE.findall(script)
+        if SED_EXEC.search(script):
+            files.append("")
+    return files
+
+
+def git_output(args):
+    """The --output file of a git log/diff/show/format-patch call (round E)."""
+    for j, a in enumerate(args):
+        if a == "--output" and j + 1 < len(args):
+            return args[j + 1]
+        if a.startswith("--output="):
+            return a.split("=", 1)[1]
+    return None
+
+
 def write_targets(inv):
     """The paths an invocation writes: redirects, plus the file arguments of known writers."""
     targets = list(inv["redirects"])
     prog, args = inv_prog(inv), inv["argv"][1:]
+    out = output_operand(inv)
+    if out:
+        targets.append(out)
+    if prog == "sed":
+        targets += [f for f in sed_write_files(args) if f]
+    if prog == "git" and git_output(args):
+        targets.append(git_output(args))
     plain = [a for a in args if not a.startswith("-") or a == "-"]
     for j, a in enumerate(args[:-1]):
         if a in WRITE_TARGET_OPTS:
@@ -3997,8 +4087,9 @@ def write_targets(inv):
 def precise_writer(inv):
     """Programs whose write targets write_targets() knows exactly."""
     prog, args = inv_prog(inv), inv["argv"][1:]
-    return prog in WRITE_ALL_ARGS or prog in WRITE_LAST_ARG or prog == "dd" or \
-        (prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args))
+    return prog in WRITE_ALL_ARGS or prog in WRITE_LAST_ARG or prog == "dd" or bool(output_operand(inv)) or \
+        (prog == "sed" and any(a == "-i" or a.startswith(("-i", "--in-place")) for a in args)) or \
+        (prog == "sed" and any(sed_write_files(args)))
 
 
 def path_words(args):
@@ -4019,6 +4110,10 @@ def reader(inv):
     prog, args = inv_prog(inv), inv["argv"][1:]
     if prog in READERS:
         return True
+    if prog in OUTPUT_OPERAND:
+        return output_operand(inv) is None
+    if prog == "sed" and sed_write_files(args):
+        return False
     if prog in READER_UNLESS:
         bad = READER_UNLESS[prog]
         return not any(a in bad or a.startswith(tuple(b for b in bad if b.startswith("--"))) or

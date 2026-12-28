@@ -7,8 +7,10 @@ import os
 import subprocess
 import shlex
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -3888,6 +3890,44 @@ class GuardSettingsSchemaTest(Base):
         for key in self.GUARD_KEYS:
             self.assertIn("[key %s; file only;" % key, " ".join(out.stdout.split()), key)
 
+
+class GuardRoundETest(Base):
+    """task 1.10, the final reviews (golf, casey): readers that write, deep nesting, unresolved
+    subcommands, send-pack, remote reads, encoded owners, relaunch flags, hook-auto bounds, process
+    cleanup, the deadline contract and log size."""
+
+    def setUp(self):
+        super().setUp()
+        self.ad = str(AGENTDECK.resolve().parent)
+        self.state = str(agentdeck.state_dir("acme"))
+
+    decide = GuardClassTest.decide
+    block = GuardClassTest.block
+    git = GuardClassTest.git
+    repo = GuardClassTest.repo
+
+    def both(self, cmd, cwd=None):
+        return self.decide(cmd, agent="a1", cwd=cwd or self.root), self.decide(cmd, cwd=cwd or self.root)
+
+    # -- H1: programs treated as readers that write or run commands
+
+    def test_reader_output_options_are_writes(self):
+        cfg = str(self.global_config)
+        for cmd in ["git log -1 --format=tformat:{} --output=%s" % cfg, "git diff --output=%s" % cfg,
+                    "git show HEAD --output %s" % cfg, "uniq /etc/hosts %s" % cfg,
+                    "xxd -r /etc/hosts %s/grants.jsonl" % self.state, "xxd /etc/hosts %s/x" % self.state,
+                    "sed -n 'w %s' /etc/hosts" % cfg, "sed 's/a/b/w %s' /etc/hosts" % cfg,
+                    "sed -e 'W %s/x' /etc/hosts" % self.state]:
+            self.assertEqual(self.both(cmd), ("deny", "ask"), cmd)
+
+    def test_git_grep_pager_command_is_run_code(self):
+        self.assertEqual(self.both("git grep -O'touch %s/x' foo" % self.state), ("deny", "ask"))
+        self.assertEqual(self.decide("git grep --open-files-in-pager='%s origin' foo" % PUSH, agent="a1"), "deny")
+
+    def test_read_only_forms_stay_allowed(self):
+        for cmd in ["git log -1 --format=%H", "git diff --stat", "uniq /etc/hosts", "xxd /etc/hosts",
+                    "sed -n 1p /etc/hosts", "sed 's/a/b/' /etc/hosts", "git grep foo"]:
+            self.assertEqual(self.both(cmd), (None, None), cmd)
 
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
