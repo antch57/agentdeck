@@ -351,6 +351,19 @@ SETTINGS_SCHEMA = [
      "help": "folder that holds the client workspaces", "scope": "flag+global"},
     {"key": "workspace", "flag": "--workspace", "type": "str", "default": None,
      "help": "this client's work folder", "scope": "flag+profile"},
+    # The guard's keys have no flag, so a command line can never loosen the guard (shrink
+    # blocked_owners, widen grant_owners, turn the parser off). blocked_owners is the union of
+    # every settings file, not nearest-wins (design D11).
+    {"key": "guard_shell_parser", "flag": None, "type": "bool", "default": True,
+     "help": "decide Bash commands from the programs they run", "scope": "file"},
+    {"key": "blocked_owners", "flag": None, "type": "list", "default": [],
+     "help": "GitHub owners the guard denies outright (union of every file)", "scope": "file"},
+    {"key": "grant_owners", "flag": None, "type": "list", "default": [],
+     "help": "GitHub owners a scoped grant may name (not read yet)", "scope": "file"},
+    {"key": "grants", "flag": None, "type": "bool", "default": True,
+     "help": "allow scoped grants for the head (not read yet)", "scope": "file"},
+    {"key": "allow_card_hours", "flag": None, "type": "num", "default": 24,
+     "help": "hours before an ALLOW card expires (not read yet)", "scope": "file"},
 ]
 SCHEMA_BY_KEY = {e["key"]: e for e in SETTINGS_SCHEMA}
 
@@ -360,14 +373,16 @@ DOC_DEFAULTS = {"models": "see Default models", "skills": "all on",
                 "home": "<checkout>/clients", "workspaces": "~/da_lab/clients",
                 "workspace": "<workspaces>/<client>"}
 SCOPE_TEXT = {"any": "any file", "flag": "flag only", "flag+global": "flag, global file",
-              "flag+profile": "flag, profile file"}
+              "flag+profile": "flag, profile file", "file": "file only"}
 METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "command": "CMD", "map:str": "ROLE=NAME",
             "map:bool": "NAME=on|off", "map:skill": "NAME=STATE"}
 PATH_KEYS = ("config", "home", "workspaces", "workspace")
 
 
 def flag_text(entry):
-    """A setting's flag as the docs show it: booleans as --[no-]name."""
+    """A setting's flag as the docs show it: booleans as --[no-]name, none for a file-only key."""
+    if not entry["flag"]:
+        return "none"
     if entry["type"] == "bool":
         return "--[no-]" + entry["flag"][2:]
     return entry["flag"]
@@ -402,7 +417,9 @@ def settings_help():
              "them after the client (agentdeck acme --style far). A boolean takes no",
              "value: use --x or --no-x, never --x=false."]
     for e in SETTINGS_SCHEMA:
-        if e["type"] == "bool":
+        if not e["flag"]:
+            usage = "(%s)" % e["key"]
+        elif e["type"] == "bool":
             usage = flag_text(e)
         else:
             metavar = "PATH" if e["key"] in PATH_KEYS else METAVARS.get(e["type"], "TEXT")
@@ -444,6 +461,8 @@ def settings_flag_names():
     """Every flag the parser knows, with whether it takes a value."""
     names = {"--claude": False, "--copilot": False}
     for e in SETTINGS_SCHEMA:
+        if not e["flag"]:
+            continue
         names[e["flag"]] = e["type"] != "bool"
         if e["type"] == "bool":
             names["--no-" + e["flag"][2:]] = False
@@ -460,7 +479,7 @@ def parse_cli_flags(args):
     parsing stops at the first argument that is not a flag, so free text after
     a subcommand is never read as a flag."""
     values, sources = {}, {}
-    by_flag = {e["flag"]: e for e in SETTINGS_SCHEMA}
+    by_flag = {e["flag"]: e for e in SETTINGS_SCHEMA if e["flag"]}
     i = 0
     while i < len(args) and args[i].startswith("--") and args[i] not in ("--help", "--version"):
         arg = args[i]
@@ -639,7 +658,8 @@ def read_settings_file(path):
 
 # Which settings files may set a key, by its schema scope. A file that sets a
 # key outside its scope is not an error: the value is ignored with one warning.
-SCOPE_FILES = {"any": ("directory", "profile", "global"), "flag+global": ("global",),
+SCOPE_FILES = {"any": ("directory", "profile", "global"), "file": ("directory", "profile", "global"),
+               "flag+global": ("global",),
                "flag+profile": ("profile",), "flag": ()}
 SCOPE_HINT = {"flag+global": "the global file", "flag+profile": "the client profile"}
 WARNED = set()
@@ -939,6 +959,9 @@ def effective_config(client):
                 rows.append(("%s.%s" % (key, name), value, sources[name]))
             if not merged:
                 rows.append((key, "(unset)", "built-in"))
+            continue
+        if key == "blocked_owners":   # the union the guard uses, not the nearest file's value
+            rows.append((key, blocked_owner_names(client)[0], "every settings file"))
             continue
         source, value = setting_source(client, key)
         rows.append((key, "(unset)" if value is None else value, source))
@@ -3085,11 +3108,11 @@ def git_config_owners(d):
 
 def guard_state_file(client, name):
     """A file in the client's state folder, found even when the global settings can't be read
-    (then the default profiles home, or AGENTDECK_HOME, is assumed)."""
+    (then --home, else the checkout's clients/, is assumed)."""
     try:
         return state_dir(client) / name
     except Exception:
-        home = os.environ.get("AGENTDECK_HOME") or str(root() / "clients")
+        home = CLI["values"].get("home") or str(root() / "clients")
         return Path(os.path.expanduser(home)) / client / "state" / name
 
 
@@ -4043,8 +4066,6 @@ def settings_targets(client):
     dirs, files = [str(Path.home() / ".agentdeck")], []
     if config_path():
         files.append(str(config_path()))
-    if os.environ.get("AGENTDECK_CONFIG"):
-        files.append(os.path.expanduser(os.environ["AGENTDECK_CONFIG"]))
     files += [str(client_dir(client) / n) for n in (SETTINGS_FILE, "agentdeck.json", ".mcp.json")]
     start, home = Path(workspace(client)).expanduser(), Path.home()
     for d in [start, *start.parents]:
@@ -4160,6 +4181,25 @@ def script_operand(inv):
     return None
 
 
+def skip_settings_flags(words):
+    """The index of the first word past the leading settings flags (`agentdeck.py --harness copilot
+    feedback …`). An unknown flag stops the skip, so it reads as the subcommand and is refused."""
+    names = settings_flag_names()
+    i = 0
+    while i < len(words) and words[i].startswith("--"):
+        name, eq, _ = words[i].partition("=")
+        if name not in names:
+            break
+        i += 2 if names[name] and not eq else 1
+    return i
+
+
+def cli_sub(words, empty=""):
+    """(subcommand, the words after it) for the words after agentdeck.py, flags skipped."""
+    i = skip_settings_flags(words)
+    return (words[i] if i < len(words) else empty), words[i + 1:]
+
+
 def agentdeck_cli_call(inv):
     """(subcommand, the words after it) when this invocation runs AgentDeck's CLI, else None."""
     argv, prog = inv["argv"], inv_prog(inv)
@@ -4168,14 +4208,14 @@ def agentdeck_cli_call(inv):
     if prog.startswith("agentdeck-hook"):
         return "hook-auto", []
     if prog == "agentdeck":
-        return (argv[1] if len(argv) > 1 else "agentdeck"), argv[2:]
+        return cli_sub(argv[1:], "agentdeck")
     if not (INTERPRETERS.match(prog) and prog.startswith("python")):
         return None
     i = 1
     while i < len(argv) and argv[i].startswith("-"):
         if argv[i] == "-m":
             if argv[i + 1:i + 2] == ["agentdeck"]:
-                return (argv[i + 2] if len(argv) > i + 2 else ""), argv[i + 3:]
+                return cli_sub(argv[i + 2:])
             return None
         i += 2 if argv[i] in ("-W", "-X") else 1
     if i < len(argv):
@@ -4183,7 +4223,7 @@ def agentdeck_cli_call(inv):
         paths = [script] if os.path.isabs(os.path.expanduser(script)) else \
             [p for p in (shell_dir(d, script) for d in inv_dirs(inv)) if p]
         if os.path.basename(script) == "agentdeck.py" or any(is_agentdeck_script(p) for p in paths):
-            return (argv[i + 1] if len(argv) > i + 1 else ""), argv[i + 2:]
+            return cli_sub(argv[i + 1:])
     return None
 
 
@@ -4191,10 +4231,19 @@ def cli_allowed(sub, rest):
     return sub in SUBAGENT_CLI or sub == "" or (sub == "thread" and rest[1:2] == ["list"])
 
 
+def settings_flags_text():
+    """A regex for a run of settings flags after `agentdeck.py` in raw text (the text form)."""
+    alts = []
+    for name, takes in sorted(settings_flag_names().items(), key=lambda kv: -len(kv[0])):
+        alts.append(re.escape(name) + (r"(?:=\S+|\s+['\"]?[^\s'\"]+['\"]?)" if takes else r"(?![^\s'\"])"))
+    return re.compile(r"(agentdeck(?:\.py)?['\"]?)((?:\s+['\"]?(?:%s)['\"]?)+)" % "|".join(alts))
+
+
 def agentdeck_cli_text(text):
     """The text form of the check, for code and commands the parser can't read."""
     if AGENTDECK_IMPORT.search(text):
         return "agentdeck"
+    text = settings_flags_text().sub(r"\1", text)
     for sub, verb in AGENTDECK_CLI_TEXT.findall(text):
         if not cli_allowed(sub, ["", verb] if verb else []):
             return sub

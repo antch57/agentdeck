@@ -3805,6 +3805,89 @@ class GuardClassTest(Base):
         self.assertTrue(agentdeck.edits_agentdeck("Bash", {"command": "ed AGENTDECK.md"}, cwd=self.ad))
 
 
+class GuardSettingsSchemaTest(Base):
+    """task 1.8: the guard meets settings-parity (flags before the subcommand, retired variables,
+    the guard keys in SETTINGS_SCHEMA with no flag)."""
+
+    GUARD_KEYS = ("guard_shell_parser", "blocked_owners", "grant_owners", "grants", "allow_card_hours")
+
+    def setUp(self):
+        super().setUp()
+        self.ad = str(AGENTDECK.resolve().parent)
+
+    decide = GuardClassTest.decide
+
+    def test_subagent_cli_skips_settings_flags_before_the_subcommand(self):
+        ad = "python3 %s/agentdeck.py" % self.ad
+        for flags in ["--harness copilot", "--harness=copilot --no-autopilot", "--copilot",
+                      "--config /tmp/x.json --model build=sonnet", "--quiet-minutes 5"]:
+            cmd = '%s %s feedback acme delta bravo "the spec was vague"' % (ad, flags)
+            self.assertNotEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+            self.assertEqual(self.decide("%s %s hook acme < /tmp/p" % (ad, flags), agent="a1"), "deny", flags)
+            self.assertEqual(self.decide("%s %s answer acme 3 yes" % (ad, flags), agent="a1"), "deny", flags)
+        self.assertEqual(self.decide("%s --made-up-flag hook acme" % ad, agent="a1"), "deny")
+
+    def test_cli_text_form_skips_settings_flags(self):
+        self.assertIsNone(agentdeck.agentdeck_cli_text("agentdeck.py --harness copilot feedback acme a b x"))
+        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --harness copilot hook acme"), "hook")
+        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --copilot answer acme 3 yes"), "answer")
+
+    def test_guard_state_file_ignores_the_retired_home_variable(self):
+        with patch.dict(os.environ, AGENTDECK_HOME=str(self.root / "env-home")), \
+                patch.object(agentdeck, "state_dir", side_effect=RuntimeError("bad settings")):
+            f = agentdeck.guard_state_file("acme", "x.json")
+            self.assertNotIn("env-home", str(f))
+            self.assertEqual(f, agentdeck.root() / "clients" / "acme" / "state" / "x.json")
+            self.set_flags("--home", str(self.root / "flag-home"))
+            self.assertEqual(agentdeck.guard_state_file("acme", "x.json"),
+                             self.root / "flag-home" / "acme" / "state" / "x.json")
+
+    def test_settings_targets_ignore_the_retired_config_variable(self):
+        with patch.dict(os.environ, AGENTDECK_CONFIG=str(self.root / "env-config.json")):
+            files = agentdeck.settings_targets("acme")[1]
+        self.assertNotIn(str(self.root / "env-config.json"), files)
+        self.assertIn(str(self.global_config), files)
+
+    def test_guard_keys_are_in_the_schema_with_no_flag(self):
+        for key in self.GUARD_KEYS:
+            entry = agentdeck.SCHEMA_BY_KEY[key]
+            self.assertIsNone(entry["flag"], key)
+            self.assertEqual(entry["scope"], "file", key)
+            self.assertNotIn("--" + key.replace("_", "-"), agentdeck.settings_flag_names(), key)
+        for args in (["--blocked-owners", "x"], ["--blocked-owners=x"], ["--grant-owners", "x"],
+                     ["--no-guard-shell-parser"], ["--grants"]):
+            with self.assertRaises(RuntimeError, msg=args) as err:
+                agentdeck.parse_cli_flags(args)
+            self.assertIn("unknown flag", str(err.exception))
+        self.assertNotIn("blocked", " ".join(agentdeck.cli_flags()))
+
+    def test_guard_keys_may_be_set_in_any_settings_file(self):
+        (self.root / "ws").mkdir(exist_ok=True)
+        (self.root / "ws" / "agentdeck.settings.json").write_text(json.dumps({"blocked_owners": ["dir-org"]}))
+        self.global_config.write_text(json.dumps({"blocked_owners": ["glob-org"], "guard_shell_parser": False}))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            names = agentdeck.blocked_owner_names("acme")[0]
+            self.assertIs(agentdeck.setting("acme", "guard_shell_parser"), False)
+        self.assertEqual(sorted(names), ["dir-org", "glob-org"])
+        self.assertEqual(err.getvalue(), "")
+
+    def test_config_shows_the_union_of_blocked_owners(self):
+        (self.root / "ws").mkdir(exist_ok=True)
+        (self.root / "ws" / "agentdeck.settings.json").write_text(json.dumps({"blocked_owners": []}))
+        self.global_config.write_text(json.dumps({"blocked_owners": ["glob-org"]}))
+        rows = {k: (v, s) for k, v, s in agentdeck.effective_config("acme")}
+        self.assertEqual(rows["blocked_owners"][0], ["glob-org"])
+        for key in self.GUARD_KEYS:
+            self.assertIn(key, rows)
+
+    def test_help_lists_the_file_only_keys(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for key in self.GUARD_KEYS:
+            self.assertIn("[key %s; file only;" % key, " ".join(out.stdout.split()), key)
+
+
 class HeadAsksTest(Base):
     def decide(self, tool, inp, agent=None):
         payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp)
@@ -5052,7 +5135,7 @@ class SettingsFlagsTest(Base):
 
     def test_every_schema_key_has_a_unique_flag(self):
         keys = [e["key"] for e in agentdeck.SETTINGS_SCHEMA]
-        flags = [e["flag"] for e in agentdeck.SETTINGS_SCHEMA]
+        flags = [e["flag"] for e in agentdeck.SETTINGS_SCHEMA if e["flag"]]   # the guard's keys have none
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(len(flags), len(set(flags)))
         for key in ("harness", "harness_command", "personality", "style", "quiet_minutes",
@@ -5154,6 +5237,8 @@ class SettingsFlagsTest(Base):
         self.assertEqual(out.returncode, 0, out.stderr)
         listed = dict(line.split() for line in out.stdout.splitlines())
         for e in agentdeck.SETTINGS_SCHEMA:
+            if not e["flag"]:
+                continue
             self.assertEqual(listed[e["flag"]], "none" if e["type"] == "bool" else "value")
             if e["type"] == "bool":
                 self.assertEqual(listed["--no-" + e["flag"][2:]], "none")
@@ -5781,7 +5866,8 @@ class DocsParityTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
         for e in agentdeck.SETTINGS_SCHEMA:
-            at = [i for i, l in enumerate(lines) if l.split()[:1] == [agentdeck.flag_text(e)]]
+            usage = agentdeck.flag_text(e) if e["flag"] else "(%s)" % e["key"]   # file-only keys
+            at = [i for i, l in enumerate(lines) if l.split()[:1] == [usage]]
             self.assertEqual(len(at), 1, e["key"])
             entry = " ".join(lines[at[0]:at[0] + 2])   # flag and help, then key, scope, default
             self.assertIn("[key %s;" % e["key"], entry)

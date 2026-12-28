@@ -215,8 +215,8 @@ every value and where it came from:
 python3 agentdeck.py config <client>
 ```
 
-The "Set in" column says where a key may be set besides its flag (every key
-has one). The location keys `home` and `workspaces` belong to the global file,
+The "Set in" column says where a key may be set besides its flag. The guard's
+keys ("file only") have no flag, so a command line can never loosen the guard. The location keys `home` and `workspaces` belong to the global file,
 and `workspace` to the client profile: a nearer file that sets one is ignored
 for that key, with one warning naming the file and key, and AgentDeck starts
 normally. `agentdeck --help` prints the same list.
@@ -240,6 +240,11 @@ normally. `agentdeck --help` prints the same list.
 | `home` | `--home` | flag, global file | Directory containing client profiles and state | `<checkout>/clients` |
 | `workspaces` | `--workspaces` | flag, global file | Directory containing client workspaces | `~/da_lab/clients` |
 | `workspace` | `--workspace` | flag, profile file | This client's workspace path | `<workspaces>/<client>` |
+| `guard_shell_parser` | none | file only | Decide Bash commands from the programs they run; `false` falls back to matching the raw command text | `true` |
+| `blocked_owners` | none | file only | GitHub owners (accounts or orgs, case-insensitive) whose repos are never touched: `gh`, git remote commands and local git writes in their repos are denied for the head and sub-agents alike, with no card and no way to approve it. Only listed names count; the list is the union of every settings file ([details](#block-work-or-other-accounts)) | `[]` |
+| `grant_owners` | none | file only | GitHub owners a scoped grant may name (planned; not read yet) | `[]` |
+| `grants` | none | file only | Scoped grants for the head; `false` turns them off (planned; not read yet) | `true` |
+| `allow_card_hours` | none | file only | Hours before an ALLOW card expires (planned; not read yet) | `24` |
 <!-- settings-table:end -->
 
 **Guard.** AgentDeck's hook reads each Bash command as the programs it runs,
@@ -357,7 +362,7 @@ If you work for an employer or a client, or share a machine with other
 GitHub accounts, list the GitHub owners (organizations or users) AgentDeck
 must never touch. AgentDeck can't tell which accounts are yours, so nothing
 is detected: only the names you list count. Put them in your global settings
-file, `~/.agentdeck/agentdeck.settings.json` (or the file `AGENTDECK_CONFIG`
+file, `~/.agentdeck/agentdeck.settings.json` (or the file `--config`
 names):
 
 ```json
