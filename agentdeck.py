@@ -42,6 +42,7 @@ Internal commands:
 """
 import contextlib
 import fnmatch
+import functools
 import glob
 import hashlib
 import json
@@ -50,6 +51,7 @@ import re
 import shlex
 import shutil
 import signal
+import threading
 import subprocess
 import sys
 import time
@@ -1664,7 +1666,18 @@ AWS_READ = re.compile(r"^(describe|list|get|ls|head|filter|lookup|batch-get|scan
 
 def text_reason(cmd):
     """The raw-text rules: the fallback when a command can't be parsed, the rules for
-    interpreter code, and everything when guard_shell_parser is false."""
+    interpreter code, and everything when guard_shell_parser is false. Inside guard_lookups()
+    each text is scanned once per hook call: every invocation of an unmodelled command carries
+    the whole command as its code, so without the memo the scan grows with the square of its size."""
+    memo = _LOOKUPS.get("texts")
+    if memo is None:
+        return _text_reason(cmd)
+    if cmd not in memo:
+        memo[cmd] = _text_reason(cmd)
+    return memo[cmd]
+
+
+def _text_reason(cmd):
     for pat, why in BASH_BLOCKS:
         if re.search(pat, cmd):
             return why
@@ -1820,9 +1833,11 @@ NON_WRITER_SUBS = {"npm": {"test", "t", "run", "run-script", "ls", "list", "view
                    "go": {"test", "build", "vet", "version", "env", "list", "run", "doc"}}
 # A word the shell would still expand: a parameter, substitution, glob or brace pair.
 UNRESOLVED_WORD = re.compile(r"[$`…*?\[]|\{[^{}]*[,.][^{}]*\}")
-# The guard models commands up to these sizes; past them the text rules decide alone and a
-# sub-agent is denied (the head asked), so a crafted command cannot outrun the hook timeout.
-GUARD_MAX_CHARS = 50000
+# The guard models commands up to these sizes; past them a sub-agent is denied and the head asked
+# before any parsing or text rule runs, so a crafted command cannot outrun the hook timeout
+# (round D: 'zq x;' near the old 50000 cap took 113 s; some text rules grow with the square of
+# the size, so the cap stays small).
+GUARD_MAX_CHARS = 16000
 GUARD_MAX_CDS = 100
 CD_WORD = re.compile(r"(?:^|[\s;&|(`])(?:cd|pushd|popd)(?=[\s;&|)`]|$)")
 
@@ -2677,7 +2692,10 @@ def local_url(url):
 # pushes guarded and sends the owner check to its whole-text scan. failures counts lookups that
 # did not answer (error, timeout, budget), so the owner check knows when to distrust "no owner".
 GUARD_BUDGET = 5
-_LOOKUPS = {"cache": None, "parses": None, "deadline": None, "failures": 0, "exhausted": False}
+# The whole PreToolUse decision gets GUARD_DEADLINE seconds (the hook timeout is 10 s). Past it a
+# sub-agent is denied and the head asked (round D).
+GUARD_DEADLINE = 7
+_LOOKUPS = {"cache": None, "parses": None, "texts": None, "deadline": None, "failures": 0, "exhausted": False}
 
 
 @contextlib.contextmanager
@@ -2686,11 +2704,39 @@ def guard_lookups(budget=GUARD_BUDGET):
     if _LOOKUPS["cache"] is not None:
         yield _LOOKUPS
         return
-    _LOOKUPS.update(cache={}, parses={}, deadline=time.monotonic() + budget, failures=0, exhausted=False)
+    _LOOKUPS.update(cache={}, parses={}, texts={}, deadline=time.monotonic() + budget, failures=0,
+                    exhausted=False)
     try:
         yield _LOOKUPS
     finally:
-        _LOOKUPS.update(cache=None, parses=None, deadline=None, failures=0, exhausted=False)
+        _LOOKUPS.update(cache=None, parses=None, texts=None, deadline=None, failures=0, exhausted=False)
+
+
+class GuardTimeout(BaseException):
+    """The decision ran past GUARD_DEADLINE. A BaseException, so no `except Exception` inside the
+    guard can swallow it and carry on."""
+
+
+@contextlib.contextmanager
+def guard_deadline(seconds=None):
+    """Raise GuardTimeout inside the block after `seconds` (SIGALRM; it interrupts regex scans and
+    sleeps alike). Only in the main thread, and never over a timer someone else set."""
+    seconds = GUARD_DEADLINE if seconds is None else seconds
+    usable = hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread() and \
+        signal.getitimer(signal.ITIMER_REAL)[0] == 0
+    if not usable:
+        yield
+        return
+
+    def expired(signum, frame):
+        raise GuardTimeout()
+    old = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
 
 
 def git_exec(argv, timeout):
@@ -4075,7 +4121,14 @@ def writes_into(tool, inp, bases, shell_parser=True, cwd=None, exempt=None, file
     cmd = inp.get("command", "")
     roots = agentdeck_roots()
 
+    seen = {}
+
     def named(text):
+        if text not in seen:
+            seen[text] = names_a_base(text)
+        return seen[text]
+
+    def names_a_base(text):
         for r in roots:
             text = re.sub(r"python3\s+" + re.escape(r) + r"/agentdeck\.py\b", "", text)
         return any(n in text for b in bases for n in {b.rstrip("/"), os.path.realpath(b)}) or \
@@ -4343,6 +4396,7 @@ def cli_allowed(sub, rest):
     return sub in SUBAGENT_CLI or sub == "" or (sub == "thread" and rest[1:2] == ["list"])
 
 
+@functools.lru_cache(maxsize=1)
 def settings_flags_text():
     """A regex for a run of settings flags after `agentdeck.py` in raw text (the text form)."""
     alts = []
@@ -4352,7 +4406,17 @@ def settings_flags_text():
 
 
 def agentdeck_cli_text(text):
-    """The text form of the check, for code and commands the parser can't read."""
+    """The text form of the check, for code and commands the parser can't read (memoized per hook
+    call, like text_reason)."""
+    memo = _LOOKUPS.get("texts")
+    if memo is None:
+        return _agentdeck_cli_text(text)
+    if ("cli", text) not in memo:
+        memo[("cli", text)] = _agentdeck_cli_text(text)
+    return memo[("cli", text)]
+
+
+def _agentdeck_cli_text(text):
     if AGENTDECK_IMPORT.search(text):
         return "agentdeck"
     text = settings_flags_text().sub(r"\1", text)
@@ -4420,6 +4484,27 @@ def deny_output(msg):
 def ask_output(msg):
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                    "permissionDecisionReason": msg}}
+
+
+def guard_limit_output(client, tool, inp, aid, why):
+    """The answer when the guard can't model a command (past the size cap, or out of time): a
+    configured blocked owner named in the text is denied, a sub-agent is denied, the head is asked.
+    Only substring checks run, so it is quick at any size."""
+    cmd = str((inp or {}).get("command") or "").lower() if isinstance(inp, dict) else ""
+    try:
+        names = blocked_owner_names(client)[0]
+    except Exception:
+        names = []
+    for n in names:
+        if n.lower() in cmd:
+            return deny_output(BLOCKED_OWNER_REASON % n)
+    if aid:
+        return deny_output("Blocked by agentdeck: %s. Do not retry or work around this; split the command or "
+                           "put what you wanted in your final report." % why)
+    return ask_output("AgentDeck: %s, so this needs the user's confirmation." % why)
+
+
+TIMED_OUT = "the guard ran out of time deciding this call"
 
 
 def guard_fallback(client, tool, inp, aid, cwd, exc):
@@ -4502,6 +4587,15 @@ MAX_HELPERS = 3   # per subagent member (or helper), for the whole job
 def pre_tool_use(client, d, tool, inp, aid, session_id, cwd):
     """The PreToolUse decision. handle_hook() runs it inside the lookup box and, on any
     exception, falls back to guard_fallback() instead of allowing."""
+    # Past the size cap nothing is modelled: a quick, fail-closed answer (round D).
+    if tool == "Bash" and guard_over_cap(str(inp.get("command") or "")):
+        out = guard_limit_output(client, tool, inp, aid, OVER_CAP)
+        if aid or out["hookSpecificOutput"]["permissionDecision"] == "deny":
+            return out
+        if consume_head_authorization(client, tool, inp):
+            return None
+        request_head_approval(client, tool, inp, OVER_CAP)
+        return out
     # Blocked owners first, for everyone: no card, no approval, no authorization consumed.
     owner = blocked_owner(client, tool, inp, cwd)
     if owner == OWNER_UNRESOLVED:
@@ -4627,10 +4721,14 @@ def handle_hook(client, d):
     if ev == "PreToolUse":
         cwd = d.get("cwd") if isinstance(d.get("cwd"), str) and os.path.isabs(d.get("cwd")) else None
         try:
-            with guard_lookups():
-                return pre_tool_use(client, d, tool, inp, aid, session_id, cwd)
-        except Exception as exc:  # fail closed (design D11, failure modes)
-            return guard_fallback(client, tool, inp, aid, cwd, exc)
+            with guard_deadline():
+                try:
+                    with guard_lookups():
+                        return pre_tool_use(client, d, tool, inp, aid, session_id, cwd)
+                except Exception as exc:  # fail closed (design D11, failure modes)
+                    return guard_fallback(client, tool, inp, aid, cwd, exc)
+        except GuardTimeout:
+            return guard_limit_output(client, tool, inp, aid, TIMED_OUT)
     elif ev == "PostToolUse" and tool in ("Agent", "Task"):
         bound = lifecycle_id(d.get("tool_response"))
         if bound:

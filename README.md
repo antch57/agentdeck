@@ -270,8 +270,10 @@ a word such as `git`, `gh`, `npm`, `curl` or `aws`, also gets the raw-text
 rules over the whole command. A program word that can only be known at run
 time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`) is denied
 to sub-agents and asked of the head. Program names are matched in lower case.
-Commands over 50 000 characters or 100 `cd` steps are not parsed: the raw-text
-rules run, and otherwise a sub-agent is denied and the head asked.
+Commands over 16 000 characters or 100 `cd` steps are not modelled at all: a
+blocked owner named in them is denied, otherwise a sub-agent is denied and the
+head asked. The whole decision also has a 7 second budget (the hook timeout is
+10 s); past it the same answer applies.
 
 The guard is a safety net, not a sandbox: credentials are the real backstop
 (keep work-org tokens off the machine). Direct writes into the client's state

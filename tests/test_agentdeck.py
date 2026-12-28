@@ -3898,6 +3898,37 @@ class GuardRoundDTest(Base):
 
     decide = GuardClassTest.decide
 
+    def timed(self, cmd, agent=None):
+        start = time.monotonic()
+        out = self.decide(cmd, agent=agent, cwd=self.root)
+        return out, time.monotonic() - start
+
+    # -- parser cost: the hook answers well inside its 10 s timeout
+
+    def test_a_command_at_the_cap_is_decided_quickly(self):
+        n = agentdeck.GUARD_MAX_CHARS
+        for pat in ("zq x;", "git status;", "echo $(zq a);", "a | b && ", "curl ", "git ", "git x branch "):
+            cmd = (pat * (n // len(pat) + 1))[:n]
+            for agent in ("a1", None):
+                _, took = self.timed(cmd, agent)
+                self.assertLess(took, 3, (pat, agent, took))
+
+    def test_a_command_past_the_cap_fails_closed(self):
+        cmd = "zq x;" * (agentdeck.GUARD_MAX_CHARS // 5 + 1)
+        self.assertEqual(self.timed(cmd, "a1")[0], "deny")
+        self.assertEqual(self.timed(cmd)[0], "ask")
+
+    def test_the_whole_decision_has_a_time_budget(self):
+        def slow(*a, **k):
+            time.sleep(30)
+        with patch.object(agentdeck, "GUARD_DEADLINE", 0.5), patch.object(agentdeck, "bash_reason", slow):
+            out, took = self.timed("ls", "a1")
+            self.assertEqual(out, "deny")
+            self.assertLess(took, 5)
+            out, took = self.timed("ls")
+            self.assertEqual(out, "ask")
+            self.assertLess(took, 5)
+
     # -- read-only commands inside an AgentDeck checkout are not writes
 
     def test_read_only_commands_in_an_agentdeck_checkout_are_not_writes(self):
