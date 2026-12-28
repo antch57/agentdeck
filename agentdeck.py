@@ -2787,7 +2787,7 @@ def git_exec(argv, timeout):
                          text=True, start_new_session=True)
     try:
         out, err = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException:  # a timeout, or GuardTimeout from the hook's deadline (round E)
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except OSError:

@@ -4010,6 +4010,17 @@ class GuardRoundETest(Base):
             self.assertEqual(run("ls"), "ask")
             self.assertLess(time.monotonic() - start, 5)
 
+    # -- golf M6: lookups never outlive the hook
+
+    def test_git_exec_kills_its_group_on_guard_timeout(self):
+        pidfile = self.root / "pid"
+        with self.assertRaises(agentdeck.GuardTimeout):
+            with agentdeck.guard_deadline(0.5):
+                agentdeck.git_exec(["sh", "-c", "sleep 30 & echo $! > %s; wait" % pidfile], timeout=20)
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), 0)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""
