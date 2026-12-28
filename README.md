@@ -268,8 +268,11 @@ program it does not know (`gtimeout`, `strace`, `fakeroot`, `bundle exec`,
 `mise exec`, zsh `repeat`, `- cmd`, `always` blocks…), or any command handed
 a word such as `git`, `gh`, `npm`, `curl` or `aws`, also gets the raw-text
 rules over the whole command. A program word that can only be known at run
-time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`) is denied
-to sub-agents and asked of the head. Program names are matched in lower case.
+time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`), or a git or
+`gh` subcommand that can only be known at run time (`git $X …`), is denied to
+sub-agents and asked of the head, and so is a command that even the lenient
+parse can't read (deep nesting, `coproc`, `case`, a function definition).
+Program names are matched in lower case.
 Commands over 16 000 characters or 100 `cd` steps are not modelled at all: a
 blocked owner named in them is denied, otherwise a sub-agent is denied and the
 head asked. The whole decision also has a 7 second budget (the hook timeout is
@@ -282,7 +285,8 @@ The guard is a safety net, not a sandbox: credentials are the real backstop
 directory, AgentDeck's own files or its settings (`~/.agentdeck/`, every
 `agentdeck.settings.json` and `agentdeck.json`, the profile's and workspace's
 `.mcp.json`) ask the head and are denied for sub-agents. Known readers (`cat`,
-`grep`, `sed -n`, `ls`, `diff`, `git log`/`show`/`diff`/`status`, listing forms
+`grep`, `sed -n` with no `w`/`W` command, `uniq` and `xxd` with no output file,
+`ls`, `diff`, `git log`/`show`/`diff` without `--output`, `git status`, listing forms
 such as `git branch -a`, `git stash list`, `git worktree list`, `git remote -v`,
 `git config --get`, `git tag -l`, and `gh … view|list|status|diff|checks`) and
 running `python3 agentdeck.py …` are fine, and so are `openspec`, `pytest`,
@@ -299,7 +303,10 @@ So a sub-agent should write to literal paths. A sub-agent may run only
 AgentDeck's read, feedback and settle commands (`feedback`,
 `feedback-reply`, `feedback_items`, `settle`, `names`, `board`, `summary`,
 `thread list`…). `hook`, `clear`, `wait`, `answer`, thread writes and the rest
-belong to the head, so a sub-agent cannot answer for the user. Sub-agents are
+belong to the head, so a sub-agent cannot answer for the user. The head is
+asked before running AgentDeck with a `--config`, `--home`, `--workspace` or
+`--workspaces` other than the active one (`agentdeck acme restart --config
+other.json`), since that window's hooks would read other settings. Sub-agents are
 also denied code that reaches AgentDeck's hook through a link, a copy,
 `runpy`/`importlib`/`exec`, or a script that names AgentDeck with `hook`,
 `UserPromptSubmit` or an authorization. A yes only ever drops AgentDeck's own
@@ -315,7 +322,9 @@ closed the same way on an error. When no client matches the session (a normal
 Copilot session, since the hook is installed globally), only the raw-text
 rules and the blocked-owner scan (names from the global file) decide: a
 blocked owner is denied, a raw-text match denies a sub-agent and asks the
-head, and anything else gets no decision.
+head, a command past the size cap or the time budget denies a sub-agent and
+asks the head, and anything else gets no decision. Logged commands (events and
+cards) are cut to 2 000 characters.
 
 **What the guard cannot do.** The guard is best-effort. It runs as the same
 Unix user as the agents, so:
@@ -335,8 +344,15 @@ Unix user as the agents, so:
   numeric ids (`gh secret list -o org`, `gh api repositories/<id>`), git
   config pulled in through `git -c include.path=…` or `GIT_CONFIG_GLOBAL`,
   `git lfs`, `xargs git …`, URLs in `.gitmodules`, a repo copied or linked
-  elsewhere within the same command, a glob in a script path, and a script
-  written to a file and then run.
+  elsewhere within the same command, a glob in a script path, a script
+  written to a file and then run, and an `agentdeck` launch with another
+  settings file that the head is asked about and the user approves.
+- A path word like `x://…` with a real folder named `x:` is read as a URL, so
+  a program such as `sqlite3` or `unzip` given it can reach state files.
+- The time-budget answer and the error answer can differ for the same command
+  (the budget answer only checks blocked names as substrings).
+- Inside an AgentDeck checkout, some read-only commands still ask the head
+  (`git fetch`, `brew info a/b/c`, `tar tzf …`, `shellcheck …`).
 
 The real controls are credentials and the harness's permission prompt. The
 GitHub tokens and SSH keys on the machine must have no access to the accounts
@@ -391,9 +407,10 @@ denied, with no card and no way to approve:
 - `gh` commands on its repos (`-R`, `--repo`, `--owner`, `GH_REPO`, `gh api`
   paths, search qualifiers such as `org:` and `user:`, graphql `owner:` and
   `login:`);
-- git remote commands: `push`, `fetch`, `pull`, `clone`, `ls-remote`,
-  `remote add`/`set-url`, `submodule add`, through the URL or the folder's
-  remotes, `insteadOf` rules included;
+- git remote commands: `push`, `send-pack`, `fetch`, `pull`, `clone`,
+  `ls-remote`, `remote add`/`set-url`/`show`/`update`/`prune`,
+  `submodule add`, through the URL or the folder's remotes, `insteadOf` rules
+  included, and owners written percent-encoded (`evil%63orp`);
 - `git init` plus `remote add`, and `gh repo clone`;
 - local git writes in a folder whose remotes belong to a listed owner:
   `commit`, `tag`, `branch` create or delete, `merge`, `rebase`,

@@ -322,6 +322,14 @@ These bypasses of the blocked-owner check were found in the fourth reviews and a
 - A script written to a file and then run.
 - Same-user hook payloads: a payload can't be authenticated.
 
+Also documented after the final reviews (task 1.10):
+- A `x://…` path word with a real folder named `x:` is treated as a URL, not a path, so `sqlite3` or `unzip` given it can reach state files (casey M3).
+- The time-budget answer (`guard_limit_output`, substring checks only) and the error answer (`guard_fallback`, text rules) can disagree for the same command (golf m4).
+- Inside an AgentDeck checkout, `git fetch`, `brew info a/b/c`, `tar tzf …` and `shellcheck …` still ask the head and deny sub-agents as writes (golf m5).
+- A head relaunch with another `--config`/`--home`/`--workspace(s)` is asked, not blocked: once the user approves, that window's hooks read the other settings, and only the saved `state/blocked-owners.json` list (if the other file is unreadable) carries the old names (casey M2).
+
+Closed in task 1.10: readers with output options (`--output`, `git grep -O`, `uniq`/`xxd` output operands, sed `w`/`W`/`e`) count as writers; a command neither parse can model is `UNPARSED` doubt; an unresolved git/gh subcommand word is `UNRESOLVED_PROGRAM`; `send-pack` is a push; `ls-remote`, `remote show|update|prune|set-head` resolve the remote like fetch; owners are also matched percent-decoded; the no-client `hook-auto` path is capped and under the deadline; `git_exec()` kills its process group on any exit; logged commands are cut to 2 000 characters.
+
 Credentials are the real control: a GitHub token scoped to `antch57` only, no SSO authorization for a work organization, and a separate SSH key for sub-agents with no access to blocked organizations.
 
 ## Risks / Trade-offs
