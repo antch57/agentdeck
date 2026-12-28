@@ -3954,6 +3954,25 @@ class RetiredEnvTest(Base):
         self.assertEqual(sum("AGENTDECK_HARNESS" in l for l in out.stderr.splitlines()), 1, out.stderr)
 
 
+class DesignRoleTest(Base):
+    """The design role writes changes with the openspec CLI and checks facts before handoff."""
+
+    def design_prompt(self):
+        return json.loads(agentdeck.agents_json("acme"))["design"]["prompt"]
+
+    def test_design_uses_the_openspec_cli_not_a_missing_skill(self):
+        prompt = self.design_prompt()
+        self.assertNotIn("openspec-propose", prompt)
+        self.assertIn("openspec instructions <artifact>", prompt)
+        self.assertIn("openspec validate", prompt)
+
+    def test_design_checks_facts_against_the_base_branch_before_handoff(self):
+        prompt = self.design_prompt()
+        self.assertIn("before handoff", prompt.lower())
+        for fact in ("test baseline", "function", "trailer", "tracked files", "its own rule"):
+            self.assertIn(fact, prompt)
+
+
 class StyleSplitTest(Base):
     """Technical style (git, lint, PR conventions) is per client and separate from personality."""
 
