@@ -3987,6 +3987,29 @@ class GuardRoundETest(Base):
         self.assertIsNone(self.decide(same, cwd=self.root))
         self.assertIsNone(self.decide("agentdeck acme restart", cwd=self.root))
 
+    # -- golf M3: the no-client hook-auto path is bounded
+
+    def test_no_client_hook_auto_is_bounded(self):
+        os.environ.pop("AGENTDECK_CLIENT", None)
+
+        def run(cmd, agent=None):
+            p = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": "/"}
+            if agent:
+                p["agent_id"] = agent
+            out = agentdeck.run_auto_hook(json.dumps(p))
+            return out and out["hookSpecificOutput"]["permissionDecision"]
+        big = "zq x;" * (agentdeck.GUARD_MAX_CHARS // 5 + 1)
+        self.assertEqual(run(big, "a1"), "deny")
+        self.assertEqual(run(big), "ask")
+
+        def slow(*a, **k):
+            time.sleep(30)
+        with patch.object(agentdeck, "GUARD_DEADLINE", 0.5), patch.object(agentdeck, "text_reason", slow):
+            start = time.monotonic()
+            self.assertEqual(run("ls", "a1"), "deny")
+            self.assertEqual(run("ls"), "ask")
+            self.assertLess(time.monotonic() - start, 5)
+
 class GuardRoundDTest(Base):
     """task 1.8, the cheap round-D review items: bounded cost, fail closed for the head on broken
     settings, and no false asks for read-only commands inside an AgentDeck checkout."""

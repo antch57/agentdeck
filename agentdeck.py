@@ -1216,7 +1216,11 @@ def handle_auto_hook(raw, copilot=False):
         return None
     client = os.environ.get("AGENTDECK_CLIENT") or client_for_path(data.get("cwd") or os.getcwd())
     if not client:
-        return no_client_output(data)
+        try:
+            with guard_deadline():
+                return no_client_output(data)
+        except GuardTimeout:
+            return no_client_limit(data, TIMED_OUT)
     if copilot:
         data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
@@ -1230,15 +1234,10 @@ def is_pre_tool_use(data, raw=""):
         or (not data and bool(re.search(r"pre_?tool_?use", raw, re.I)))
 
 
-def no_client_output(data):
-    """hook-auto with no AgentDeck client for the payload (C7). The hook is installed globally for
-    Copilot, so a session outside AgentDeck must keep working: only the text rules and the
-    blocked-owner scan (names from the global settings file) decide. A blocked owner is denied
-    for everyone; a text-rule match denies a sub-agent and asks the head; else no decision."""
-    if not is_pre_tool_use(data):
-        return None
+def no_client_call(data):
+    """(is a sub-agent, Bash command text) of a no-client hook-auto payload."""
     sub = any(data.get(k) for k in AGENT_ID_KEYS)
-    call =data.get("toolCalls")[-1] if isinstance(data.get("toolCalls"), list) and data.get("toolCalls") else data
+    call = data.get("toolCalls")[-1] if isinstance(data.get("toolCalls"), list) and data.get("toolCalls") else data
     args = call.get("tool_input") if isinstance(call, dict) else None
     if args is None and isinstance(call, dict):
         args = call.get("toolArgs")
@@ -1247,13 +1246,45 @@ def no_client_output(data):
             args = json.loads(args)
         except ValueError:
             args = {}
-    cmd = str((args or {}).get("command") or "") if isinstance(args, dict) else ""
+    return sub, str((args or {}).get("command") or "") if isinstance(args, dict) else ""
+
+
+def no_client_names():
     try:
         listed = settings().get("blocked_owners") or []
         listed = [listed] if isinstance(listed, str) else listed if isinstance(listed, list) else []
     except Exception:
         listed = []
-    names = {n.strip().lower(): n.strip() for n in listed if isinstance(n, str) and n.strip()}
+    return {n.strip().lower(): n.strip() for n in listed if isinstance(n, str) and n.strip()}
+
+
+def no_client_limit(data, why):
+    """No client, and the command is past the cap or out of time (round E): a blocked owner named in
+    the text is denied, a sub-agent is denied, the head is asked. Substring checks only."""
+    if not is_pre_tool_use(data):
+        return None
+    sub, cmd = no_client_call(data)
+    low = cmd.lower()
+    low += " " + urllib.parse.unquote(low) if "%" in low else ""
+    for key, name in no_client_names().items():
+        if key in low:
+            return deny_output(BLOCKED_OWNER_REASON % name)
+    if sub:
+        return deny_output("Blocked by agentdeck: %s. Do not retry or work around this." % why)
+    return ask_output("AgentDeck: %s, so this needs the user's confirmation." % why)
+
+
+def no_client_output(data):
+    """hook-auto with no AgentDeck client for the payload (C7). The hook is installed globally for
+    Copilot, so a session outside AgentDeck must keep working: only the text rules and the
+    blocked-owner scan (names from the global settings file) decide. A blocked owner is denied
+    for everyone; a text-rule match denies a sub-agent and asks the head; else no decision."""
+    if not is_pre_tool_use(data):
+        return None
+    sub, cmd = no_client_call(data)
+    if guard_over_cap(cmd):
+        return no_client_limit(data, OVER_CAP)
+    names = no_client_names()
     cwd = data.get("cwd") if isinstance(data.get("cwd"), str) and os.path.isabs(data.get("cwd")) else None
     owners = text_owners(cmd) + (git_config_owners(cwd) if cwd and names and re.search(r"\b(git|gh)\b", cmd)
                                  else [])
