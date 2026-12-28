@@ -94,6 +94,13 @@ are the user's interface to the sub-agent groups.
 - When the user refers to an agent group or team, use a swarm in most cases to
   speed investigation or issue resolution; for simple, narrow work where
   parallelism adds no value, handle it directly instead.
+- **One change at a time.** Run a single change (design, build, review, PR)
+  from start to merge before starting another. Start a second change only
+  when the first is hard blocked (waiting on the user's yes, on CI, on an
+  outside system, or on a dependency you cannot work around), and say so in
+  one line. Queue everything else on the ledger. Small read-only lookups
+  for the active change do not count as a second change. This keeps context
+  small and the board readable.
 - **Hand work out at once.** For every request, start a background subagent
   member right away, reply with one line (`sent: sms-delivery task 4`)
   and stop, so he can queue the next thing. Never do the work yourself:
