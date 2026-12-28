@@ -270,9 +270,13 @@ a word such as `git`, `gh`, `npm`, `curl` or `aws`, also gets the raw-text
 rules over the whole command. A program word that can only be known at run
 time and may be one of those tools (`g[i]t`, `$c`, `"$(echo gi)t"`), or a git or
 `gh` subcommand that can only be known at run time (`git $X …`), is denied to
-sub-agents and asked of the head, and so is a command that even the lenient
-parse can't read (deep nesting, `coproc`, `case`, a function definition).
-Program names are matched in lower case.
+sub-agents and asked of the head, and so is a command nested too deep to
+parse. Forms the parser does not model (arrays, a subshell in a loop, `=~`
+patterns, process substitution, `case`, functions, `coproc`) are matched by
+the raw-text rules only; they are denied or asked only when an expansion sits
+where a program name goes. A shell or interpreter reading its code from stdin
+(`python3 - <<EOF`, `| bash`) gets the raw-text rules over the whole command,
+heredoc body included. Program names are matched in lower case.
 Commands over 16 000 characters or 100 `cd` steps are not modelled at all: a
 blocked owner named in them is denied, otherwise a sub-agent is denied and the
 head asked. The whole decision also has a 7 second budget (the hook timeout is
@@ -285,7 +289,8 @@ The guard is a safety net, not a sandbox: credentials are the real backstop
 directory, AgentDeck's own files or its settings (`~/.agentdeck/`, every
 `agentdeck.settings.json` and `agentdeck.json`, the profile's and workspace's
 `.mcp.json`) ask the head and are denied for sub-agents. Known readers (`cat`,
-`grep`, `sed -n` with no `w`/`W` command, `uniq` and `xxd` with no output file,
+`grep`, `sed` with no `-i`, `w`/`W` or `e`, `sort` with no `-o`, `uniq` and `xxd`
+with no output file,
 `ls`, `diff`, `git log`/`show`/`diff` without `--output`, `git status`, listing forms
 such as `git branch -a`, `git stash list`, `git worktree list`, `git remote -v`,
 `git config --get`, `git tag -l`, and `gh … view|list|status|diff|checks`) and
@@ -306,7 +311,11 @@ AgentDeck's read, feedback and settle commands (`feedback`,
 belong to the head, so a sub-agent cannot answer for the user. The head is
 asked before running AgentDeck with a `--config`, `--home`, `--workspace` or
 `--workspaces` other than the active one (`agentdeck acme restart --config
-other.json`), since that window's hooks would read other settings. Sub-agents are
+other.json`), or with a word only known at run time in its flags
+(`agentdeck acme restart $FLAGS`), since that window's hooks would read other
+settings; sub-agents may not pass another one at all. Values of git options
+that run a command (`difftool -x`/`--extcmd`, `--upload-pack`, `clone -u`,
+`--receive-pack`, `--exec`) are checked like code. Sub-agents are
 also denied code that reaches AgentDeck's hook through a link, a copy,
 `runpy`/`importlib`/`exec`, or a script that names AgentDeck with `hook`,
 `UserPromptSubmit` or an authorization. A yes only ever drops AgentDeck's own
@@ -353,12 +362,22 @@ Unix user as the agents, so:
   (the budget answer only checks blocked names as substrings).
 - Inside an AgentDeck checkout, some read-only commands still ask the head
   (`git fetch`, `brew info a/b/c`, `tar tzf …`, `shellcheck …`).
+- Programs treated as readers that can write or run code keep turning up (the
+  last rounds found `git log --output`, `git grep -O`, `git difftool -x`, sed
+  `w`). git tools set by name in config (`difftool --tool`,
+  `diff.external`, `core.pager`) are not read. Expect more of this class.
+- Outside AgentDeck (no client matched), any command over 16 000 characters
+  asks the head.
 
 The real controls are credentials and the harness's permission prompt. The
 GitHub tokens and SSH keys on the machine must have no access to the accounts
 you block, and no push rights where a push needs your yes: a GitHub token
 scoped to your own account only, no SSO authorization for a work organization,
-and a separate SSH key for sub-agents. Keep the harness's
+and a separate SSH key for sub-agents. Also make the global settings file that
+holds `blocked_owners` read-only, so no command can empty it:
+`chmod 444 ~/.agentdeck/agentdeck.settings.json`, or on macOS
+`chflags uchg ~/.agentdeck/agentdeck.settings.json` (undo with
+`chflags nouchg` before you edit it). Keep the harness's
 own permission prompt or sandbox as the last gate for anything outward.
 
 Default models: **opus** where judgment is the job (design, build, review,
@@ -410,7 +429,8 @@ denied, with no card and no way to approve:
 - git remote commands: `push`, `send-pack`, `fetch`, `pull`, `clone`,
   `ls-remote`, `remote add`/`set-url`/`show`/`update`/`prune`,
   `submodule add`, through the URL or the folder's remotes, `insteadOf` rules
-  included, and owners written percent-encoded (`evil%63orp`);
+  included, owners written percent-encoded (`evil%63orp`) and URLs with dot
+  segments (`github.com/you/../org-one`);
 - `git init` plus `remote add`, and `gh repo clone`;
 - local git writes in a folder whose remotes belong to a listed owner:
   `commit`, `tag`, `branch` create or delete, `merge`, `rebase`,
