@@ -50,7 +50,7 @@ id. Lines that are not valid JSON or carry no usage MUST be skipped.
 
 #### Scenario: Missing transcript means unknown usage
 
-- **GIVEN** a subagent with no recorded path and no transcript file found (for example a Copilot run)
+- **GIVEN** a subagent with no recorded path and no transcript file found (for example a Claude run whose transcript was deleted)
 - **WHEN** usage is collected
 - **THEN** the subagent counts as a run of its group with unknown tokens.
 
