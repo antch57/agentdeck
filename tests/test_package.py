@@ -576,3 +576,89 @@ class ReleaseBranchScriptTest(unittest.TestCase):
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(self.origin_refs(), before)
 
+
+class CopilotHookCleanupTest(unittest.TestCase):
+    """install.sh and uninstall.sh remove AgentDeck's old Copilot hook file."""
+
+    OURS = '{"hooks": {"x": [{"command": "python3 /x/agentdeck.py hook-auto --copilot"}]}}'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.tmp / "home"
+        self.prefix = self.tmp / "bin"
+        self.copilot = self.tmp / "copilot"
+        self.stubs = self.tmp / "stubs"
+        for path in (self.home, self.prefix, self.stubs, self.copilot / "hooks"):
+            path.mkdir(parents=True)
+        stub = self.stubs / "uname"
+        stub.write_text("#!/bin/sh\necho Linux\n")
+        stub.chmod(0o755)
+        self.hook = self.copilot / "hooks" / "agentdeck.json"
+        self.disabled = self.copilot / "hooks" / "agentdeck.json.disable"
+
+    def run_script(self, script, *args):
+        env = {
+            "HOME": str(self.home),
+            "COPILOT_HOME": str(self.copilot),
+            "PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
+        }
+        return subprocess.run(
+            ["bash", str(ROOT / script), *args, "--prefix", str(self.prefix)],
+            env=env, capture_output=True, text=True,
+        )
+
+    def test_uninstall_removes_agentdeck_hook_file(self):
+        self.hook.write_text(self.OURS)
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.hook.exists())
+        self.assertIn(f"Removed old Copilot hook: {self.hook}", result.stdout)
+
+    def test_install_removes_agentdeck_hook_file_before_macos_check(self):
+        self.hook.write_text(self.OURS)
+        result = self.run_script("install.sh", "--no-notifier")
+        self.assertFalse(self.hook.exists())
+        self.assertIn(f"Removed old Copilot hook: {self.hook}", result.stdout)
+
+    def test_install_check_removes_nothing(self):
+        self.hook.write_text(self.OURS)
+        self.run_script("install.sh", "--check")
+        self.assertEqual(self.hook.read_text(), self.OURS)
+
+    def test_foreign_hook_file_and_disable_sibling_are_kept(self):
+        self.hook.write_text('{"hooks": {}}')
+        self.disabled.write_text(self.OURS)
+        for script in ("uninstall.sh", "install.sh"):
+            result = self.run_script(script)
+            if script == "uninstall.sh":
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.hook.read_text(), '{"hooks": {}}')
+            self.assertEqual(self.disabled.read_text(), self.OURS)
+            self.assertNotIn("Removed old Copilot hook", result.stdout)
+
+    def test_file_naming_only_one_marker_is_kept(self):
+        self.hook.write_text('{"command": "python3 /x/agentdeck.py status"}')
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.hook.exists())
+
+    def test_missing_file_is_not_an_error(self):
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Copilot", result.stdout)
+
+    def test_symlink_is_not_removed(self):
+        target = self.tmp / "elsewhere.json"
+        target.write_text(self.OURS)
+        self.hook.symlink_to(target)
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.hook.is_symlink())
+        self.assertTrue(target.exists())
+
+    def test_installer_installs_no_copilot_hook(self):
+        text = (ROOT / "install.sh").read_text()
+        self.assertNotIn("install-hooks", text)
+        self.assertNotRegex(text, r"(?m)^\s*(have )?copilot\b")
+

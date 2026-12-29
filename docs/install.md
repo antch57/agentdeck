@@ -41,7 +41,11 @@ The installer:
 - checks for Python 3, Git, tmux, and GitHub CLI (`gh`);
 - installs missing Homebrew-managed tools;
 - links the `agentdeck` command into `~/bin`; and
-- never changes client state, workspaces, credentials, or harness state.
+- never changes client state, workspaces, credentials, or harness state; and
+- removes the hook file an older AgentDeck wrote for Copilot
+  (`~/.copilot/hooks/agentdeck.json`, or under `$COPILOT_HOME`), only when it is
+  AgentDeck's. `--check` leaves it alone, and so does any other Copilot file.
+  Old `<state>/copilot/` folders are not touched; delete them by hand.
 
 It is safe to run again. Check an existing installation without changing
 anything:
