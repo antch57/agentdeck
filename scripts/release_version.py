@@ -11,10 +11,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILES = (
-    ROOT / "plugin.json",
+    ROOT / "VERSION",
     ROOT / ".claude-plugin" / "plugin.json",
     ROOT / ".claude-plugin" / "marketplace.json",
-    ROOT / ".github" / "plugin" / "marketplace.json",
 )
 SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
 COMMIT = re.compile(r"^(?P<type>[a-z]+)(?:\([^)]*\))?(?P<breaking>!)?:\s")
@@ -24,11 +23,14 @@ RELEASE_TYPES = {"docs", "feat", "fix", "perf", "refactor", "revert"}
 def package_version() -> str:
     versions = []
     for path in VERSION_FILES:
-        data = json.loads(path.read_text())
-        if path.name == "marketplace.json":
-            value = data["metadata"]["version"] if "metadata" in data else data["plugins"][0]["version"]
+        if path.name == "VERSION":
+            value = path.read_text().strip()
         else:
-            value = data["version"]
+            data = json.loads(path.read_text())
+            if path.name == "marketplace.json":
+                value = data["metadata"]["version"] if "metadata" in data else data["plugins"][0]["version"]
+            else:
+                value = data["version"]
         versions.append(value)
     if len(set(versions)) != 1 or not SEMVER.fullmatch(versions[0]):
         raise ValueError(f"package metadata has inconsistent or invalid versions: {versions}")
@@ -90,6 +92,9 @@ def increment(version: str, bump: str) -> str:
 
 def update_metadata(version: str) -> None:
     for path in VERSION_FILES:
+        if path.name == "VERSION":
+            path.write_text(version + "\n")
+            continue
         data = json.loads(path.read_text())
         if path.name == "marketplace.json":
             if "metadata" in data:

@@ -15,10 +15,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILES = (
-    ROOT / "plugin.json",
+    ROOT / "VERSION",
     ROOT / ".claude-plugin" / "plugin.json",
     ROOT / ".claude-plugin" / "marketplace.json",
-    ROOT / ".github" / "plugin" / "marketplace.json",
 )
 ARCHIVE_EXCLUDED_TOP_LEVEL = {"Formula"}
 ARCHIVE_EXCLUDED_FILES = {"agentdeck.rb"}
@@ -28,11 +27,14 @@ SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
 def version() -> str:
     versions = []
     for path in VERSION_FILES:
-        data = json.loads(path.read_text())
-        if path.name == "marketplace.json":
-            value = data["metadata"]["version"] if "metadata" in data else data["plugins"][0]["version"]
+        if path.name == "VERSION":
+            value = path.read_text().strip()
         else:
-            value = data["version"]
+            data = json.loads(path.read_text())
+            if path.name == "marketplace.json":
+                value = data["metadata"]["version"] if "metadata" in data else data["plugins"][0]["version"]
+            else:
+                value = data["version"]
         versions.append((path, value))
     values = {value for _, value in versions}
     if len(values) != 1:

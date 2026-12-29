@@ -7,14 +7,13 @@ first for how everything works today.
 
 - One coordinator per client ("AgentDeck") hands work to sub-agent groups;
   you only talk to it.
-- The active local harness is Copilot CLI. The global selection lives in
-  `~/.agentdeck/agentdeck.settings.json`; the current checkout is `antch57/agentdeck`
-  on `main`.
+- AgentDeck runs on Claude Code only (Copilot support ended 2026-12-28). The
+  global settings live in `~/.agentdeck/agentdeck.settings.json`; the current
+  checkout is `antch57/agentdeck` on `main`.
 - The full package is installed through `./install.sh`. The launcher is
-  `~/bin/agentdeck`, Copilot hooks are registered at
-  `~/.copilot/hooks/agentdeck.json`. The only file AgentDeck writes into a
-  workspace is `agentdeck.settings.json`; Copilot's agents live in the
-  client's `state/copilot/.github/agents/`.
+  `~/bin/agentdeck`, and Claude hooks are written into each client's
+  `.claude/settings.json`. The only file AgentDeck writes into a workspace is
+  `agentdeck.settings.json`.
 - Run `agentdeck update` to fetch a fast-forward update from `origin`, refresh
   dependencies and open panes, and run the test suite. It skips source updates
   when the checkout has local changes. The launcher also performs a quiet
@@ -25,8 +24,7 @@ first for how everything works today.
   the built-in defaults; any settings file overrides any role (plus `orchestrator` and
   `subagents`) in its own `agentdeck.settings.json`.
   Group rules live in `sub_agents/`; the Claude adapter loads them with
-  `claude --agents`, while other harnesses receive the shared head prompt
-  through their configured command template.
+  `claude --agents`.
 - Go mode: an approved change's tasks run back to back; AgentDeck stops
   for failures, questions, outward or hard-to-undo steps, and the end.
 - Memory: open threads go to the ledger (board section OPEN THREADS), handed
@@ -112,8 +110,8 @@ export PATH="$HOME/bin:$PATH"
 
 AgentDeck runs on macOS and expects Python 3, Git, tmux, and GitHub CLI (`gh`).
 Homebrew is used for missing command-line tools and the optional
-`terminal-notifier`. Install the AI harness selected in AgentDeck config;
-Copilot is the current local adapter.
+`terminal-notifier`. Install Claude Code, the only
+supported harness.
 
 Client profiles do not have to live in the checkout. Put `home` and
 `workspaces` in `~/.agentdeck/agentdeck.settings.json`. The `--home` and

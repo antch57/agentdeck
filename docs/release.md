@@ -17,9 +17,8 @@ Releases are automated from Conventional Commits; nothing is tagged by hand.
 
    When something is release-worthy it opens (or refreshes) a
    `chore/release-vMAJOR.MINOR.PATCH` pull request that bumps the version in
-   all four manifests: `plugin.json`, `.claude-plugin/plugin.json`,
-   `.claude-plugin/marketplace.json` and `.github/plugin/marketplace.json`.
-   They must stay at the same `MAJOR.MINOR.PATCH` version.
+   all three version files: `VERSION` (one line), `.claude-plugin/plugin.json`
+   and `.claude-plugin/marketplace.json`. They must stay at the same `MAJOR.MINOR.PATCH` version.
 2. **Tag.** Merging that pull request runs `tag-release.yml`, which checks the
    manifests and pushes the matching annotated `vMAJOR.MINOR.PATCH` tag. A tag pushed with the
    workflow's `GITHUB_TOKEN` does not start other workflows, so the same job

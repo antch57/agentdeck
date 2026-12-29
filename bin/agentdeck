@@ -5,7 +5,7 @@
 # agentdeck <client> stop     close that client's agentdeck window
 # agentdeck <client> restart  close it and open it again (AgentDeck picks up his last chat)
 # agentdeck <client> fresh    close it and open it with a brand-new chat
-#   add any settings flag (agentdeck --help lists them; --harness copilot, --claude,
+#   add any settings flag (agentdeck --help lists them; --personality NAME,
 #   --model ROLE=NAME, ...) after the client to any of these: it wins over every
 #   settings file for this launch, and every pane and hook of the window gets it
 # agentdeck update            update AgentDeck's parts (also runs by itself once a week)
@@ -23,9 +23,19 @@ TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
 if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ] || [ "$1" = "--version" ] || [ "$1" = "-V" ]; }; then
   exec python3 "$HOME_DIR/agentdeck.py" "$1"
 fi
+# Old AgentDeck versions wrote a Copilot hook file, and a Homebrew upgrade never runs
+# install.sh. Remove it only when it is a regular file that is AgentDeck's (the same
+# guard as install.sh and uninstall.sh); silent when absent.
+old_hook="${COPILOT_HOME:-$HOME/.copilot}/hooks/agentdeck.json"
+if [ -f "$old_hook" ] && [ ! -L "$old_hook" ] \
+  && grep -q 'agentdeck\.py' "$old_hook" && grep -q 'hook-auto' "$old_hook"; then
+  rm "$old_hook"
+  echo "Removed old Copilot hook: $old_hook"
+fi
 # Retired AGENTDECK_* variables: warn once here, then drop them so the later
 # calls and the window's panes do not repeat it.
 for v in $(python3 "$HOME_DIR/agentdeck.py" retired-env); do unset "$v"; done
+unset AGENTDECK_RETIRED_FLAGS_WARNED   # only this launcher sets it, after it warns
 # Direct calls go through ad, so flag values with spaces stay whole; tmux pane
 # commands use $AGENTDECK, which carries the same flags quoted as shell text.
 flags=()
@@ -51,26 +61,25 @@ while [ $# -gt 0 ]; do
     *" $name:value "*)
       if [ "$name" = "$1" ]; then
         [ $# -ge 2 ] || { echo "$1 needs a value"; exit 1; }
-        flags+=("$1" "$2"); value="$2"; shift 2
+        flags+=("$1" "$2"); shift 2
       else
-        flags+=("$1"); value="${1#*=}"; shift
-      fi
-      if [ "$name" = --harness ]; then harness="$value"; fi ;;
+        flags+=("$1"); shift
+      fi ;;
     *" $name:none "*)
-      case "$1" in --claude|--copilot) harness="${1#--}" ;; esac
       flags+=("$1"); shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
 set -- ${args[@]+"${args[@]}"}
-if [ -n "${harness:-}" ]; then
-  case "$harness" in
-    *[!a-z0-9-]*|"") echo "Unknown harness '$harness': use claude or copilot"; exit 1 ;;
-  esac
-fi
 pane_flags=""
 if [ ${#flags[@]} -gt 0 ]; then
-  ad flags >/dev/null   # check the values once, so a bad one stops here and not in every pane
+  # Check the values once, so a bad one stops here and not in every pane; a retired flag
+  # warns here, once, and then the later calls are told not to repeat it.
+  msgs="$(ad flags 2>&1 >/dev/null)" || { printf '%s\n' "$msgs" >&2; exit 1; }
+  if [ -n "$msgs" ]; then
+    printf '%s\n' "$msgs" >&2
+    case "$msgs" in *" is retired"*) export AGENTDECK_RETIRED_FLAGS_WARNED=1 ;; esac
+  fi
   pane_flags="$(printf '%q ' "${flags[@]}")"; pane_flags="${pane_flags% }"
   # Every pane, the head and the status line run through $AGENTDECK, so they all get them.
   AGENTDECK="$AGENTDECK $pane_flags"
@@ -102,19 +111,14 @@ case "${1:-}" in
 esac
 if [ $# -gt 0 ]; then exec python3 "$HOME_DIR/agentdeck.py" ${flags[@]+"${flags[@]}"} "$1" "$client" "${@:2}"; fi
 
-if [ -n "${harness:-}" ] && "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
-  running="$("${TM[@]}" show-options -v -t "$client" @agentdeck_harness 2>/dev/null || true)"
-  if [ -n "$running" ] && [ "$running" != "$harness" ]; then
-    echo "agentdeck $client is already running on $running. To switch: agentdeck $client restart --harness $harness"
-  fi
-fi
 if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   # Start the agentdeck in the client's workspace, so its chat history lives with the client.
   # The profile is passed in, not read from the folder, so ordinary sessions in the repos stay unaffected.
   ad mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$(ad workspace "$client")"
   prompt="$(ad prompt "$client")"
-  # The adapter starts the configured AI harness; Claude Code is the default.
+  ad harness "$client" >/dev/null   # a leftover unsupported harness stops here, with its error, before any window exists
+  # The head runs Claude Code.
   start="$AGENTDECK launch-head $client '$prompt'${fresh:+ --fresh}"
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T ": $client"
@@ -127,7 +131,6 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   "${TM[@]}" split-window -v -l 50% -t "$client:1.4" -c "$ws" "$AGENTDECK usage $client"
   "${TM[@]}" select-pane -t "$client:1.5" -T "Usage"
   "${TM[@]}" set -g @agentdeck "$HOME_DIR/agentdeck.py"
-  "${TM[@]}" set -t "$client" @agentdeck_harness "$(ad harness "$client")"
   "${TM[@]}" set -t "$client" @agentdeck_flags "$pane_flags"   # bin/update respawns panes with these
   "${TM[@]}" set -t "$client" status-left "#[bg=#2563EB,fg=#FFFFFF,bold] AGENT#[bg=#1D4ED8,fg=#FFFFFF,bold]DECK #[bg=#1E293B,fg=#FFFFFF,bold] $client #[default] "
   "${TM[@]}" set -t "$client" status-right "#($AGENTDECK status $client) #[fg=#94A3B8]|#[default] %H:%M #[range=user|agentdeckexit]#[bg=#DC2626,fg=#FFFFFF,bold] exit #[norange default]"

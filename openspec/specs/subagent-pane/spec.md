@@ -8,7 +8,7 @@ How hook events are attributed to the head or a sub-agent so the sub-agent pane 
 
 ### Requirement: Claude head calls are never attributed to a sub-agent
 
-For a Claude-shaped hook payload (no Copilot envelope keys), AgentDeck MUST treat a `PreToolUse` or `PostToolUse` without `agent_id` as the head's, whatever its `session_id`, and MUST NOT infer or synthesize an agent ID from the session.
+AgentDeck MUST treat a `PreToolUse` or `PostToolUse` without `agent_id` as the head's, whatever its `session_id`, and MUST NOT infer or synthesize an agent ID from the session.
 
 #### Scenario: Head launch after a sub-agent started is a launch
 
@@ -22,7 +22,7 @@ For a Claude-shaped hook payload (no Copilot envelope keys), AgentDeck MUST trea
 
 - **GIVEN** an empty event log
 - **WHEN** a Claude-shaped `PreToolUse` for `Bash` with `session_id` `S` and no `agent_id` is handled
-- **THEN** no event with an `agent` of the form `copilot-N` is appended.
+- **THEN** no event with a non-empty `agent` is appended.
 
 #### Scenario: Head's outside actions ask instead of being blocked
 
@@ -79,31 +79,3 @@ For a Claude-shaped hook payload (no Copilot envelope keys), AgentDeck MUST trea
 - **GIVEN** a running row left on a guessed name because the name its `bind` carried (`delta`) was held
 - **WHEN** the holder is renamed to its own tag, freeing `delta`
 - **THEN** the waiting row is renamed `delta`, and its helpers and cards (including a helper's blocked card) follow.
-
-### Requirement: Copilot identity is unchanged
-
-Session-based identity MUST still apply to Copilot-shaped payloads.
-
-#### Scenario: Copilot fixtures still pass
-
-- **GIVEN** the existing Copilot tests in `HookFlowTest` (camelCase `sessionId`, `toolCalls`, `agentType`, identifier-less starts and stops)
-- **WHEN** the full suite runs
-- **THEN** they pass unchanged.
-
-#### Scenario: Copilot-tagged hook entry marks payloads Copilot
-
-- **GIVEN** a snake_case payload (`hook_event_name`, `session_id`, `tool_name`, no camelCase key)
-- **WHEN** it arrives through `agentdeck.py hook-auto --copilot` (the command in the Copilot plugin's `hooks.json` and in the file `install_copilot_hooks()` writes)
-- **THEN** it is treated as Copilot (session fallback applies), while the same payload through `agentdeck.py hook <client>` stays Claude.
-
-#### Scenario: Claude plugin hook entry keeps the head on the head
-
-- **GIVEN** a Claude-shaped head payload (shared `session_id`, `transcript_path`, no `agent_id`)
-- **WHEN** it arrives through the Claude plugin's `hooks/hooks.json` command (bare `hook-auto`)
-- **THEN** no event carries a `copilot-N` agent or parent, and the head's launch is logged as `launch`, not `sublaunch`.
-
-#### Scenario: Shape detection survives double normalization
-
-- **GIVEN** a Copilot payload `{"sessionId": "s1", "agentType": "build"}` and a Claude payload with `hook_event_name`, `session_id` and `transcript_path`
-- **WHEN** each is passed through `normalize_hook_payload()` twice
-- **THEN** the Copilot one is detected as Copilot both times and the Claude one as Claude both times.

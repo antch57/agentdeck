@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AgentDeck: coordinate AI harnesses and focused sub-agent groups.
+"""AgentDeck: coordinate Claude Code and focused sub-agent groups.
 
 Usage:
   agentdeck [--help|--version]
@@ -33,7 +33,6 @@ Internal commands:
   agentdeck.py summary <client>         Finished work grouped by repo and change
   agentdeck.py launch-head <client> <prompt-file> [--fresh]
                                       Start the configured AI harness
-  agentdeck.py install-hooks           Install the global Copilot hook
   agentdeck.py init <client>            Create a default profile for a client
   agentdeck.py clients                  List clients
   agentdeck.py harness <client>         Print the harness this client launches with
@@ -62,9 +61,8 @@ from pathlib import Path
 
 
 def package_version():
-    """Return the version from the canonical package manifest."""
-    manifest = Path(__file__).with_name("plugin.json")
-    return json.loads(manifest.read_text())["version"]
+    """Return the version from the root VERSION file (the Homebrew copy keeps it)."""
+    return Path(__file__).with_name("VERSION").read_text().strip()
 
 
 def print_help():
@@ -165,8 +163,6 @@ def personality_text(client=None):
 
 BUILTIN_STYLES = Path(__file__).resolve().parent / "styles"
 USER_STYLES = Path.home() / ".agentdeck" / "styles"
-# The co-author trailer a harness requires on every commit, if any.
-HARNESS_TRAILERS = {"copilot": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"}
 STYLE_PLACEHOLDER = "<!-- AgentDeck: add this client's conventions below. -->"
 
 
@@ -187,9 +183,7 @@ def style_path(name):
 def style_text(client):
     """The client's technical style: its chosen style file plus its own STYLE.md."""
     text = style_path(setting(client, "style")).read_text().strip()
-    trailer = HARNESS_TRAILERS.get(harness_name(client))
-    text = text.replace("{coauthor}", "- Keep the `%s` trailer on every commit." % trailer if trailer
-                        else "- Keep any co-author trailer the harness adds.")
+    text = text.replace("{coauthor}", "- Keep any co-author trailer the harness adds.")
     own = client_dir(client) / "STYLE.md"
     extra = own.read_text().split(STYLE_PLACEHOLDER, 1)[-1].strip() if own.exists() else ""
     if extra:
@@ -286,8 +280,8 @@ BUILTIN_DEFAULTS = {
     "style": "conventional",
     "quiet_minutes": 10,
     "desktop_notifications": True,
-    # Keep working without stopping to ask: Copilot's --autopilot, Claude's
-    # auto permission mode (a classifier approves safe actions).
+    # Keep working without stopping to ask: Claude's auto permission mode
+    # (a classifier approves safe actions).
     "autopilot": True,
     # The guard decides Bash commands from the programs they run, not their text.
     # false brings back the raw-text matching (the rollback).
@@ -308,7 +302,7 @@ BUILTIN_DEFAULTS = {
     # skills from disk (see render_skill_refs), so the orchestrator never
     # carries them.
     "plugins": {"*": False},
-    # By plugin name, so it resolves under Claude or Copilot alike.
+    # By plugin name, resolved under ~/.claude/plugins.
     "subagent_plugins": ["superpowers"],
     "skills": {},
 }
@@ -320,13 +314,10 @@ def repo_defaults():
 
 # The source of truth for every user setting: config key, CLI flag, type,
 # default, help and where a file may set it. Types: str, num, bool, list
-# (comma separated), command (a command line, or a list of words in a file),
-# map:<kind> (repeatable NAME=VALUE flag, merged by entry).
+# (comma separated), map:<kind> (repeatable NAME=VALUE flag, merged by entry).
 SETTINGS_SCHEMA = [
     {"key": "harness", "flag": "--harness", "type": "str", "default": "claude",
-     "help": "AI harness: claude or copilot", "scope": "any"},
-    {"key": "harness_command", "flag": "--harness-command", "type": "command", "default": None,
-     "help": "command that starts a custom harness", "scope": "any"},
+     "choices": ["claude"], "help": "AI harness (supported: claude)", "scope": "any"},
     {"key": "personality", "flag": "--personality", "type": "str", "default": "default",
      "help": "personality name", "scope": "any"},
     {"key": "style", "flag": "--style", "type": "str", "default": "conventional",
@@ -379,7 +370,7 @@ DOC_DEFAULTS = {"models": "see Default models", "skills": "all on",
                 "workspace": "<workspaces>/<client>"}
 SCOPE_TEXT = {"any": "any file", "flag": "flag only", "flag+global": "flag, global file",
               "flag+profile": "flag, profile file", "file": "file only"}
-METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "command": "CMD", "map:str": "ROLE=NAME",
+METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "map:str": "ROLE=NAME",
             "map:bool": "NAME=on|off", "map:skill": "NAME=STATE"}
 PATH_KEYS = ("config", "home", "workspaces", "workspace")
 
@@ -432,7 +423,6 @@ def settings_help():
         lines.append("  %-30s %s" % (usage, e["help"]))
         lines.append("  %-30s [key %s; %s; default: %s]"
                      % ("", e["key"], scope_text(e), doc_default(e)))
-    lines.append("  %-30s same as --harness claude / --harness copilot" % "--claude, --copilot")
     return "\n".join(lines)
 
 
@@ -458,13 +448,41 @@ def retired_env_set():
     """The retired variables still set in the environment, in table order."""
     return [name for name in RETIRED_ENV if name in os.environ]
 
-# Active command-line overrides: {key: value} and {key: flag text}.
-CLI = {"values": {}, "sources": {}}
+# Settings and flags AgentDeck no longer has. A retired flag is read and ignored (with its
+# value, when it takes one) and warned about once; a retired key in a settings file is
+# dropped and warned about once per file. The None entry holds flags that never had a key.
+RETIRED_SETTINGS = {
+    "harness_command": {"flags": {"--harness-command": True},
+                        "note": "AgentDeck runs on Claude Code only"},
+    None: {"flags": {"--claude": False, "--copilot": False},
+           "note": "use --harness claude"},
+}
+
+
+def retired_flags():
+    """{retired flag: (does it take a value, the note that follows its warning)}."""
+    return {flag: (takes_value, entry["note"])
+            for entry in RETIRED_SETTINGS.values() for flag, takes_value in entry["flags"].items()}
+
+
+# Set by bin/agentdeck after its first check of the flags, so its many calls warn once.
+RETIRED_FLAGS_WARNED = "AGENTDECK_RETIRED_FLAGS_WARNED"
+
+
+def retired_flag_line(flag):
+    """The warning for a retired flag that was given."""
+    return "warning: %s is retired and ignored; %s" % (flag, retired_flags()[flag][1])
+
+
+# Active command-line overrides: {key: value} and {key: flag text}. "retired" holds the
+# retired flags given this run, and "hook" is set for hook commands, which keep stderr clean.
+CLI = {"values": {}, "sources": {}, "retired": [], "hook": False}
 
 
 def settings_flag_names():
-    """Every flag the parser knows, with whether it takes a value."""
-    names = {"--claude": False, "--copilot": False}
+    """Every settings flag the parser reads as a setting, with whether it takes a value.
+    Retired flags are not here, so the guard never skips one (it fails closed)."""
+    names = {}
     for e in SETTINGS_SCHEMA:
         if not e["flag"]:
             continue
@@ -485,15 +503,22 @@ def parse_cli_flags(args):
     a subcommand is never read as a flag."""
     values, sources = {}, {}
     by_flag = {e["flag"]: e for e in SETTINGS_SCHEMA if e["flag"]}
+    retired = retired_flags()
     i = 0
     while i < len(args) and args[i].startswith("--") and args[i] not in ("--help", "--version"):
         arg = args[i]
         i += 1
         name, eq, inline = arg.partition("=")
-        if name in ("--claude", "--copilot"):
-            if eq:
-                raise RuntimeError("%s takes no value; use --harness %s" % (name, name[2:]))
-            values["harness"], sources["harness"] = name[2:], name
+        if name in retired:
+            if retired[name][0]:
+                if not eq:
+                    if i >= len(args):
+                        raise RuntimeError("%s needs a value" % name)
+                    i += 1
+            elif eq:
+                raise RuntimeError("%s takes no value" % name)
+            if name not in CLI["retired"]:
+                CLI["retired"].append(name)
             continue
         entry = by_flag.get(name)
         if entry is None and name.startswith("--no-"):
@@ -539,12 +564,10 @@ def validate_setting(key, value, source):
         raise RuntimeError("invalid %s %s from %s: expected %s" % (name, shown, source, what))
 
     if kind == "str":
-        return value if isinstance(value, str) else bad("text")
-    if kind == "command":
-        if isinstance(value, str) or (isinstance(value, list) and value
-                                      and all(isinstance(v, str) for v in value)):
+        choices = SCHEMA_BY_KEY[key].get("choices")
+        if isinstance(value, str) and (not choices or value in choices):
             return value
-        bad("a command line or a list of words")
+        bad(" or ".join(choices) if choices and isinstance(value, str) else "text")
     if kind == "num":
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value
@@ -606,8 +629,6 @@ def cli_flags():
                 out += [e["flag"], "%s=%s" % (name, entry)]
         elif kind == "list":
             out += [e["flag"], ",".join(value)]
-        elif kind == "command" and isinstance(value, list):
-            out += [e["flag"], shlex.join(value)]
         else:
             out += [e["flag"], str(value)]
     return out
@@ -675,6 +696,12 @@ def scoped(kind, path, data):
     per file and key on stderr."""
     out = {}
     for key, value in data.items():
+        if key in RETIRED_SETTINGS:
+            if (str(path), key) not in WARNED and not CLI["hook"]:
+                print('warning: %s sets "%s", which is retired and ignored; %s' % (
+                    path, key, RETIRED_SETTINGS[key]["note"]), file=sys.stderr)
+            WARNED.add((str(path), key))
+            continue
         entry = SCHEMA_BY_KEY.get(key)
         if entry is None or kind in SCOPE_FILES[entry["scope"]]:
             out[key] = value
@@ -814,7 +841,7 @@ def role_prompt(client):
             out.append(line)
     rules = (Path(__file__).resolve().parent / "sub_agents" / "RULES.md").read_text()
     start = rules.index("## Lessons & Feedback")
-    feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Copilot sub-agent feedback instructions", 1)
+    feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Sub-agent feedback instructions", 1)
     feedback = feedback.replace("{client}", client).replace(
         "{agentdeck}", agentdeck_command())
     out.append("\n\n" + feedback)
@@ -979,174 +1006,27 @@ def effective_models(client):
     return {role: rows.get(role, ("Claude default", "")) for role in MODEL_ROLES + tuple(TEAMS)}
 
 
-def harness_command(client, prompt_file, fresh=False):
-    """Build a harness command without assuming every harness is Claude Code."""
-    name = harness_name(client)
-    if name == "claude":
-        args = ["claude"]
-        if not fresh and has_chat(client):
-            args.append("--continue")
-        orchestrator = client_model(client, "orchestrator")
-        if orchestrator:
-            args += ["--model", orchestrator]
-        if setting(client, "autopilot"):
-            args += ["--permission-mode", "auto"]
-        args += ["--agents", agents_json(client),
-                 "--settings", str(launch_settings(client)),
-                 "--mcp-config", str(client_dir(client) / ".mcp.json"),
-                 "--append-system-prompt", Path(prompt_file).read_text()]
-        return args
-    command = setting(client, "harness_command")
-    if name == "copilot" and not command:
-        args = ["copilot"]
-        if setting(client, "autopilot"):
-            args.append("--autopilot")
-        if not fresh:
-            args.append("--continue")
-        orchestrator = client_model(client, "orchestrator")
-        if orchestrator:
-            args += ["--model", copilot_model(orchestrator)]
-        # Copilot's equivalents of Claude's --append-system-prompt and --agents: the
-        # head and the groups are agent files in a folder loaded with --add-dir, so
-        # the user's own ~/.copilot (global instructions, plugins, login) stays in use.
-        args += ["--agent", COPILOT_HEAD_AGENT,
-                 "--add-dir", str(ensure_copilot_agents(client, prompt_file)),
-                 "--add-dir", workspace(client)]
-        mcp = client_dir(client) / ".mcp.json"
-        if mcp.exists():
-            args += ["--additional-mcp-config", "@" + str(mcp)]
-        # With COPILOT_PLUGIN_DIR_ONLY (see harness_env) only these plugins load.
-        for root in copilot_session_plugins(client):
-            args += ["--plugin-dir", str(root)]
-        # Copilot's way to let background groups read the skill files without a prompt.
-        for root in subagent_plugin_roots(client):
-            args += ["--add-dir", str(root / "skills")]
-        return args
-    if not command:
-        raise RuntimeError("harness %r needs a harness_command in AgentDeck config" % name)
-    import shlex
-    parts = shlex.split(command) if isinstance(command, str) else list(command)
-    prompt_text = Path(prompt_file).read_text()
-    values = {"client": client, "workspace": workspace(client), "prompt": str(prompt_file),
-              "prompt_text": prompt_text, "personality": personality_name(client)}
-    return [str(part).format(**values) for part in parts]
-
-
-COPILOT_AGENT_MARKER = "<!-- Generated by AgentDeck; do not edit. -->"
-
-
-COPILOT_HEAD_AGENT = "agentdeck"
-# Copilot ships built-in agents (for example `research`) that win over a custom
-# agent of the same name, so AgentDeck's groups are agentdeck-<group> there.
-COPILOT_ROLE_PREFIX = "agentdeck-"
-COPILOT_HEAD_NOTE = """## On Copilot
-
-Your groups are custom agents named `agentdeck-<group>` (for example
-`agentdeck-build`, `agentdeck-research`). Wherever these rules say
-`subagent_type`, use the task tool's `agent_type` with that name.
-"""
-
-
-def copilot_role(name):
-    """Map a Copilot agent name (agentdeck-build) back to its group (build)."""
-    name = str(name or "")
-    if name.startswith(COPILOT_ROLE_PREFIX) and name[len(COPILOT_ROLE_PREFIX):] in TEAMS:
-        return name[len(COPILOT_ROLE_PREFIX):]
-    return name
-
-
-def copilot_agent_dir(client):
-    """The ignored per-client folder Copilot loads with --add-dir (its .github/agents)."""
-    return state_dir(client) / "copilot"
-
-
-def copilot_agent_file(description, prompt, model=None):
-    front = "description: " + json.dumps(description) + "\n"
-    if model:
-        front += "model: " + json.dumps(copilot_model(model)) + "\n"
-    return "---\n" + front + "---\n\n" + COPILOT_AGENT_MARKER + "\n\n" + prompt.strip() + "\n"
-
-
-# AgentDeck's model names are Claude Code's aliases; Copilot wants full ids.
-# Anything else (a full id, `auto`) passes through unchanged.
-COPILOT_MODELS = {"opus": "claude-opus-5.5", "sonnet": "claude-sonnet-5.5",
-                  "haiku": "claude-haiku-5.5", "fable": "claude-fable-5.2"}
-
-
-def copilot_model(model):
-    return COPILOT_MODELS.get(str(model).lower(), model)
-
-
-def copilot_installed_plugins():
-    """{name@marketplace: (folder, enabled in Copilot)} for the user's Copilot plugins."""
-    enabled = {}
-    try:
-        text = (copilot_home() / "config.json").read_text()
-        text = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("//"))
-        for entry in json.loads(text).get("installedPlugins") or []:
-            enabled["%s@%s" % (entry.get("name"), entry.get("marketplace"))] = entry.get("enabled", True) is not False
-    except (OSError, ValueError, AttributeError):
-        pass
-    found = {}
-    for d in sorted((copilot_home() / "installed-plugins").glob("*/*")):
-        if d.is_dir():
-            key = "%s@%s" % (d.name, d.parent.name)
-            found[key] = (d, enabled.get(key, True))
-    return found
-
-
-def copilot_session_plugins(client):
-    """The plugin folders a Copilot session loads, by the same rules as Claude's
-    enabledPlugins: "*" sets every installed plugin, the subagent plugins stay
-    out (the groups read their skills from disk), and a named plugin wins."""
-    plugins, sources = merged_section(client, "plugins")
-    star = plugins.pop("*", None)
-    installed = copilot_installed_plugins()
-    on = {key: (star if star is not None else enabled) for key, (_, enabled) in installed.items()}
-    names = {p.partition("@")[0] for p in subagent_plugins(client)}
-    on.update({key: False for key in on if key.partition("@")[0] in names})
-    for wanted, value in plugins.items():
-        if sources.get(wanted) == "built-in":
-            continue
-        for key in on:
-            if key == wanted or key.partition("@")[0] == wanted:
-                on[key] = value
-    return [installed[key][0] for key in sorted(on) if on[key]]
-
-
-def harness_env(client):
-    """Environment the harness launches with, on top of AgentDeck's own."""
-    if harness_name(client) == "copilot" and not setting(client, "harness_command"):
-        # Copilot loads every installed plugin unless told otherwise; this keeps it
-        # to the --plugin-dir list, the way Claude's enabledPlugins does.
-        return {"COPILOT_PLUGIN_DIR_ONLY": "true"}
-    return {}
-
-
-def ensure_copilot_agents(client, prompt_file):
-    """Write the head and group agents where Copilot's --add-dir loads them.
-
-    Rewritten at every launch, so removed groups and prompt changes never linger.
-    Returns the folder to pass to --add-dir.
-    """
-    directory = copilot_agent_dir(client) / ".github" / "agents"
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True)
-    head = Path(prompt_file).read_text().rstrip() + "\n\n" + COPILOT_HEAD_NOTE
-    (directory / (COPILOT_HEAD_AGENT + ".agent.md")).write_text(
-        copilot_agent_file("AgentDeck head for %s: plans, dispatches the groups, reports back" % client, head))
-    for role, definition in json.loads(agents_json(client)).items():
-        (directory / (COPILOT_ROLE_PREFIX + role + ".agent.md")).write_text(
-            copilot_agent_file(definition["description"], definition["prompt"], definition.get("model")))
-    return copilot_agent_dir(client)
+def head_command(client, prompt_file, fresh=False):
+    """The command that starts the client's head: Claude Code."""
+    if harness_name(client) != "claude":
+        raise RuntimeError("harness %r is not supported: expected claude" % harness_name(client))
+    args = ["claude"]
+    if not fresh and has_chat(client):
+        args.append("--continue")
+    orchestrator = client_model(client, "orchestrator")
+    if orchestrator:
+        args += ["--model", orchestrator]
+    if setting(client, "autopilot"):
+        args += ["--permission-mode", "auto"]
+    args += ["--agents", agents_json(client),
+             "--settings", str(launch_settings(client)),
+             "--mcp-config", str(client_dir(client) / ".mcp.json"),
+             "--append-system-prompt", Path(prompt_file).read_text()]
+    return args
 
 
 def launch_head(client, prompt_file, fresh=False):
-    if harness_name(client) == "copilot":
-        install_copilot_hooks()  # the user's own Copilot home; rewritten so its path is never stale
-    command = harness_command(client, prompt_file, fresh=fresh)
-    os.environ.update(harness_env(client))
+    command = head_command(client, prompt_file, fresh=fresh)
     os.chdir(workspace(client))
     os.execvp(command[0], command)
 
@@ -1155,7 +1035,7 @@ def profile_hooks(client):
     """Return this client's AgentDeck hooks in Claude Code's settings format.
 
     Each event maps to a list of matcher groups, each with a ``hooks`` array of
-    command entries. Copilot hooks are built by install_copilot_hooks().
+    command entries.
     """
     command = "python3 %s hook %s" % (agentdeck_command(), client)
 
@@ -1173,24 +1053,6 @@ def profile_hooks(client):
     }
 
 
-def copilot_home():
-    return Path(os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot"))
-
-
-def install_copilot_hooks(home=None):
-    """Install the AgentDeck hook in the selected Copilot home."""
-    destination = (home or copilot_home()) / "hooks" / "agentdeck.json"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    command = "python3 %s hook-auto --copilot" % str(agentdeck_script())
-    hooks = {event: [{"type": "command", "command": command,
-                      **({"matcher": ".*"} if event == "PreToolUse" else {}),
-                      "timeoutSec": 10}]
-             for event in ("PreToolUse", "PostToolUse", "SubagentStart",
-                           "SubagentStop", "SessionStart", "UserPromptSubmit")}
-    destination.write_text(json.dumps({"version": 1, "hooks": hooks}, indent=2) + "\n")
-    return destination
-
-
 def client_for_path(path):
     """Find the AgentDeck client whose workspace contains path."""
     target = Path(path).expanduser().resolve()
@@ -1205,9 +1067,8 @@ def client_for_path(path):
     return max(matches)[1] if matches else None
 
 
-def handle_auto_hook(raw, copilot=False):
-    """Handle a plugin hook. copilot is set only by Copilot's own hook files (`hook-auto
-    --copilot`); the Claude plugin calls bare `hook-auto`, and payload shape decides."""
+def handle_auto_hook(raw):
+    """Handle a plugin hook: the Claude plugin calls bare `hook-auto`."""
     data = json.loads(raw)
     if isinstance(data, str):
         try:
@@ -1223,8 +1084,6 @@ def handle_auto_hook(raw, copilot=False):
                 return no_client_output(data)
         except GuardTimeout:
             return no_client_limit(data, TIMED_OUT)
-    if copilot:
-        data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
 
 
@@ -1277,8 +1136,8 @@ def no_client_limit(data, why):
 
 
 def no_client_output(data):
-    """hook-auto with no AgentDeck client for the payload (C7). The hook is installed globally for
-    Copilot, so a session outside AgentDeck must keep working: only the text rules and the
+    """hook-auto with no AgentDeck client for the payload (C7). The plugin hook is global, so
+    a session outside AgentDeck must keep working: only the text rules and the
     blocked-owner scan (names from the global settings file) decide. A blocked owner is denied
     for everyone; a text-rule match denies a sub-agent and asks the head; else no decision."""
     if not is_pre_tool_use(data):
@@ -1303,10 +1162,10 @@ def no_client_output(data):
     return None
 
 
-def run_auto_hook(raw, copilot=False):
-    """main()'s hook-auto (the plugin and Copilot path): any error fails closed like `hook` (C7)."""
+def run_auto_hook(raw):
+    """main()'s hook-auto (the plugin path): any error fails closed like `hook` (C7)."""
     try:
-        return handle_auto_hook(raw, copilot=copilot)
+        return handle_auto_hook(raw)
     except Exception as exc:
         client = os.environ.get("AGENTDECK_CLIENT")
         try:
@@ -1339,10 +1198,9 @@ def init_client(client):
     c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
-    harness = CLI["values"].get("harness") or settings().get("harness") or "claude"
     # The profile only; settings go in agentdeck.settings.json files, so improved
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
-    profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
+    profile = {"connectors": [], "allowed_mcp_prefixes": []}
     files = {
         SETTINGS_FILE: profile,
         ".mcp.json": {"mcpServers": {}},
@@ -1351,25 +1209,24 @@ def init_client(client):
         f = c / name
         if not f.exists():
             f.write_text(json.dumps(data, indent=2) + "\n")
-    if harness == "claude":
-        claude_settings = c / ".claude" / "settings.json"
-        claude_settings.parent.mkdir(parents=True, exist_ok=True)
-        if not claude_settings.exists():
-            claude_settings.write_text(json.dumps({
-                "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
-                "enableAllProjectMcpServers": True,
-                "permissions": {
-                    "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
-                              "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
-                              "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
-                              "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)"],
-                    "additionalDirectories": [ws]},
-            }, indent=2) + "\n")
+    claude_settings = c / ".claude" / "settings.json"
+    claude_settings.parent.mkdir(parents=True, exist_ok=True)
+    if not claude_settings.exists():
+        claude_settings.write_text(json.dumps({
+            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
+            "enableAllProjectMcpServers": True,
+            "permissions": {
+                "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
+                          "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
+                          "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
+                          "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)"],
+                "additionalDirectories": [ws]},
+        }, indent=2) + "\n")
     ws_settings = Path(ws) / SETTINGS_FILE
     Path(ws).mkdir(parents=True, exist_ok=True)  # the harness starts in it
     if not ws_settings.exists():
-        # AgentDeck's own file, for either harness: empty slots for this client's
-        # overrides; built-in defaults fill the rest.
+        # AgentDeck's own file: empty slots for this client's overrides;
+        # built-in defaults fill the rest.
         ws_settings.write_text(json.dumps({"models": {}, "plugins": {}, "skills": {}}, indent=2) + "\n")
     style = c / "STYLE.md"
     if not style.exists():
@@ -1417,7 +1274,7 @@ SESSION_ID_KEYS = {"session_id", "sessionId"}
 
 
 def lifecycle_id(value):
-    """Extract only known agent identifiers from Claude/Copilot hook payloads."""
+    """Extract only known agent identifiers from Claude hook payloads."""
     if isinstance(value, dict):
         for key in AGENT_ID_KEYS:
             if key in value and isinstance(value[key], (str, int)):
@@ -1454,174 +1311,14 @@ def _session_id(value):
     return ""
 
 
-def _agent_for_session(client, session_id):
-    if not session_id:
-        return ""
-    for event in reversed(read_events(client)):
-        if ((event.get("session_id") == session_id or event.get("agent") == session_id)
-                and event.get("agent")):
-            return event["agent"]
-    return ""
-
-
-COPILOT_KEYS = ("toolCalls", "toolName", "toolArgs", "sessionId", "hookEventName",
-                "agentType", "lastAssistantMessage", "_copilot")
-
-
-def is_copilot_payload(d):
-    """True for a Copilot hook envelope; Claude's snake_case payloads never match.
-
-    Normalization keeps the original keys, so the answer is the same after a
-    second pass (main() and handle_hook() both normalize).
-    """
-    return isinstance(d, dict) and any(key in d for key in COPILOT_KEYS)
-
-
 def normalize_hook_payload(client, payload):
-    """Translate Copilot hook envelopes into the Claude-shaped hook contract."""
+    """Claude sends exact event names and snake_case fields; only the tool name needs cleaning."""
     if not isinstance(payload, dict):
         return payload
     d = dict(payload)
-    event = d.get("hook_event_name") or d.get("hookEventName") or d.get("eventName") or d.get("event")
-    if event:
-        d["hook_event_name"] = {
-            "pretooluse": "PreToolUse", "posttooluse": "PostToolUse",
-            "subagentstart": "SubagentStart", "subagentstop": "SubagentStop",
-            "sessionstart": "SessionStart", "userpromptsubmit": "UserPromptSubmit",
-        }.get(str(event).replace("_", "").lower(), event)
-
-    calls = d.get("toolCalls")
-    call = calls[-1] if isinstance(calls, list) and calls and isinstance(calls[-1], dict) else None
-    if call is None and isinstance(d.get("toolName"), str):
-        call = d
-    if call is not None:
-        d["_copilot"] = True
-        tool = canonical_tool_name(call.get("tool_name") or call.get("toolName") or "")
-        d["tool_name"] = tool
-        args = call.get("tool_input")
-        if args is None:
-            args = call.get("toolArgs")
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except (TypeError, ValueError):
-                args = None
-        if isinstance(args, dict):
-            d["tool_input"] = args
-        elif args is not None:
-            # A malformed tool argument must not make the fail-closed hook
-            # crash before it can return a useful decision.
-            d["tool_input"] = {}
-        if "tool_response" in call:
-            d["tool_response"] = call["tool_response"]
-        elif "toolResult" in call:
-            d["tool_response"] = call["toolResult"]
-        if not d.get("hook_event_name"):
-            d["hook_event_name"] = "PostToolUse" if ("toolResult" in call or "tool_response" in call) else "PreToolUse"
-
     if "tool_name" in d:
         d["tool_name"] = canonical_tool_name(d["tool_name"])
-    if not d.get("agent_id"):
-        for key in ("agentId", "agentID", "subagentId", "subagentID"):
-            if key in d:
-                d["agent_id"] = d[key]
-                break
-    if not d.get("agent_type") and d.get("agentType"):
-        d["agent_type"] = d["agentType"]
-    if d.get("agent_type"):
-        d["agent_type"] = copilot_role(d["agent_type"])
-    if not d.get("last_assistant_message"):
-        for key in ("lastAssistantMessage", "lastAssistantMessageText"):
-            if d.get(key):
-                d["last_assistant_message"] = d[key]
-                break
-    if not d.get("hook_event_name"):
-        if d.get("last_assistant_message") or (d.get("result") and not call):
-            d["hook_event_name"] = "SubagentStop"
-        elif d.get("agentType") or d.get("agent_type"):
-            d["hook_event_name"] = "SubagentStart"
-    # Claude shares one session_id between the head and its sub-agents, so the
-    # session fallback would pin head calls on a sub-agent: Copilot only.
-    session_id = _session_id(d) if is_copilot_payload(d) else ""
-    if session_id and not lifecycle_id(d):
-        known = _agent_for_session(client, session_id)
-        if known:
-            d["agent_id"] = known
-        else:
-            sessions = []
-            for event in read_events(client):
-                sid = event.get("session_id")
-                if sid and sid not in sessions:
-                    sessions.append(sid)
-            if session_id not in sessions:
-                sessions.append(session_id)
-            d["agent_id"] = "copilot-%d" % (sessions.index(session_id) + 1)
-    if not lifecycle_id(d) and d.get("hook_event_name") in ("SubagentStart", "SubagentStop"):
-        events = read_events(client)
-        starts = [e.get("agent") for e in events if e.get("type") == "start" and e.get("agent")]
-        if d["hook_event_name"] == "SubagentStart":
-            d["agent_id"] = "copilot-%d" % (len(starts) + 1)
-        else:
-            stopped = {e.get("agent") for e in events if e.get("type") == "stop"}
-            active = [a for a in starts if a not in stopped]
-            if len(active) == 1:
-                d["agent_id"] = active[0]
     return d
-
-
-def _queued_lifecycle_candidates(events):
-    launches, early, started = [], {}, set()
-    for e in events:
-        t = e.get("type")
-        if t in ("launch", "sublaunch"):
-            launches.append(e)
-        elif t == "bind":
-            launches = [x for x in launches if not (
-                x.get("parent") == e.get("parent") and x.get("description") == e.get("description")
-            )]
-            early[e.get("agent", "")] = e
-        elif t == "start":
-            started.add(e.get("agent"))
-            if e.get("agent") in early:
-                early.pop(e["agent"], None)
-            elif launches:
-                launches.pop(0)
-    return launches, [e for e in early.values() if e.get("agent") not in started]
-
-
-def correlate_lifecycle_id(client, payload, event):
-    """Return a stable ID for payloads whose harness omitted one."""
-    found = lifecycle_id(payload)
-    if found:
-        return found
-    session_id = _session_id(payload) if is_copilot_payload(payload) else ""
-    if session_id:
-        found = _agent_for_session(client, session_id)
-        if found:
-            return found
-    events = read_events(client)
-    active = []
-    for e in events:
-        if e.get("type") == "start":
-            active.append(e.get("agent"))
-        elif e.get("type") == "stop":
-            active = [a for a in active if a != e.get("agent")]
-    if event == "stop" and len(active) == 1:
-        # A lone active agent is safe to infer. Once concurrent agents are
-        # active, an identifier-less stop cannot be correlated reliably.
-        return active[0]
-    if event == "start":
-        queued, early = _queued_lifecycle_candidates(events)
-        candidates = sorted(queued + early, key=lambda e: e.get("ts", 0))
-        if candidates:
-            bound = candidates[0].get("agent")
-            if bound:
-                return norm_id(bound)
-        for n in range(1, len(events) + 2):
-            candidate = "copilot-%d" % n
-            if candidate not in active and not any(e.get("agent") == candidate for e in events):
-                return candidate
-    return ""
 
 
 # ---------- labels ----------
@@ -3754,7 +3451,7 @@ TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 
 
 def edit_path(inp):
-    """The file an edit tool call targets: Claude sends file_path, Copilot's edit sends path."""
+    """The file an edit tool call targets: file_path, notebook_path, or a bare path."""
     return inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
 
 
@@ -4798,7 +4495,7 @@ def script_operand(inv):
 
 
 def skip_settings_flags(words):
-    """The index of the first word past the leading settings flags (`agentdeck.py --harness copilot
+    """The index of the first word past the leading settings flags (`agentdeck.py --personality focused
     feedback …`). An unknown flag stops the skip, so it reads as the subcommand and is refused."""
     names = settings_flag_names()
     i = 0
@@ -5028,16 +4725,7 @@ def hook_crash_output(client, raw, exc):
 
 
 def is_role_launch(d, inp):
-    """Does this Agent/Task call go out as one of AgentDeck's groups?
-
-    Copilot's task tool names the agent in agent_type, and there only the
-    agentdeck-<group> names are ours: a bare `research` is Copilot's built-in agent.
-    """
-    name = str(inp.get("agent_type") or "")
-    if name.startswith(COPILOT_ROLE_PREFIX) and copilot_role(name) != name:
-        return True  # Copilot payloads are not always recognised as such, so trust the name itself
-    if d.get("_copilot") and name:
-        return False
+    """Does this Agent/Task call go out as one of AgentDeck's groups?"""
     return inp.get("subagent_type", "general-purpose") in TEAMS
 
 
@@ -5098,15 +4786,10 @@ def pre_tool_use(client, d, tool, inp, aid, session_id, cwd):
     if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
             and not is_role_launch(d, inp):
         role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
-        if d.get("_copilot"):
-            field, names = "agent_type", [COPILOT_ROLE_PREFIX + t for t in TEAMS]
-            role = COPILOT_ROLE_PREFIX + role
-        else:
-            field, names = "subagent_type", list(TEAMS)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": "AgentDeck rule: subagent go out as a role. Send this again with "
-                "%s set to one of %s (for this subagent member: %s), and drop the pasted subagent rules "
-                "from the brief; the role carries them." % (field, ", ".join(names), role)}}
+                "subagent_type set to one of %s (for this subagent member: %s), and drop the pasted subagent "
+                "rules from the brief; the role carries them." % (", ".join(TEAMS), role)}}
     if aid and tool in ("Agent", "Task"):
         used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
         if used >= MAX_HELPERS:
@@ -5164,12 +4847,9 @@ def handle_hook(client, d):
     tool = d.get("tool_name", "")
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
-    if (not aid and ev in ("PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop")
-            and (ev == "SubagentStop" or lifecycle_id(d)
-                 or (is_copilot_payload(d) and _session_id(d)))):
-        aid = correlate_lifecycle_id(client, d, "start" if ev == "SubagentStart" else
-                                     "stop" if ev == "SubagentStop" else "")
-    if ev == "SubagentStop" and not aid:
+    if not aid:
+        aid = lifecycle_id(d)
+    if ev in ("SubagentStart", "SubagentStop") and not aid:
         return None
     session_id = _session_id(d)
     if ev == "SessionStart":
@@ -5267,15 +4947,6 @@ def fold(client):
         live = {c["name"] for c in subagent.values() if c["status"] == "running"}
         return live | {it["id"] for it in items if it["key"] not in cleared}
 
-    def pop_queued(parent=None):
-        choices = [(e, q) for q in (launches, sublaunches) for e in q
-                   if parent is None or e.get("parent") == parent]
-        if not choices:
-            return {}
-        chosen, queue = min(choices, key=lambda pair: pair[0].get("ts", 0))
-        queue.remove(chosen)
-        return chosen
-
     def top_of(x):
         while x.get("parent") in subagent:
             x = subagent[x["parent"]]
@@ -5344,21 +5015,17 @@ def fold(client):
         elif t == "start":
             lab = early.pop(e["agent"], None)
             if lab is None:
-                if str(e.get("agent", "")).startswith("copilot-"):
-                    # Identifier-less Copilot callbacks use a global FIFO queue.
-                    lab = pop_queued()
-                else:
-                    # Prefer a helper launch whose parent is still running. Stale
-                    # helper launches are ignored; otherwise they hide a new worker
-                    # row beneath a finished parent in the pane.
-                    lab = {}
-                    for index, queued in enumerate(sublaunches):
-                        parent = subagent.get(queued.get("parent") or "")
-                        if parent and parent.get("status") == "running":
-                            lab = sublaunches.pop(index)
-                            break
-                    if not lab and launches:
-                        lab = launches.pop(0)
+                # Prefer a helper launch whose parent is still running. Stale
+                # helper launches are ignored; otherwise they hide a new worker
+                # row beneath a finished parent in the pane.
+                lab = {}
+                for index, queued in enumerate(sublaunches):
+                    parent = subagent.get(queued.get("parent") or "")
+                    if parent and parent.get("status") == "running":
+                        lab = sublaunches.pop(index)
+                        break
+                if not lab and launches:
+                    lab = launches.pop(0)
             boss = subagent.get(lab.get("parent") or "")
             if boss:
                 name = helper_name(subagent, boss)
@@ -5606,7 +5273,6 @@ def team_of(name):
 
 
 def free_names(client, role=None):
-    role = copilot_role(role) if role else role
     subagent, items = fold(client)
     used = {c["name"] for c in subagent if c["status"] == "running"} | {it["id"] for it in items}
     order = TEAMS[role][1] + EXTRAS if role in TEAMS else SUBAGENT_NAMES
@@ -5626,7 +5292,7 @@ def claude_config_dir():
 def locate_transcript(agent_id, session_id=None):
     """Find a subagent's transcript under the Claude config dir; None when there is none."""
     aid = norm_id(agent_id)
-    if not aid or aid.startswith("copilot-") or any(ch in aid for ch in "/*?["):
+    if not aid or any(ch in aid for ch in "/*?["):
         return None
     sid = str(session_id or "*")
     if "/" in sid:
@@ -5814,41 +5480,26 @@ def group_models(models=None):
             for role in TEAMS}
 
 
-def plugin_install_path(plugin, harness="claude"):
-    """Where an installed plugin lives, or None. `plugin` is a name ("superpowers")
-    or name@marketplace. The client's harness home is searched first, then the
-    other one, so a Copilot client finds Copilot's copy."""
+def plugin_install_path(plugin):
+    """Where an installed plugin lives under ~/.claude/plugins, or None. `plugin`
+    is a name ("superpowers") or name@marketplace."""
     name, _, market = plugin.partition("@")
     claude = Path(os.path.expanduser("~/.claude/plugins"))
-    copilot_homes = [copilot_home()]
-
-    def in_claude():
-        try:
-            entries = json.loads((claude / "installed_plugins.json").read_text()).get("plugins", {})
-        except (OSError, ValueError, AttributeError):
-            entries = {}
-        for key, versions in sorted(entries.items()):
-            if key.partition("@")[0] == name and (not market or key.partition("@")[2] == market):
-                for entry in versions or []:
-                    if entry.get("installPath") and Path(entry["installPath"]).is_dir():
-                        return Path(entry["installPath"])
-        found = sorted(claude.glob("cache/%s/%s/*/" % (market or "*", name)))
-        return found[-1] if found else None
-
-    def in_copilot():
-        found = sorted(d for home in copilot_homes
-                       for d in (home / "installed-plugins").glob("%s/%s" % (market or "*", name)) if d.is_dir())
-        return found[0] if found else None
-
-    for look in ((in_copilot, in_claude) if harness == "copilot" else (in_claude, in_copilot)):
-        root = look()
-        if root:
-            return root
-    return None
+    try:
+        entries = json.loads((claude / "installed_plugins.json").read_text()).get("plugins", {})
+    except (OSError, ValueError, AttributeError):
+        entries = {}
+    for key, versions in sorted(entries.items()):
+        if key.partition("@")[0] == name and (not market or key.partition("@")[2] == market):
+            for entry in versions or []:
+                if entry.get("installPath") and Path(entry["installPath"]).is_dir():
+                    return Path(entry["installPath"])
+    found = sorted(claude.glob("cache/%s/%s/*/" % (market or "*", name)))
+    return found[-1] if found else None
 
 
 def subagent_plugin_roots(client):
-    roots = (plugin_install_path(p, harness_name(client)) for p in subagent_plugins(client))
+    roots = (plugin_install_path(p) for p in subagent_plugins(client))
     return [r for r in roots if r and (r / "skills").is_dir()]
 
 
@@ -5863,7 +5514,7 @@ def render_skill_refs(client, text):
 
     def one(match):
         plugin, skill = match.groups()
-        root = plugin_install_path(keys[plugin], harness_name(client)) if plugin in keys else None
+        root = plugin_install_path(keys[plugin]) if plugin in keys else None
         path = root / "skills" / skill / "SKILL.md" if root else None
         if path and path.is_file():
             return ("the %s `%s` skill: read `%s` and follow it "
@@ -6883,9 +6534,7 @@ def render_status(client):
         word = {"ok": "ok", "auth": "login", "pending": "approve", "off": "off"}.get(st, "down" if st != "?" else "...")
         parts.append("%s #[fg=%s]%s#[fg=default]" % (short_name(name), color, word))
     settings = {}
-    settings_file = (client_dir(client) / ".claude" / "settings.json"
-                     if harness_name(client) == "claude"
-                     else Path(workspace(client)) / ".github" / "copilot" / "settings.json")
+    settings_file = client_dir(client) / ".claude" / "settings.json"
     try:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
@@ -7012,6 +6661,7 @@ def loop(render, client, once, clickable=False):
 
 
 def main(argv):
+    CLI["retired"], CLI["hook"] = [], False
     if len(argv) > 1 and argv[1].startswith("--") and argv[1] not in ("--help", "-h", "--version", "-V"):
         try:
             CLI["values"], CLI["sources"], rest = parse_cli_flags(argv[1:])
@@ -7029,15 +6679,21 @@ def main(argv):
         print_help()
         return 1
     cmd = argv[1]
-    if cmd not in ("hook", "hook-auto"):   # hooks answer a harness: keep their stderr clean
+    CLI["hook"] = cmd in ("hook", "hook-auto")
+    if not CLI["hook"]:   # hooks answer a harness: keep their stderr clean
         for name in retired_env_set():
             print(retired_env_line(name), file=sys.stderr)
+        if not os.environ.get(RETIRED_FLAGS_WARNED):   # the launcher warns once, then sets it
+            for flag in CLI["retired"]:
+                print(retired_flag_line(flag), file=sys.stderr)
     if cmd == "retired-env":
         for name in retired_env_set():
             print(name)
         return 0
     if cmd == "flags":
         for name, takes_value in settings_flag_names().items():
+            print("%s %s" % (name, "value" if takes_value else "none"))
+        for name, (takes_value, _) in retired_flags().items():
             print("%s %s" % (name, "value" if takes_value else "none"))
         return 0
     if cmd == "clients":
@@ -7093,17 +6749,17 @@ def main(argv):
             return 1
         launch_head(argv[2], argv[3], fresh="--fresh" in argv)
         return 0
-    if cmd == "install-hooks":
-        print(install_copilot_hooks())
-        return 0
     if cmd == "desktop":
         desktop(argv[2], " ".join(argv[3:]))
         return 0
     if cmd == "hook-auto":
-        out = run_auto_hook(sys.stdin.read(), copilot="--copilot" in argv[2:])
+        out = run_auto_hook(sys.stdin.read())
         if out:
             print(json.dumps(out))
         return 0
+    if len(argv) < 3:   # an unknown command, or one missing its client
+        print_help()
+        return 1
     client = argv[2]
     if cmd == "hook":
         raw = sys.stdin.read()

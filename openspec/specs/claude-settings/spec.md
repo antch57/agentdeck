@@ -28,13 +28,13 @@ How AgentDeck generates the hooks and permission rules in a client's Claude Code
 
 #### Scenario: The hook command carries the active flags
 
-- **GIVEN** settings flags `--harness copilot --personality "two words"` are active
+- **GIVEN** settings flags `--style conventional --personality "two words"` are active
 - **WHEN** `profile_hooks("acme")` is called
-- **THEN** the command is `python3 <agentdeck.py> --harness copilot --personality 'two words' hook acme`, each word shell-quoted.
+- **THEN** the command is `python3 <agentdeck.py> --personality 'two words' --style conventional hook acme`, each word shell-quoted, in schema order.
 
 #### Scenario: A new Claude profile stores no AgentDeck paths
 
-- **GIVEN** the global harness is `claude` and client `foobar` has no profile
+- **GIVEN** client `foobar` has no profile
 - **WHEN** `init_client("foobar")` runs
 - **THEN** `clients/foobar/.claude/settings.json` has no `hooks` key and does not contain `agentdeck.py`.
 
@@ -44,21 +44,10 @@ How AgentDeck generates the hooks and permission rules in a client's Claude Code
 
 #### Scenario: Only Edit rules for worktrees and openspec
 
-- **GIVEN** the global harness is `claude` and client `foobar` has no profile
+- **GIVEN** client `foobar` has no profile
 - **WHEN** `init_client("foobar")` runs
 - **THEN** no entry in `permissions.allow` starts with `Write(`
 - **AND** `permissions.allow` contains `Edit(<workspace>/projects/*/worktrees/**)` and `Edit(<workspace>/projects/*/repos/*/openspec/**)`.
-
-### Requirement: Copilot hooks keep the flat format
-
-The Copilot hook file written by `install_copilot_hooks()` MUST keep the `{"version": 1, "hooks": {event: [flat entries]}}` format with `timeoutSec`.
-
-#### Scenario: Copilot hook file unchanged
-
-- **GIVEN** a temporary Copilot home
-- **WHEN** `install_copilot_hooks(home)` runs
-- **THEN** the written file has `version` 1
-- **AND** each event entry has `type`, `command` and `timeoutSec` at the top level and no `hooks` key.
 
 ### Requirement: AgentDeck hooks and command rule are regenerated at every Claude launch
 
@@ -103,7 +92,7 @@ The Copilot hook file written by `install_copilot_hooks()` MUST keep the `{"vers
 
 ### Requirement: Generated paths survive a Homebrew upgrade
 
-When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<version>/<rest>` and `<prefix>/opt/agentdeck/<rest>` resolves to the same file, every script path AgentDeck writes into hook files, launch settings, permissions and prompts MUST use the `opt` path. Launch-time files are rewritten at every launch, so none keeps a stale versioned path. Otherwise the resolved path MUST be used unchanged.
+When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<version>/<rest>` and `<prefix>/opt/agentdeck/<rest>` resolves to the same file, every script path AgentDeck writes into launch settings, permissions and prompts MUST use the `opt` path. Launch-time files are rewritten at every launch, so none keeps a stale versioned path. Otherwise the resolved path MUST be used unchanged.
 
 #### Scenario: Cellar path maps to opt
 
@@ -120,7 +109,7 @@ When AgentDeck runs from a versioned Homebrew path `<prefix>/Cellar/agentdeck/<v
 #### Scenario: Hooks, permission and prompts use the stable path
 
 - **GIVEN** `agentdeck_script()` returns a stable path different from the resolved script path (patched in the test)
-- **WHEN** `profile_hooks()`, `install_copilot_hooks()`, `launch_settings()` (Claude), `role_prompt()`, `agents_json()` and `ledger_context()` are produced
+- **WHEN** `profile_hooks()`, `launch_settings()`, `role_prompt()`, `agents_json()` and `ledger_context()` are produced
 - **THEN** every command and the `Bash(python3 <path> *)` rule contain the stable path
 - **AND** none contains the resolved Cellar path.
 

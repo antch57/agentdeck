@@ -39,15 +39,79 @@ class PackageTest(unittest.TestCase):
         self.assertIn("metadata is consistent", result.stdout)
 
     def test_package_version_matches_plugin_manifest(self):
-        manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertRegex(manifest["version"], r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
+        text = (ROOT / "VERSION").read_text()
+        self.assertRegex(text, r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\n\Z")
+        version = text.strip()
+        manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(manifest["version"], version)
+        market_version = market["metadata"]["version"] if "metadata" in market else market["plugins"][0]["version"]
+        self.assertEqual(market_version, version)
+
+    def test_copilot_plugin_files_are_gone(self):
+        tracked = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True
+        ).stdout.decode().split("\0")
+        for name in ("plugin.json", "hooks.json", ".github/plugin/marketplace.json",
+                     "agents/agentdeck.agent.md", "docs/harnesses.md"):
+            self.assertNotIn(name, tracked)
+        for name in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "hooks/hooks.json"):
+            self.assertIn(name, tracked)
+
+    def test_version_prints_from_version_file(self):
+        result = subprocess.run([sys.executable, str(ROOT / "agentdeck.py"), "--version"],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "AgentDeck " + (ROOT / "VERSION").read_text().strip())
+
+    def test_release_tooling_names_the_three_version_files(self):
+        wanted = ["VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]
+        for module in (package, release_version):
+            self.assertEqual([p.relative_to(ROOT).as_posix() for p in module.VERSION_FILES], wanted)
+        branch = (ROOT / "scripts" / "release_branch.sh").read_text()
+        self.assertIn("git add " + " ".join(wanted) + "\n", branch)
+        self.assertNotIn(".github/plugin", branch)
+
+    def _fixture(self, version, claude_version=None):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / ".claude-plugin").mkdir()
+        (tmp / "VERSION").write_text(version + "\n")
+        claude_version = claude_version or version
+        (tmp / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": claude_version}) + "\n")
+        (tmp / ".claude-plugin" / "marketplace.json").write_text(
+            json.dumps({"metadata": {"version": claude_version}, "plugins": [{"version": claude_version}]}) + "\n")
+        return tmp, tuple(tmp / n for n in ("VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"))
+
+    def test_release_bump_rewrites_version_file(self):
+        tmp, files = self._fixture("0.1.0")
+        original = release_version.VERSION_FILES
+        release_version.VERSION_FILES = files
+        try:
+            release_version.update_metadata("0.1.1")
+            self.assertEqual(release_version.package_version(), "0.1.1")
+        finally:
+            release_version.VERSION_FILES = original
+        self.assertEqual((tmp / "VERSION").read_text(), "0.1.1\n")
+        market = json.loads((tmp / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(market["metadata"]["version"], "0.1.1")
+        self.assertEqual(json.loads((tmp / ".claude-plugin" / "plugin.json").read_text())["version"], "0.1.1")
+
+    def test_disagreeing_version_files_are_caught(self):
+        tmp, files = self._fixture("9.9.9", "0.8.2")
+        saved = (package.VERSION_FILES, package.ROOT)
+        package.VERSION_FILES, package.ROOT = files, tmp
+        try:
+            with self.assertRaisesRegex(ValueError, r"version mismatch.*VERSION=9\.9\.9"):
+                package.version()
+        finally:
+            package.VERSION_FILES, package.ROOT = saved
 
     def test_package_rejects_semver_leading_zeroes(self):
         self.assertIsNone(package.SEMVER.fullmatch("01.2.3"))
 
     def test_release_tag_matches_package_version(self):
-        manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertEqual(package.validate_tag(f"v{manifest['version']}"), manifest["version"])
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertEqual(package.validate_tag(f"v{version}"), version)
         with self.assertRaisesRegex(ValueError, "does not match package version"):
             package.validate_tag("v9.9.9")
         with self.assertRaisesRegex(ValueError, "vMAJOR.MINOR.PATCH"):
@@ -64,7 +128,7 @@ class PackageTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            version = json.loads((ROOT / "plugin.json").read_text())["version"]
+            version = (ROOT / "VERSION").read_text().strip()
             root = f"agentdeck-{version}/"
             with tarfile.open(output / f"agentdeck-{version}.tar.gz") as archive:
                 names = archive.getnames()
@@ -73,7 +137,7 @@ class PackageTest(unittest.TestCase):
             for nameset in (names, zip_names):
                 self.assertIn(root + "install.sh", nameset)
                 self.assertIn(root + "agentdeck.py", nameset)
-                self.assertIn(root + "plugin.json", nameset)
+                self.assertIn(root + "VERSION", nameset)
                 self.assertNotIn(root + "agentdeck.rb", nameset)
         finally:
             shutil.rmtree(output, ignore_errors=True)
@@ -265,11 +329,13 @@ from pathlib import Path
 version = os.environ["VERSION"]
 written = os.environ.get("APPLY_VERSION", version)
 names = () if os.environ.get("APPLY_NOOP") else (
-    "plugin.json", ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json", ".github/plugin/marketplace.json")
+    "VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json")
 for name in names:
     path = Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if name == "VERSION":
+        path.write_text(written + "\\n")
+        continue
     if name.endswith("marketplace.json"):
         data = {"metadata": {"version": written}, "plugins": [{"version": written}]}
     else:
@@ -509,4 +575,90 @@ class ReleaseBranchScriptTest(unittest.TestCase):
         self.assertIn("VERSION is required", result.output)
         self.assertEqual(self.gh_calls(), [])
         self.assertEqual(self.origin_refs(), before)
+
+
+class CopilotHookCleanupTest(unittest.TestCase):
+    """install.sh and uninstall.sh remove AgentDeck's old Copilot hook file."""
+
+    OURS = '{"hooks": {"x": [{"command": "python3 /x/agentdeck.py hook-auto --copilot"}]}}'
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.tmp / "home"
+        self.prefix = self.tmp / "bin"
+        self.copilot = self.tmp / "copilot"
+        self.stubs = self.tmp / "stubs"
+        for path in (self.home, self.prefix, self.stubs, self.copilot / "hooks"):
+            path.mkdir(parents=True)
+        stub = self.stubs / "uname"
+        stub.write_text("#!/bin/sh\necho Linux\n")
+        stub.chmod(0o755)
+        self.hook = self.copilot / "hooks" / "agentdeck.json"
+        self.disabled = self.copilot / "hooks" / "agentdeck.json.disable"
+
+    def run_script(self, script, *args):
+        env = {
+            "HOME": str(self.home),
+            "COPILOT_HOME": str(self.copilot),
+            "PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
+        }
+        return subprocess.run(
+            ["bash", str(ROOT / script), *args, "--prefix", str(self.prefix)],
+            env=env, capture_output=True, text=True,
+        )
+
+    def test_uninstall_removes_agentdeck_hook_file(self):
+        self.hook.write_text(self.OURS)
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.hook.exists())
+        self.assertIn(f"Removed old Copilot hook: {self.hook}", result.stdout)
+
+    def test_install_removes_agentdeck_hook_file_before_macos_check(self):
+        self.hook.write_text(self.OURS)
+        result = self.run_script("install.sh", "--no-notifier")
+        self.assertFalse(self.hook.exists())
+        self.assertIn(f"Removed old Copilot hook: {self.hook}", result.stdout)
+
+    def test_install_check_removes_nothing(self):
+        self.hook.write_text(self.OURS)
+        self.run_script("install.sh", "--check")
+        self.assertEqual(self.hook.read_text(), self.OURS)
+
+    def test_foreign_hook_file_and_disable_sibling_are_kept(self):
+        self.hook.write_text('{"hooks": {}}')
+        self.disabled.write_text(self.OURS)
+        for script in ("uninstall.sh", "install.sh"):
+            result = self.run_script(script)
+            if script == "uninstall.sh":
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.hook.read_text(), '{"hooks": {}}')
+            self.assertEqual(self.disabled.read_text(), self.OURS)
+            self.assertNotIn("Removed old Copilot hook", result.stdout)
+
+    def test_file_naming_only_one_marker_is_kept(self):
+        self.hook.write_text('{"command": "python3 /x/agentdeck.py status"}')
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.hook.exists())
+
+    def test_missing_file_is_not_an_error(self):
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Copilot", result.stdout)
+
+    def test_symlink_is_not_removed(self):
+        target = self.tmp / "elsewhere.json"
+        target.write_text(self.OURS)
+        self.hook.symlink_to(target)
+        result = self.run_script("uninstall.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.hook.is_symlink())
+        self.assertTrue(target.exists())
+
+    def test_installer_installs_no_copilot_hook(self):
+        text = (ROOT / "install.sh").read_text()
+        self.assertNotIn("install-hooks", text)
+        self.assertNotRegex(text, r"(?m)^\s*(have )?copilot\b")
 

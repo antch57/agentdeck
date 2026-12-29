@@ -752,3 +752,11 @@ are available when launched by AgentDeck, not when Copilot is started manually.
 - `home` and `workspaces` belong to the global file, `workspace` to the
   profile; a nearer file that sets one is ignored with one warning, never an
   error.
+
+## Update 2026-12-28: Claude only
+
+AgentDeck runs on Claude Code only. The Copilot adapter is gone: its launch,
+agent files, global hook file, plugin files and `--copilot`, `--claude` and
+`--harness-command` flags. The `harness` setting and `--harness` stay and
+accept only `claude`. The Copilot entries above describe how things were and
+are kept as history; they are not how AgentDeck works now.

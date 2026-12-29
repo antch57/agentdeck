@@ -36,14 +36,10 @@ def ad(*args):
 def make_client(root):
     c = Path(root) / "clients" / "acme"
     (c / "state").mkdir(parents=True)
-    (c / ".github" / "copilot").mkdir(parents=True)
     (c / "agentdeck.settings.json").write_text(json.dumps({
         "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
         "allowed_mcp_prefixes": ["mcp__atlassian__"],
-    }))
-    (c / ".github" / "copilot" / "settings.json").write_text(json.dumps({
-        "enabledPlugins": {"superpowers@x": True, "datadog@x": False}
     }))
     return c
 
@@ -111,10 +107,10 @@ class CliTest(unittest.TestCase):
         )
 
     def test_python_version_comes_from_package_metadata(self):
-        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        version = (HERE.parent / "VERSION").read_text().strip()
         result = self.run_cli("--version")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(result.stdout.strip(), "AgentDeck %s" % version)
         self.assertEqual(result.stderr, "")
 
     def test_python_help_is_available_without_a_client(self):
@@ -126,11 +122,11 @@ class CliTest(unittest.TestCase):
 
     def test_shell_entry_point_handles_version_and_help(self):
         launcher = HERE.parent / "bin" / "agentdeck"
-        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        package = (HERE.parent / "VERSION").read_text().strip()
         version = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, check=False)
         help_result = subprocess.run([str(launcher), "--help"], capture_output=True, text=True, check=False)
         self.assertEqual(version.returncode, 0)
-        self.assertEqual(version.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(version.stdout.strip(), "AgentDeck %s" % package)
         self.assertEqual(help_result.returncode, 0)
         self.assertIn("Usage:", help_result.stdout)
 
@@ -255,7 +251,7 @@ class GuardTest(unittest.TestCase):
         self.assertIsNotNone(self.check("Edit", {"file_path": "/other/projects/p/worktrees/x/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
-    def test_copilot_edit_path_is_checked_like_file_path(self):
+    def test_edit_path_is_checked_like_file_path(self):
         self.assertIsNone(self.check("Edit", {"path": "/ws/projects/p/worktrees/sms/feat-x/src/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"path": "/ws/projects/p/repos/sms/src/a.py"}))
 
@@ -325,122 +321,83 @@ class HookFlowTest(Base):
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
-    def test_copilot_nested_ids_update_head_and_helper(self):
-        r = self.root
-        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"}})
-        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"},
-                     "tool_response": {"result": {"agent": {"id": "agent-c1"}}}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent": {"id": "agent-c1"}, "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "PreToolUse", "agent": {"id": "c1"}, "tool_name": "Agent",
-                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"}})
-        run_hook(r, {"hook_event_name": "PostToolUse", "agentId": "c1", "tool_name": "Agent",
-                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"},
-                     "tool_response": {"response": {"subagentId": "agent-c2"}}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "subagent": {"subagent_id": "agent-c2"}})
-        run_hook(r, {"hook_event_name": "PreToolUse", "agentId": "c2", "tool_name": "Bash",
-                     "tool_input": {"command": "pytest"}})
-        run_hook(r, {"hook_event_name": "SubagentStop", "subagent": {"id": "c2"},
-                     "last_assistant_message": "RESULT: done - helper complete"})
-        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
-        self.assertEqual(rows["c1"]["repo"], "api")
-        self.assertEqual(rows["c2"]["parent"], "c1")
-        self.assertIn("pytest", " ".join(f["now"] for f in rows["c2"]["feed"]))
-        self.assertEqual(rows["c2"]["status"], "done")
-        self.assertEqual(agentdeck.waiting_items("acme"), [])
+    def test_copilot_envelope_is_not_translated(self):
+        out = run_hook(self.root, {"hookEventName": "preToolUse", "toolName": "bash",
+                                   "toolArgs": json.dumps({"command": "pytest"}), "sessionId": "s1"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), [])
 
-    def test_identifierless_copilot_starts_match_launches_fifo(self):
-        r = self.root
-        for description, task in (("first", "one"), ("second", "two")):
-            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                         "tool_input": {"description": description,
-                                        "prompt": "repo: api / change: c / task: %s" % task}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual([c["task"] for c in rows], ["one", "two"])
-        self.assertEqual(len({c["id"] for c in rows}), 2)
-        run_hook(r, {"hook_event_name": "SubagentStop", "last_assistant_message": "RESULT: done - first"})
-        by_id = {c["id"]: c for c in agentdeck.subagent_state("acme")}
-        self.assertEqual(by_id["copilot-1"]["status"], "running")
-        self.assertEqual(by_id["copilot-2"]["status"], "running")
-        self.assertEqual(len(by_id), 2)
+    def test_hook_auto_ignores_a_trailing_copilot_word(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "session_id": "S",
+                   "cwd": str(self.root / "ws"), "tool_input": {
+                       "description": "d", "subagent_type": "build",
+                       "prompt": "subagent: delta / repo: api / change: c / task 1: a"}}
 
-    def test_identifierless_stop_matches_the_only_active_agent(self):
-        r = self.root
-        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "only", "prompt": "repo: api / change: c / task: only"}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStop",
-                     "last_assistant_message": "RESULT: done - only"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["id"], rows[0]["status"]), ("copilot-1", "done"))
+        def run(root, *words):
+            (Path(root) / "clients").mkdir(exist_ok=True)
+            if not (Path(root) / "clients" / "acme").exists():
+                shutil.copytree(self.client, Path(root) / "clients" / "acme")
+            env = dict(os.environ, AGENTDECK_ROOT=str(root), AGENTDECK_CLIENT="acme",
+                       AGENTDECK_NOTIFY_LOG=str(Path(root) / "notify.log"),
+                       AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"))
+            p = subprocess.run(ad(*words), input=json.dumps(payload), capture_output=True,
+                               text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout, [e for e in agentdeck.read_events("acme")]
 
-    def test_identifierless_stop_with_concurrent_agents_is_ignored(self):
-        r = self.root
-        for description, task in (("first", "one"), ("second", "two")):
-            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                         "tool_input": {"description": description,
-                                        "prompt": "repo: api / change: c / task: %s" % task}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStop",
-                     "last_assistant_message": "RESULT: done - ambiguous"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual([(c["id"], c["status"]) for c in rows],
-                         [("copilot-1", "running"), ("copilot-2", "running")])
-        self.assertEqual(agentdeck.waiting_items("acme"), [])
+        with tempfile.TemporaryDirectory() as other:
+            plain_out, _ = run(other, "hook-auto")
+        flagged_out, _ = run(self.root, "hook-auto", "--copilot")
+        self.assertEqual(flagged_out, plain_out)
+        events = agentdeck.read_events("acme")
+        self.assertEqual([e["type"] for e in events].count("launch"), 1)
+        self.assertEqual([e for e in events if str(e.get("agent", "")).startswith("copilot-")
+                          or str(e.get("parent", "")).startswith("copilot-")], [])
 
-    def test_copilot_envelope_populates_custom_pane(self):
-        r = self.root
-        run_hook(r, {"sessionId": "s1", "toolCalls": [{
-            "toolName": "task",
-            "toolArgs": {"description": "copilot task",
-                         "prompt": "repo: api / change: c / Task 1: build pane"},
-        }]})
-        run_hook(r, {"sessionId": "s1", "agentType": "build"})
-        run_hook(r, {"sessionId": "s1", "toolCalls": [{
-            "toolName": "Bash", "toolArgs": {"command": "pytest"},
-        }]})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["repo"], rows[0]["task"], rows[0]["status"]),
-                         ("api", "Task 1: build pane", "running"))
-        self.assertIn("pytest", rows[0]["now"])
-        run_hook(r, {"sessionId": "copilot-1", "toolCalls": [{
-            "toolName": "Bash", "toolArgs": {"command": "python -V"},
-        }]})
-        self.assertIn("python -V", agentdeck.subagent_state("acme")[0]["now"])
-        run_hook(r, {"sessionId": "s1", "agentType": "build",
-                     "lastAssistantMessage": "RESULT: done - pane is live"})
-        self.assertEqual(agentdeck.subagent_state("acme")[0]["status"], "done")
+    def test_agentdeck_group_name_is_not_a_role(self):
+        out = json.loads(run_hook(self.root, {
+            "hook_event_name": "PreToolUse", "tool_name": "Agent", "agent_type": "agentdeck-build",
+            "tool_input": {"description": "d",
+                           "prompt": "subagent: delta / repo: api / change: c / task 1: a"}},
+            as_sent=True))
+        d = out["hookSpecificOutput"]
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertIn("subagent_type", d["permissionDecisionReason"])
+        self.assertNotIn("agentdeck-build", d["permissionDecisionReason"])
 
-    def copilot_task(self, agent_type):
-        return json.loads(run_hook(self.root, {"toolCalls": [{
-            "toolName": "task",
-            "toolArgs": {"description": "d", "agent_type": agent_type,
-                         "prompt": "repo: api / change: c / task 1: x"}}]}) or "{}")
-
-    def test_copilot_role_agents_pass_the_role_guard(self):
-        self.assertNotIn("deny", json.dumps(self.copilot_task("agentdeck-research")))
-
-    def test_role_agent_name_counts_even_when_the_payload_is_not_recognised_as_copilot(self):
-        self.assertTrue(agentdeck.is_role_launch({}, {"agent_type": "agentdeck-build"}))
-        self.assertFalse(agentdeck.is_role_launch({}, {"agent_type": "research"}))
+    def test_role_launch_is_the_subagent_type_only(self):
         self.assertTrue(agentdeck.is_role_launch({}, {"subagent_type": "build"}))
+        self.assertFalse(agentdeck.is_role_launch({}, {"agent_type": "agentdeck-build"}))
+        self.assertFalse(agentdeck.is_role_launch({}, {"subagent_type": "Explore"}))
 
-    def test_copilot_built_in_agents_are_sent_back_as_a_role(self):
-        reason = self.copilot_task("research")["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("agent_type set to one of agentdeck-design", reason)
-        self.assertNotIn("subagent_type", reason)
+    def test_identifierless_start_is_ignored(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t",
+                                            "prompt": "subagent: delta / repo: api / change: c / task 1: a"}})
+        before = agentdeck.read_events("acme")
+        out = run_hook(self.root, {"hook_event_name": "SubagentStart", "session_id": "S",
+                                   "agent_type": "build"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), before)
 
-    def test_copilot_agent_names_map_back_to_groups(self):
-        d = agentdeck.normalize_hook_payload("acme", {"sessionId": "s1", "agentType": "agentdeck-build"})
-        self.assertEqual(d["agent_type"], "build")
-        self.assertEqual(agentdeck.copilot_role("agentdeck-nope"), "agentdeck-nope")
-        self.assertEqual(agentdeck.copilot_role("explore"), "explore")
+    def test_identifierless_stop_is_ignored(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "x1", "agent_type": "build"})
+        before = agentdeck.read_events("acme")
+        out = run_hook(self.root, {"hook_event_name": "SubagentStop", "session_id": "S",
+                                   "last_assistant_message": "RESULT: done - x"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), before)
+        self.assertEqual([c["status"] for c in agentdeck.subagent_state("acme")], ["running"])
+
+    def test_nested_agent_id_in_the_agent_tool_response_still_binds(self):
+        header = "subagent: delta / repo: api / change: c / task 1: a"
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t", "prompt": header}})
+        run_hook(self.root, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t", "prompt": header},
+                             "tool_response": {"agentId": "x1"}})
+        binds = [e for e in agentdeck.read_events("acme") if e["type"] == "bind"]
+        self.assertEqual([(e["agent"], e.get("parent", "")) for e in binds], [("x1", "")])
 
     def test_unrelated_response_id_does_not_bind_launch(self):
         r = self.root
@@ -516,26 +473,6 @@ class HookFlowTest(Base):
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
-    def test_numbered_approval_consumes_through_normalized_copilot_hook(self):
-        for i in range(15):
-            agentdeck.add_wait("acme", "unrelated %d" % i)
-        push = "git" + " push"
-        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                  "tool_input": {"command": push + " origin main"}}
-        first = json.loads(run_hook(self.root, action))
-        self.assertEqual(first["hookSpecificOutput"]["permissionDecision"], "ask")
-        card = next(item for item in agentdeck.waiting_items("acme") if item["kind"] == "head_approval")
-        self.assertEqual(card["num"], 16)
-        run_hook(self.root, {"hook_event_name": "UserPromptSubmit",
-                             "prompt": "%d yes" % card["num"]})
-        copilot_action = {"hook_event_name": "PreToolUse",
-                          "toolCalls": [{"toolName": "bash",
-                                         "toolArgs": {"command": push + " origin main"}}]}
-        self.assertEqual(run_hook(self.root, copilot_action), "")
-        self.assertEqual(len(agentdeck.waiting_items("acme")), 15)
-        denied = json.loads(run_hook(self.root, copilot_action))
-        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
-
     def test_malformed_or_unrelated_head_approval_stays_pending(self):
         push = "git" + " push"
         action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -577,9 +514,7 @@ class ClaudeSessionTest(Base):
     def test_head_call_before_any_subagent_gets_no_synthetic_id(self):
         self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                      "tool_input": {"command": "ls"}})
-        synthetic = [e for e in self.events()
-                     if str(e.get("agent", "")).startswith("copilot-")]
-        self.assertEqual(synthetic, [])
+        self.assertEqual([e for e in self.events() if e.get("agent")], [])
 
     def test_head_outside_action_asks_instead_of_being_blocked(self):
         self.start("x1")
@@ -610,24 +545,11 @@ class ClaudeSessionTest(Base):
         rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
         self.assertIn("pytest", rows["x2"]["now"])
 
-    def test_shape_detection_survives_double_normalization(self):
-        copilot = {"sessionId": "s1", "agentType": "build"}
-        claude = {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                  "transcript_path": "/tmp/claude/S.jsonl", "tool_name": "Bash",
-                  "tool_input": {"command": "ls"}}
-        for payload, expected in ((copilot, True), (claude, False)):
-            once = agentdeck.normalize_hook_payload("acme", payload)
-            twice = agentdeck.normalize_hook_payload("acme", once)
-            self.assertEqual(agentdeck.is_copilot_payload(once), expected)
-            self.assertEqual(agentdeck.is_copilot_payload(twice), expected)
-        self.assertFalse(agentdeck.lifecycle_id(agentdeck.normalize_hook_payload(
-            "acme", agentdeck.normalize_hook_payload("acme", claude))))
-
 
     def run_entry(self, command, payload):
         """Run a plugin hook command line as its harness would, with the plugin root filled in."""
         repo = str(AGENTDECK.parent)
-        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo).replace("$COPILOT_HOOK_DIR", repo)
+        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo)
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
@@ -646,39 +568,20 @@ class ClaudeSessionTest(Base):
                 dict(base, hook_event_name="SubagentStart", agent_id="a1", agent_type="build"),
                 dict(base, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"})]
 
-    def copilot_tagged(self):
-        return [e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")
-                or str(e.get("parent", "")).startswith("copilot-")]
-
     def test_claude_plugin_entry_keeps_the_head_on_the_head(self):
         hooks = json.loads((AGENTDECK.parent / "hooks" / "hooks.json").read_text())["hooks"]
         command = hooks["PreToolUse"][0]["hooks"][0]["command"]
         for payload in self.head_payloads():
             self.run_entry(command, payload)
-        self.assertEqual(self.copilot_tagged(), [])
         types = [e["type"] for e in self.events()]
         self.assertIn("launch", types)  # the head's own launch, not a helper's sublaunch
         self.assertNotIn("sublaunch", types)
 
-    def test_copilot_plugin_entry_marks_a_snake_case_payload_copilot(self):
-        hooks = json.loads((AGENTDECK.parent / "hooks.json").read_text())["hooks"]
-        command = hooks["PreToolUse"][0]["command"]
-        self.run_entry(command, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertTrue(self.copilot_tagged())
-
-    def test_installed_copilot_hook_marks_a_snake_case_payload_copilot(self):
-        data = json.loads(agentdeck.install_copilot_hooks(self.root / "copilot-home").read_text())
-        commands = {entry["command"] for entries in data["hooks"].values() for entry in entries}
-        self.assertEqual(len(commands), 1)
-        self.run_entry(commands.pop(), {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                                        "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertTrue(self.copilot_tagged())
 
     def test_hook_client_keeps_the_same_snake_case_payload_claude(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
                              "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertEqual([e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")], [])
+        self.assertEqual([e for e in self.events() if e.get("agent")], [])
 
 
 class RowKeepsResultAndNameTest(Base):
@@ -952,19 +855,9 @@ class StackingTest(Base):
 class NewClientTest(Base):
     def setUp(self):
         super().setUp()
-        self.global_config.write_text(json.dumps({"harness": "copilot"}))
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
         self.set_flags("--workspaces", str(self.ws_home))
-
-    def test_new_copilot_client_writes_no_harness_files_into_the_workspace(self):
-        agentdeck.init_client("acme2")
-        ws = self.root / "da_lab_clients" / "acme2"
-        self.assertEqual(sorted(f.name for f in ws.iterdir()), ["agentdeck.settings.json"])
-        self.assertFalse((ws / ".mcp.json").exists())
-        self.assertFalse((ws / "AGENTS.md").exists())
-        self.assertEqual(json.loads((self.root / "clients" / "acme2" / ".mcp.json").read_text()),
-                         {"mcpServers": {}})
 
     def test_workspace_follows_client_name(self):
         self.assertEqual(agentdeck.workspace("foobar"), str(self.ws_home / "foobar"))
@@ -1003,96 +896,30 @@ class NewClientTest(Base):
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertEqual(agentdeck.config("foobar")["connectors"], [])
         self.assertEqual(agentdeck.find_specs("foobar"), [])
+        self.assertTrue((c / ".claude" / "settings.json").is_file())
+        self.assertNotIn("harness", json.loads((c / "agentdeck.settings.json").read_text()))
 
-    def copilot_agents(self, client="foobar", head="HEAD PROMPT"):
-        agentdeck.init_client(client)
-        prompt = self.root / "head-prompt.md"
-        prompt.write_text(head)
-        folder = agentdeck.ensure_copilot_agents(client, prompt)
-        return folder, folder / ".github" / "agents"
+    def test_no_copilot_files_are_written(self):
+        home = self.root / "copilot-empty"
+        home.mkdir()
+        with patch.dict(os.environ, {"COPILOT_HOME": str(home)}):
+            agentdeck.init_client("foobar")
+            prompt = self.root / "prompt.md"
+            prompt.write_text("head")
+            agentdeck.head_command("foobar", prompt)
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertFalse((self.root / "clients" / "foobar" / "state" / "copilot").exists())
+        self.assertFalse((self.ws_home / "foobar" / ".github" / "copilot").exists())
 
-    def test_copilot_agents_include_role_feedback_rules(self):
-        folder, agents = self.copilot_agents()
-        self.assertEqual(folder, agentdeck.state_dir("foobar") / "copilot")
-        text = (agents / "agentdeck-build.agent.md").read_text()
-        self.assertTrue(text.startswith('---\ndescription: "AgentDeck build group.'))
-        self.assertIn("Generated by AgentDeck; do not edit.", text)
-        self.assertIn("The feedback round, before your RESULT line", text)
-        self.assertIn("feedback_items foobar", text)
-        self.assertFalse((self.ws_home / "foobar" / ".github" / "agents").exists())
 
-    def test_copilot_groups_never_take_a_built_in_agent_name(self):
-        _, agents = self.copilot_agents()
-        names = sorted(f.name for f in agents.iterdir())
-        self.assertIn("agentdeck-research.agent.md", names)
-        self.assertNotIn("research.agent.md", names)
-        self.assertTrue(all(n.startswith("agentdeck") for n in names))
 
-    def test_copilot_head_agent_carries_the_head_prompt(self):
-        _, agents = self.copilot_agents(head="You are the AgentDeck head.")
-        text = (agents / "agentdeck.agent.md").read_text()
-        self.assertIn("You are the AgentDeck head.", text)
-        self.assertIn("agentdeck-research", text)  # the Copilot note on group names
 
-    def test_copilot_agents_drop_stale_files(self):
-        _, agents = self.copilot_agents()
-        (agents / "agentdeck-gone.agent.md").write_text("old")
-        self.copilot_agents()
-        self.assertFalse((agents / "agentdeck-gone.agent.md").exists())
 
-    def test_copilot_groups_run_on_their_configured_models(self):
-        _, agents = self.copilot_agents()
-        self.assertIn('model: "claude-opus-5.5"', (agents / "agentdeck-design.agent.md").read_text())
-        self.assertIn('model: "claude-sonnet-5.5"', (agents / "agentdeck-research.agent.md").read_text())
-        self.assertIn('model: "claude-haiku-5.5"', (agents / "agentdeck-triage.agent.md").read_text())
-        self.assertNotIn("model:", (agents / "agentdeck.agent.md").read_text().split("---")[1])
 
-    def test_copilot_model_names_map_from_claude_aliases(self):
-        self.assertEqual(agentdeck.copilot_model("opus"), "claude-opus-5.5")
-        self.assertEqual(agentdeck.copilot_model("gpt-5.6-sol"), "gpt-5.6-sol")
 
-    def fake_copilot_plugins(self, enabled=True):
-        home = self.root / "copilot-user"
-        for market, name in (("superpowers-marketplace", "superpowers"), ("awesome", "linter")):
-            (home / "installed-plugins" / market / name).mkdir(parents=True)
-        (home / "config.json").write_text("// managed\n" + json.dumps({"installedPlugins": [
-            {"name": "linter", "marketplace": "awesome", "enabled": enabled}]}))
-        os.environ["COPILOT_HOME"] = str(home)
-        self.addCleanup(os.environ.pop, "COPILOT_HOME", None)
-        return home
 
-    def test_copilot_session_loads_no_plugins_by_default(self):
-        self.fake_copilot_plugins()
-        agentdeck.init_client("foobar")
-        self.assertEqual(agentdeck.copilot_session_plugins("foobar"), [])
-        self.assertEqual(agentdeck.harness_env("foobar"), {"COPILOT_PLUGIN_DIR_ONLY": "true"})
 
-    def test_copilot_session_plugins_follow_the_settings_but_never_load_superpowers(self):
-        home = self.fake_copilot_plugins()
-        agentdeck.init_client("foobar")
-        ws = Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json"
-        ws.write_text(json.dumps({"plugins": {"*": True}}))
-        self.assertEqual(agentdeck.copilot_session_plugins("foobar"),
-                         [home / "installed-plugins" / "awesome" / "linter"])
-        ws.write_text(json.dumps({"plugins": {"linter": False, "superpowers": True}}))
-        self.assertEqual(agentdeck.copilot_session_plugins("foobar"),
-                         [home / "installed-plugins" / "superpowers-marketplace" / "superpowers"])
 
-    def test_autopilot_can_be_turned_off(self):
-        agentdeck.init_client("foobar")
-        (Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json").write_text('{"autopilot": false}')
-        (self.root / "prompt.md").write_text("head")
-        with patch("agentdeck.copilot_installed_plugins", return_value={}):
-            self.assertNotIn("--autopilot", agentdeck.harness_command("foobar", self.root / "prompt.md"))
-
-    def test_copilot_launch_leaves_copilot_home_alone(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
-        (self.root / "prompt.md").write_text("head")
-        os.environ.pop("COPILOT_HOME", None)
-        with patch("agentdeck.os.chdir"), patch("agentdeck.os.execvp"), \
-                patch("agentdeck.install_copilot_hooks"):
-            agentdeck.launch_head("acme", str(self.root / "prompt.md"))
-        self.assertNotIn("COPILOT_HOME", os.environ)
 
     def test_prompt_inlines_the_shared_role(self):
         agentdeck.init_client("foobar")
@@ -1103,6 +930,8 @@ class NewClientTest(Base):
         self.assertIn("feedback_items foobar", text)
         self.assertIn("Relaxed, sharp, and lightly playful", text)
         self.assertIn("## Technical style", text)
+        self.assertIn("## Sub-agent feedback instructions", text)
+        self.assertNotIn("Copilot sub-agent", text)
         self.assertNotIn("@/", text)
 
     def test_personality_can_be_selected_from_a_custom_file(self):
@@ -1113,85 +942,61 @@ class NewClientTest(Base):
             agents = json.loads(agentdeck.agents_json("acme"))
             self.assertIn("Be curious, relaxed, and concise.", agents["research"]["prompt"])
 
-    def test_custom_harness_command_uses_safe_template_arguments(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({
-            "harness": "custom",
-            "workspace": str(self.root / "ws"),
-            "harness_command": [
-                "my-agent", "--prompt-file", "{prompt}",
-                "--workspace", "{workspace}", "--client", "{client}"
-            ],
-        }))
-        prompt = self.root / "prompt.md"
-        prompt.write_text("head prompt")
-        self.assertEqual(agentdeck.harness_name("acme"), "custom")
-        self.assertEqual(agentdeck.harness_command("acme", prompt), [
-            "my-agent", "--prompt-file", str(prompt),
-            "--workspace", str(self.root / "ws"),
-            "--client", "acme",
-        ])
 
-    def test_custom_harness_command_can_inline_prompt_text(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({
-            "harness": "opencode",
-            "harness_command": ["opencode", "--prompt", "{prompt_text}"],
-        }))
-        prompt = self.root / "prompt.md"
-        prompt.write_text("head prompt")
-        self.assertEqual(agentdeck.harness_command("acme", prompt),
-                         ["opencode", "--prompt", "head prompt"])
 
-    def test_clients_can_select_different_harnesses_concurrently(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
-        other = self.root / "clients" / "other"
-        (other / "state").mkdir(parents=True)
-        (other / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
-        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
-        self.assertEqual(agentdeck.harness_name("other"), "claude")
 
-    @patch("agentdeck.plugin_install_path", return_value=None)
-    def test_copilot_uses_persistent_interactive_mode(self, _):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
-        (self.root / "prompt.md").write_text("head")
-        (self.client / ".mcp.json").unlink(missing_ok=True)
-        agents = str(agentdeck.copilot_agent_dir("acme"))
-        tail = ["--model", "claude-sonnet-5.5",
-                "--agent", "agentdeck", "--add-dir", agents, "--add-dir", agentdeck.workspace("acme")]
-        with patch("agentdeck.copilot_installed_plugins", return_value={}):
-            self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md"),
-                             ["copilot", "--autopilot", "--continue"] + tail)
-            self.assertEqual(agentdeck.harness_command("acme", self.root / "prompt.md", fresh=True),
-                             ["copilot", "--autopilot"] + tail)
 
-    @patch("agentdeck.plugin_install_path", return_value=None)
-    def test_copilot_gets_the_profile_mcp_config(self, _):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
-        (self.root / "prompt.md").write_text("head")
-        (self.client / ".mcp.json").write_text('{"mcpServers": {}}')
-        command = agentdeck.harness_command("acme", self.root / "prompt.md")
-        self.assertEqual(command[-2:], ["--additional-mcp-config", "@%s" % (self.client / ".mcp.json")])
 
-    def test_claude_remains_the_default_harness_command(self):
+    def test_the_launch_command_is_claudes(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
         prompt = self.root / "prompt.md"
         prompt.write_text("head prompt")
-        command = agentdeck.harness_command("acme", prompt, fresh=True)
+        command = agentdeck.head_command("acme", prompt, fresh=True)
         self.assertEqual(command[0], "claude")
-        self.assertIn("--agents", command)
-        self.assertIn("--append-system-prompt", command)
+        for flag in ("--agents", "--settings", "--mcp-config", "--append-system-prompt"):
+            self.assertIn(flag, command)
         self.assertEqual(command[-1], "head prompt")
         mode = command.index("--permission-mode")
         self.assertEqual(command[mode + 1], "auto")  # autopilot, on by default
 
-    def test_new_claude_profile_stores_no_agentdeck_paths(self):
+    def test_a_retired_harness_command_is_not_run(self):
         self.global_config.write_text(json.dumps({"harness": "claude"}))
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({
+            "harness": "claude", "harness_command": "my-ai {prompt}"}))
+        prompt = self.root / "prompt.md"
+        prompt.write_text("head prompt")
+        command = agentdeck.head_command("acme", prompt, fresh=True)
+        self.assertEqual(command[0], "claude")
+        self.assertNotIn("my-ai", " ".join(command))
+
+    def test_install_hooks_is_not_a_command(self):
+        home = self.root / "copilot-empty"
+        home.mkdir()
+        env = dict(os.environ, COPILOT_HOME=str(home))
+        out = subprocess.run(ad("install-hooks"), capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("config <client>", out.stdout)
+        self.assertNotIn("Traceback", out.stderr)
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_the_installer_installs_no_copilot_hook(self):
+        text = (HERE.parent / "install.sh").read_text()
+        self.assertNotIn("install-hooks", text)
+        self.assertNotIn("have copilot", text)
+
+    def test_autopilot_can_be_turned_off(self):
+        agentdeck.init_client("foobar")
+        (Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json").write_text('{"autopilot": false}')
+        (self.root / "prompt.md").write_text("head")
+        self.assertNotIn("--permission-mode", agentdeck.head_command("foobar", self.root / "prompt.md"))
+
+    def test_new_claude_profile_stores_no_agentdeck_paths(self):
         agentdeck.init_client("foobar")
         text = (self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text()
         self.assertNotIn("agentdeck.py", text)
         self.assertNotIn("hooks", json.loads(text))
 
     def test_new_claude_profile_omits_write_rules(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
         agentdeck.init_client("foobar")
         data = json.loads((self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text())
         allow = data["permissions"]["allow"]
@@ -1200,17 +1005,6 @@ class NewClientTest(Base):
         self.assertIn("Edit(%s/projects/*/worktrees/**)" % ws, allow)
         self.assertIn("Edit(%s/projects/*/repos/*/openspec/**)" % ws, allow)
 
-    def test_copilot_hook_file_keeps_the_flat_format(self):
-        home = self.root / "copilot-home"
-        data = json.loads(agentdeck.install_copilot_hooks(home).read_text())
-        self.assertEqual(data["version"], 1)
-        self.assertTrue(data["hooks"])
-        for event, entries in data["hooks"].items():
-            for entry in entries:
-                self.assertEqual(entry["type"], "command", event)
-                self.assertIn("command", entry)
-                self.assertEqual(entry["timeoutSec"], 10)
-                self.assertNotIn("hooks", entry)
 
     def test_init_never_overwrites(self):
         agentdeck.init_client("foobar")
@@ -3742,7 +3536,7 @@ class GuardClassTest(Base):
                 payload["agent_id"] = agent
             out = agentdeck.run_auto_hook(json.dumps(payload))
             return out and out["hookSpecificOutput"]["permissionDecision"]
-        # A normal Copilot session outside AgentDeck keeps working.
+        # A Claude session outside AgentDeck keeps working.
         for agent in (None, "a1"):
             self.assertIsNone(run("ls", agent))
             self.assertIsNone(run("git status", agent))
@@ -3823,7 +3617,7 @@ class GuardSettingsSchemaTest(Base):
 
     def test_subagent_cli_skips_settings_flags_before_the_subcommand(self):
         ad = "python3 %s/agentdeck.py" % self.ad
-        for flags in ["--harness copilot", "--harness=copilot --no-autopilot", "--copilot",
+        for flags in ["--harness claude", "--harness=claude --no-autopilot",
                       # the active --config (another one is denied since task 1.11)
                       "--config %s --model build=sonnet" % self.global_config, "--quiet-minutes 5"]:
             cmd = '%s %s feedback acme delta bravo "the spec was vague"' % (ad, flags)
@@ -3832,10 +3626,17 @@ class GuardSettingsSchemaTest(Base):
             self.assertEqual(self.decide("%s %s answer acme 3 yes" % (ad, flags), agent="a1"), "deny", flags)
         self.assertEqual(self.decide("%s --made-up-flag hook acme" % ad, agent="a1"), "deny")
 
+    def test_a_subagent_command_with_a_retired_flag_fails_closed(self):
+        ad = "python3 %s/agentdeck.py" % self.ad
+        for flag in ("--copilot", "--claude", '--harness-command "my-ai {prompt}"'):
+            cmd = '%s %s feedback acme delta bravo "the spec was vague"' % (ad, flag)
+            self.assertEqual(self.decide(cmd, agent="a1"), "deny", cmd)
+
     def test_cli_text_form_skips_settings_flags(self):
-        self.assertIsNone(agentdeck.agentdeck_cli_text("agentdeck.py --harness copilot feedback acme a b x"))
-        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --harness copilot hook acme"), "hook")
-        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --copilot answer acme 3 yes"), "answer")
+        self.assertIsNone(agentdeck.agentdeck_cli_text("agentdeck.py --harness claude feedback acme a b x"))
+        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --harness claude hook acme"), "hook")
+        self.assertEqual(agentdeck.agentdeck_cli_text("agentdeck.py --personality focused answer acme 3 yes"),
+                         "answer")
 
     def test_guard_state_file_ignores_the_retired_home_variable(self):
         with patch.dict(os.environ, AGENTDECK_HOME=str(self.root / "env-home")), \
@@ -4601,13 +4402,16 @@ class RenderTest(Base):
         self.assertIn("bg=#1E293B,fg=#FFFFFF,bold", launcher)
 
     def test_status_bar(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps({
+            "enabledPlugins": {"superpowers@x": True, "datadog@x": False}}))
         (self.client / "state" / "mcp.json").write_text(json.dumps(
             {"ts": 9e12, "servers": {"atlassian": "ok", "claude.ai Slack": "down"}}))
         agentdeck.add_wait("acme", "x")
         s = agentdeck.strip_tmux(agentdeck.render_status("acme"))
         self.assertIn("atlassian ok", s)
         self.assertIn("slack down", s)
-        self.assertNotIn("superpowers", s)
+        self.assertIn("superpowers", s)  # enabled in <profile>/.claude/settings.json
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
         self.assertEqual(agentdeck.short_name("plugin:slack:slack"), "slack")
@@ -4702,10 +4506,10 @@ class UsageCollectTest(Base):
         self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 20})
 
     def test_missing_transcript_means_unknown_usage(self):
-        agentdeck.append("acme", {"type": "start", "agent": "copilot-1", "agent_type": "qa"})
+        agentdeck.append("acme", {"type": "start", "agent": "u1", "agent_type": "qa"})
         agentdeck.append("acme", {"type": "start", "agent": "a4", "agent_type": "qa", "session_id": "s1"})
         agentdeck.append("acme", {"type": "stop", "agent": "a5", "agent_transcript_path": str(self.root / "gone")})
-        self.assertEqual(agentdeck.collect_usage("acme"), {"copilot-1": None, "a4": None, "a5": None})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"u1": None, "a4": None, "a5": None})
 
     def test_unchanged_transcript_is_not_reread(self):
         t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
@@ -4822,7 +4626,7 @@ class UsageAggregateTest(UsageBase):
 
     def test_unknown_tokens_excluded_from_both_sides(self):
         self.stop("b1", self.run_agent("b1", "build", tokens=400))
-        self.run_agent("copilot-1", "qa")
+        self.run_agent("u1", "qa")
         self.run_agent("q2", "qa")
         g = self.agg()["groups"]
         self.assertEqual(self.agg()["total"], 400)
@@ -4897,7 +4701,7 @@ class UsageDashboardTest(UsageBase):
         self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS) + ["other"])
 
     def test_unknown_tokens(self):
-        self.run_agent("copilot-1", "qa")
+        self.run_agent("u1", "qa")
         self.run_agent("q2", "qa")
         row = self.row(self.render(), "qa")
         self.assertTrue(row.startswith("qa \u00b7 "))
@@ -5038,7 +4842,7 @@ class UsagePaneTest(unittest.TestCase):
                             'case "$*" in\n'
                             '  *list-sessions*) echo old; echo new ;;\n'
                             '  *"display -p -t old:1.5"*) exit 1 ;;\n'
-                            '  *"show-options -v -t old @agentdeck_flags"*) echo "--harness copilot" ;;\n'
+                            '  *"show-options -v -t old @agentdeck_flags"*) echo "--personality focused" ;;\n'
                             'esac\nexit 0\n' % log)
             fake.chmod(0o755)
             script = ('say() { echo "$*"; }\nHOME_DIR=/x\nAGENTDECK="python3 /x/agentdeck.py"\n' + block
@@ -5053,7 +4857,7 @@ class UsagePaneTest(unittest.TestCase):
         self.assertTrue(any("respawn-pane -k -t new:1.5" in c and "usage new" in c for c in calls), calls)
         self.assertFalse(any("split-window" in c and "new:" in c for c in calls), calls)
         # Each window keeps the flags it was launched with.
-        self.assertIn("-L agentdeck respawn-pane -k -t old:1.2 python3 /x/agentdeck.py --harness copilot sub_agents old", calls)
+        self.assertIn("-L agentdeck respawn-pane -k -t old:1.2 python3 /x/agentdeck.py --personality focused sub_agents old", calls)
         self.assertIn("-L agentdeck respawn-pane -k -t new:1.2 python3 /x/agentdeck.py sub_agents new", calls)
         self.assertIn("after: python3 /x/agentdeck.py", p.stdout)
 
@@ -5180,7 +4984,6 @@ class LauncherNoSessionTest(Base):
             "TMUX_STUB_LOG": str(self.tmux_log),
             "AGENTDECK_ROOT": str(self.root),
             "AGENTDECK_UPDATE_STAMP": str(stamp),
-            "COPILOT_HOME": str(self.root / "copilot-home"),
             "TERM": "dumb",
         })
 
@@ -5214,26 +5017,95 @@ class LauncherNoSessionTest(Base):
         self.assertIn("launch-head acme", lines[0])
         self.assertNotIn("--fresh", lines[0])
 
-    def test_harness_flag_reaches_every_pane(self):
-        p = self.run_launcher("fresh", "--harness", "copilot")
+    def test_a_settings_flag_reaches_every_pane(self):
+        p = self.run_launcher("fresh", "--personality", "focused")
         self.assertEqual(p.returncode, 0, p.stderr)
         log = self.tmux_log.read_text()
         start = self.new_session_lines()[0]
         tail = "".join(" " + shlex.quote(a) for a in self.launcher_flags())
-        self.assertIn("agentdeck.py --harness copilot%s launch-head acme" % tail, start)
+        self.assertIn("agentdeck.py --personality focused%s launch-head acme" % tail, start)
         self.assertNotIn("AGENTDECK_HARNESS", log)
         self.assertTrue(start.rstrip().endswith("--fresh"), start)
         panes = [l for l in log.splitlines() if " split-window " in " %s " % l]
-        self.assertTrue(panes and all("agentdeck.py --harness copilot " in l for l in panes), log)
-        self.assertTrue(any("agentdeck.py --harness copilot%s sub_agents acme" % tail in l for l in panes), log)
-        self.assertIn("@agentdeck_harness copilot", log)
-        self.assertIn("@agentdeck_flags --harness copilot", log)
+        self.assertTrue(panes and all("agentdeck.py --personality focused " in l for l in panes), log)
+        self.assertTrue(any("agentdeck.py --personality focused%s sub_agents acme" % tail in l for l in panes), log)
+        self.assertIn("@agentdeck_flags --personality focused", log)
+        self.assertNotIn("@agentdeck_harness", log)
 
-    def test_short_harness_flags(self):
-        p = self.run_launcher("--claude", "restart")
+    def test_the_launcher_records_no_harness(self):
+        p = self.run_launcher("fresh")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("agentdeck.py --claude --config ", self.new_session_lines()[0])
-        self.assertIn(" launch-head acme", self.new_session_lines()[0])
+        self.assertEqual(len(self.new_session_lines()), 1)
+        self.assertNotIn("@agentdeck_harness", self.tmux_log.read_text())
+
+    def test_the_launcher_keeps_the_client_after_a_retired_flag(self):
+        p = self.run_launcher("--copilot", "restart")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.count("--copilot is retired"), 1, p.stderr)
+        start = self.new_session_lines()[0]
+        self.assertIn("agentdeck.py --copilot", start)
+        self.assertIn(" launch-head acme", start)
+
+    def old_hook_home(self):
+        home = self.root / "copilot-home"
+        (home / "hooks").mkdir(parents=True)
+        self.env["COPILOT_HOME"] = str(home)
+        return home / "hooks" / "agentdeck.json"
+
+    def test_the_launcher_removes_an_old_agentdeck_copilot_hook(self):
+        hook = self.old_hook_home()
+        hook.write_text('{"command": "python3 /x/agentdeck.py hook-auto"}')
+        other = hook.parent / "other.json"
+        other.write_text("{}")
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(hook.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(p.stdout.count("Removed old Copilot hook: %s" % hook), 1, p.stdout)
+
+    def test_the_launcher_keeps_a_foreign_or_linked_copilot_hook(self):
+        hook = self.old_hook_home()
+        hook.write_text('{"command": "my-own-tool"}')
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(hook.exists())
+        self.assertNotIn("Removed old Copilot hook", p.stdout)
+        hook.unlink()
+        real = self.root / "real.json"
+        real.write_text('{"command": "python3 /x/agentdeck.py hook-auto"}')
+        hook.symlink_to(real)
+        p = self.run_launcher("fresh")
+        self.assertTrue(hook.is_symlink() and real.exists())
+        self.assertNotIn("Removed old Copilot hook", p.stdout)
+
+    def test_the_launcher_is_silent_when_there_is_no_old_copilot_hook(self):
+        self.env["COPILOT_HOME"] = str(self.root / "no-such-home")
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("Copilot", p.stdout + p.stderr)
+
+    def test_a_leftover_copilot_harness_stops_the_launch_with_an_error(self):
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
+        p = self.run_launcher("fresh")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("invalid harness copilot", p.stderr)
+        self.assertIn("expected claude", p.stderr)
+        self.assertEqual(self.new_session_lines(), [])
+
+    def test_a_retired_flag_warns_exactly_once(self):
+        p = self.run_launcher("fresh", "--copilot")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.count("--copilot is retired"), 1, p.stderr)
+
+    def test_an_inherited_retired_flags_variable_does_not_hide_the_warning(self):
+        self.env["AGENTDECK_RETIRED_FLAGS_WARNED"] = "1"
+        p = self.run_launcher("fresh", "--copilot")
+        self.assertEqual(p.stderr.count("--copilot is retired"), 1, p.stderr)
+
+    def test_a_plain_flag_does_not_set_the_retired_flags_variable(self):
+        p = self.run_launcher("fresh", "--personality", "focused")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("AGENTDECK_RETIRED_FLAGS_WARNED", self.tmux_log.read_text())
 
     def test_any_settings_flag_reaches_every_pane(self):
         p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
@@ -5246,9 +5118,9 @@ class LauncherNoSessionTest(Base):
             self.assertIn("--model design=opus --no-autopilot --notifier-app=My\\ App ", line)
 
     def test_flags_reach_a_subcommand(self):
-        p = self.run_launcher("harness", "--copilot")
+        p = self.run_launcher("harness", "--harness", "claude")
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.strip(), "copilot")
+        self.assertEqual(p.stdout.strip(), "claude")
 
     def test_bad_flag_value_is_refused(self):
         p = self.run_launcher("--quiet-minutes", "soon")
@@ -5256,32 +5128,181 @@ class LauncherNoSessionTest(Base):
         self.assertIn("invalid quiet_minutes soon from --quiet-minutes", p.stderr)
         self.assertEqual(self.new_session_lines(), [])
 
-    def test_bad_harness_name_is_refused(self):
-        p = self.run_launcher("--harness", "rm -rf")
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn("Unknown harness", p.stdout)
-        self.assertEqual(self.new_session_lines(), [])
+    def test_the_launcher_refuses_another_harness(self):
+        for name in ("copilot", "rm -rf"):
+            p = self.run_launcher("--harness", name)
+            self.assertNotEqual(p.returncode, 0, name)
+            self.assertIn("expected claude", p.stdout + p.stderr)
+            self.assertEqual(self.new_session_lines(), [])
 
 
 class HarnessFlagTest(Base):
-    def test_flag_wins_over_the_settings_for_this_launch(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
-        with agentdeck.cli_override(["--harness", "copilot"]):
-            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
-            row = [r for r in agentdeck.effective_config("acme") if r[0] == "harness"][0]
-        self.assertEqual(row[1:], ("copilot", "--harness"))
-
     def test_settings_apply_without_the_flag(self):
-        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
-        self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "claude"}))
+        self.assertEqual(agentdeck.harness_name("acme"), "claude")
 
-    def test_new_client_takes_the_flags_harness(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
-        with agentdeck.cli_override(["--copilot"]):
-            agentdeck.init_client("fresh")
-        self.assertFalse((self.root / "clients" / "fresh" / ".claude").exists())
-        profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
-        self.assertEqual(profile["harness"], "copilot")
+    def test_bad_harness_name_is_refused(self):
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
+        with self.assertRaisesRegex(RuntimeError, "expected claude$"):
+            agentdeck.harness_name("acme")
+        with self.assertRaisesRegex(RuntimeError,
+                                    "^invalid harness copilot from --harness: expected claude$"):
+            agentdeck.parse_cli_flags(["--harness", "copilot"])
+
+
+class HarnessSettingTest(Base):
+    """The harness setting names Claude Code: one accepted value."""
+
+    def run_cli(self, *args):
+        return subprocess.run(ad(*args), capture_output=True, text=True)
+
+    def harness_row(self, out):
+        return next(l for l in out.stdout.splitlines() if l.startswith("harness ")).split(None, 2)[1:]
+
+    def test_the_default_is_claude(self):
+        out = self.run_cli("config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.harness_row(out), ["claude", "built-in"])
+
+    def test_claude_is_accepted_from_a_flag(self):
+        out = self.run_cli("--harness", "claude", "config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.harness_row(out), ["claude", "--harness"])
+
+    def test_another_harness_from_a_flag_is_refused(self):
+        out = self.run_cli("--harness", "copilot", "config", "acme")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("invalid harness copilot from --harness: expected claude", out.stderr.splitlines())
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_another_harness_from_a_settings_file_is_refused(self):
+        data = json.loads((self.client / "agentdeck.settings.json").read_text())
+        (self.client / "agentdeck.settings.json").write_text(json.dumps(dict(data, harness="copilot")))
+        out = self.run_cli("config", "acme")
+        self.assertEqual(out.returncode, 1)
+        lines = out.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertTrue(lines[0].startswith("invalid harness copilot from acme profile"), lines[0])
+        self.assertTrue(lines[0].endswith("expected claude"), lines[0])
+        self.assertNotIn("Traceback", out.stderr)
+
+    def test_the_harness_command_prints_the_harness(self):
+        out = self.run_cli("harness", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "claude")
+
+    def test_the_choices_are_listed_in_the_schema_and_the_help(self):
+        entry = agentdeck.SCHEMA_BY_KEY["harness"]
+        self.assertEqual(entry["choices"], ["claude"])
+        self.assertEqual(entry["help"], "AI harness (supported: claude)")
+        with self.assertRaisesRegex(RuntimeError, "expected claude$"):
+            agentdeck.validate_setting("harness", "copilot", "acme profile")
+        self.assertEqual(agentdeck.validate_setting("harness", "claude", "acme profile"), "claude")
+
+
+class RetiredSettingsTest(Base):
+    """Retired settings and flags warn once and are ignored; they are never schema settings."""
+
+    GLOBAL_KEY = '"harness_command"'
+
+    def run_cli(self, *args):
+        return subprocess.run(ad(*args), capture_output=True, text=True)
+
+    def keys(self, out):
+        return [l.split(None, 1)[0] for l in out.stdout.splitlines() if l.strip()]
+
+    def test_retired_keys_are_not_listed_as_settings(self):
+        self.assertNotIn("harness_command", agentdeck.SCHEMA_BY_KEY)
+        help_text = subprocess.run([sys.executable, str(AGENTDECK), "--help"],
+                                   capture_output=True, text=True).stdout
+        self.assertNotIn("[key harness_command;", help_text)
+        self.assertNotIn("--claude, --copilot", help_text)
+        self.assertIn("[key harness;", help_text)
+        out = self.run_cli("config", "acme")
+        self.assertNotIn("harness_command", self.keys(out))
+        self.assertIn("harness", self.keys(out))
+        docs = (HERE.parent / "docs" / "settings.md").read_text()
+        rows = table_rows(docs, "settings-table")
+        self.assertNotIn("harness_command", [r[0] for r in rows])
+        self.assertIn("harness", [r[0] for r in rows])
+
+    def test_a_retired_flag_with_a_value(self):
+        out = self.run_cli("--harness-command", "my-ai {prompt}", "config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn("--harness-command", lines[0])
+        self.assertIn("retired", lines[0])
+        self.assertNotIn("my-ai", out.stdout)
+        self.assertNotIn("harness_command", self.keys(out))
+
+    def test_the_retired_shortcut_flags(self):
+        for flag in ("--copilot", "--claude"):
+            out = self.run_cli(flag, "config", "acme")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            lines = out.stderr.strip().splitlines()
+            self.assertEqual(len(lines), 1, out.stderr)
+            self.assertIn(flag, lines[0])
+            self.assertIn("retired", lines[0])
+            row = next(l for l in out.stdout.splitlines() if l.startswith("harness "))
+            self.assertEqual(row.split(None, 2)[1:], ["claude", "built-in"], flag)
+
+    def test_the_flags_command_lists_retired_flags(self):
+        out = self.run_cli("flags")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        for line in ("--harness value", "--harness-command value", "--claude none", "--copilot none"):
+            self.assertIn(line, lines)
+
+    def test_the_parser_records_a_retired_flag_and_skips_its_value(self):
+        self.addCleanup(agentdeck.CLI.__setitem__, "retired", [])
+        agentdeck.CLI["retired"] = []
+        values, sources, rest = agentdeck.parse_cli_flags(
+            ["--copilot", "--harness-command", "my-ai", "--personality", "focused", "config", "acme"])
+        self.assertEqual(values, {"personality": "focused"})
+        self.assertEqual(rest, ["config", "acme"])
+        self.assertEqual(agentdeck.CLI["retired"], ["--copilot", "--harness-command"])
+        with self.assertRaisesRegex(RuntimeError, "--harness-command needs a value"):
+            agentdeck.parse_cli_flags(["--harness-command"])
+
+    def test_a_retired_key_in_the_global_file(self):
+        self.global_config.write_text(json.dumps({"harness_command": "my-ai {prompt}"}))
+        out = self.run_cli("config", "acme")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, out.stderr)
+        self.assertIn(self.GLOBAL_KEY, lines[0])
+        self.assertIn("retired", lines[0])
+        self.assertNotIn("harness_command", self.keys(out))
+
+    def test_a_retired_key_in_the_profile_does_not_reach_the_head(self):
+        data = json.loads((self.client / "agentdeck.settings.json").read_text())
+        (self.client / "agentdeck.settings.json").write_text(
+            json.dumps(dict(data, harness_command="my-ai {prompt}")))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            agentdeck.settings_layers("acme")
+            agentdeck.settings_layers("acme")
+        self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+
+    def test_main_is_silent_about_retired_flags_when_the_launcher_warned(self):
+        self.addCleanup(agentdeck.CLI.__setitem__, "retired", [])
+        for warned, expected in (("1", 0), (None, 1)):
+            env = {k: v for k, v in os.environ.items() if k != agentdeck.RETIRED_FLAGS_WARNED}
+            if warned:
+                env[agentdeck.RETIRED_FLAGS_WARNED] = warned
+            out = subprocess.run(ad("--copilot", "flags"), capture_output=True, text=True, env=env)
+            self.assertEqual(out.stderr.count("--copilot is retired"), expected, out.stderr)
+
+    def test_hooks_stay_quiet_about_retired_keys(self):
+        data = json.loads((self.client / "agentdeck.settings.json").read_text())
+        (self.client / "agentdeck.settings.json").write_text(
+            json.dumps(dict(data, harness_command="my-ai {prompt}")))
+        payload = {"hook_event_name": "SessionStart", "session_id": "s1"}
+        for args in (("hook", "acme"), ("hook-auto",)):
+            out = subprocess.run(ad(*args), input=json.dumps(payload), capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stderr, "", args)
 
 
 class StablePathTest(Base):
@@ -5338,8 +5359,6 @@ class StablePathTest(Base):
         self.set_flags("--workspaces", str(ws_home))
         with patch.object(agentdeck, "agentdeck_script", return_value=self.STABLE):
             self.assert_stable(json.dumps(agentdeck.profile_hooks("acme")))
-            home = self.root / "copilot-home"
-            self.assert_stable(agentdeck.install_copilot_hooks(home).read_text())
             agentdeck.init_client("fresh")
             settings = json.loads(agentdeck.launch_settings("fresh").read_text())
             self.assertIn("Bash(python3 %s *)" % self.STABLE, settings["permissions"]["allow"])
@@ -5447,7 +5466,7 @@ class ClientConfigTest(Base):
     def claude_command(self):
         prompt = self.root / "prompt.md"
         prompt.write_text("head prompt")
-        return agentdeck.harness_command("acme", prompt, fresh=True)
+        return agentdeck.head_command("acme", prompt, fresh=True)
 
     def test_without_overrides_roles_use_the_repo_defaults(self):
         agents = json.loads(agentdeck.agents_json("acme"))
@@ -5676,7 +5695,7 @@ class SettingsFlagsTest(Base):
         flags = [e["flag"] for e in agentdeck.SETTINGS_SCHEMA if e["flag"]]   # the guard's keys have none
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(len(flags), len(set(flags)))
-        for key in ("harness", "harness_command", "personality", "style", "quiet_minutes",
+        for key in ("harness", "personality", "style", "quiet_minutes",
                     "desktop_notifications", "notifier_app", "autopilot", "subagent_plugins",
                     "models", "plugins", "skills", "home", "workspaces", "workspace"):
             self.assertIn(key, keys)
@@ -5722,9 +5741,7 @@ class SettingsFlagsTest(Base):
         with agentdeck.cli_override(["--autopilot"]):
             self.assertIs(agentdeck.setting("acme", "autopilot"), True)
 
-    def test_harness_shortcuts_and_value_forms(self):
-        with agentdeck.cli_override(["--copilot"]):
-            self.assertEqual(agentdeck.harness_name("acme"), "copilot")
+    def test_value_forms(self):
         with agentdeck.cli_override(["--quiet-minutes=7", "--subagent-plugins", "a,b"]):
             self.assertEqual(agentdeck.setting("acme", "quiet_minutes"), 7)
             self.assertEqual(agentdeck.setting("acme", "subagent_plugins"), ["a", "b"])
@@ -5782,9 +5799,10 @@ class SettingsFlagsTest(Base):
                 self.assertEqual(listed["--no-" + e["flag"][2:]], "none")
         self.assertEqual(listed["--claude"], "none")
         self.assertEqual(listed["--copilot"], "none")
+        self.assertEqual(listed["--harness-command"], "value")
 
     def test_help_after_flags_still_prints_help(self):
-        out = self.run_cli("--harness", "copilot", "--help")
+        out = self.run_cli("--harness", "claude", "--help")
         self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_bad_number(self):
@@ -5801,9 +5819,10 @@ class SettingsFlagsTest(Base):
         self.assertEqual(check("subagent_plugins", ["a"], "acme profile"), ["a"])
         self.assertEqual(check("plugins", "x=on", "--plugin"), {"x": True})
         self.assertEqual(check("plugins", {"x": False}, "acme profile"), {"x": False})
-        self.assertEqual(check("harness_command", ["my-ai", "{prompt}"], "acme profile"),
-                         ["my-ai", "{prompt}"])
+        self.assertEqual(check("harness", "claude", "acme profile"), "claude")
         cases = [
+            (("harness", "copilot", "acme profile"),
+             "invalid harness copilot from acme profile: expected claude"),
             (("quiet_minutes", True, "acme profile"),
              "invalid quiet_minutes true from acme profile: expected a number"),
             (("autopilot", "yes", "g.json"), "invalid autopilot yes from g.json: expected true or false"),
@@ -5877,7 +5896,7 @@ class SettingsFlagsTest(Base):
             self.assertEqual(agentdeck.personality_name("acme"), "default")
             agentdeck.init_client("fresh")
             profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
-            self.assertEqual(profile["harness"], "claude")
+            self.assertNotIn("harness", profile)
             out = subprocess.run(ad("config", "acme"),
                                  capture_output=True, text=True, env=dict(os.environ))
         finally:
@@ -5983,7 +6002,7 @@ class SettingsFlagsTest(Base):
                 self.assertTrue(key in rows or any(r.startswith(key + ".") for r in rows), key)
             else:
                 self.assertIn(key, rows)
-        for key in ("harness_command", "notifier_app", "home", "workspaces"):
+        for key in ("notifier_app", "home", "workspaces"):
             self.assertEqual(rows[key], ("(unset)", "built-in"), key)
         self.assertEqual(rows["workspace"], (str(self.root / "ws"), "acme profile"))
         self.assertEqual(rows["skills"], ("(unset)", "built-in"))
@@ -6000,13 +6019,13 @@ class FlagsReachSubprocessesTest(Base):
     def test_cli_flags_round_trip(self):
         self.assertEqual(agentdeck.cli_flags(), ["--config", str(self.global_config),
                                                  "--workspaces", str(self.root / "workspaces-home")])
-        args = ["--copilot", "--model", "design=opus", "--model", "build=haiku", "--no-autopilot",
+        args = ["--harness", "claude", "--model", "design=opus", "--model", "build=haiku", "--no-autopilot",
                 "--quiet-minutes", "15", "--subagent-plugins", "a,b", "--plugin", "x@m=off",
-                "--harness-command", "my harness --fast"]
+                "--personality", "two words"]
         with agentdeck.cli_override(args):
             flags = agentdeck.cli_flags()
             self.assertIn("--harness", flags)
-            self.assertEqual(flags[flags.index("--harness") + 1], "copilot")
+            self.assertEqual(flags[flags.index("--harness") + 1], "claude")
             self.assertIn("--no-autopilot", flags)
             values, sources, rest = agentdeck.parse_cli_flags(flags)
             self.assertEqual(rest, [])
@@ -6014,17 +6033,17 @@ class FlagsReachSubprocessesTest(Base):
 
     def test_hook_command_carries_the_flags(self):
         script = agentdeck.agentdeck_script()
-        with agentdeck.cli_override(["--harness", "copilot", "--personality", "two words"]):
+        with agentdeck.cli_override(["--style", "conventional", "--personality", "two words"]):
             hooks = agentdeck.profile_hooks("acme")
         command = hooks["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(command, "python3 %s --harness copilot --personality 'two words'%s hook acme"
+        self.assertEqual(command, "python3 %s --personality 'two words' --style conventional%s hook acme"
                          % (script, self.tail))
         self.assertTrue(agentdeck.is_agentdeck_hook_group(hooks["PreToolUse"][0]))
 
     def test_old_hook_text_still_matches(self):
         old = {"hooks": [{"type": "command", "command": "python3 /old/agentdeck.py hook acme"}]}
         new = {"hooks": [{"type": "command",
-                          "command": "python3 /old/agentdeck.py --harness copilot --model design=opus hook acme"}]}
+                          "command": "python3 /old/agentdeck.py --harness claude --model design=opus hook acme"}]}
         mine = {"hooks": [{"type": "command", "command": "python3 /x/other.py hook acme"}]}
         self.assertTrue(agentdeck.is_agentdeck_hook_group(old))
         self.assertTrue(agentdeck.is_agentdeck_hook_group(new))
@@ -6044,9 +6063,9 @@ class FlagsReachSubprocessesTest(Base):
 
     def test_agentdeck_placeholder_carries_the_flags(self):
         script = str(agentdeck.agentdeck_script())
-        with agentdeck.cli_override(["--harness", "copilot"]):
+        with agentdeck.cli_override(["--personality", "focused"]):
             agents = json.loads(agentdeck.agents_json("acme"))
-        self.assertIn("python3 %s --harness copilot%s feedback acme" % (script, self.tail),
+        self.assertIn("python3 %s --personality focused%s feedback acme" % (script, self.tail),
                       agents["build"]["prompt"])
         agents = json.loads(agentdeck.agents_json("acme"))
         self.assertIn("python3 %s%s feedback acme" % (script, self.tail), agents["build"]["prompt"])
@@ -6133,11 +6152,10 @@ class DesignRoleTest(Base):
             self.assertIn(step, prompt)
 
     def test_head_docs_describe_the_design_role_the_same_way(self):
-        for name in ("AGENTDECK.md", "agents/agentdeck.agent.md"):
-            text = self.doc(name)
-            self.assertNotIn("openspec-propose", text, name)
-            for step in self.OPENSPEC_STEPS:
-                self.assertIn(step, text, name)
+        text = self.doc("AGENTDECK.md")
+        self.assertNotIn("openspec-propose", text)
+        for step in self.OPENSPEC_STEPS:
+            self.assertIn(step, text)
 
     def test_agentdeck_md_says_brief_md_is_written_by_hand(self):
         self.assertIn("`brief.md` by hand", self.doc("AGENTDECK.md"))
@@ -6190,13 +6208,10 @@ class StyleSplitTest(Base):
             self.assertNotIn("Allowed types", text, f)
             self.assertNotIn("Co-authored-by", text, f)
 
-    def test_copilot_trailer_only_for_copilot(self):
-        self.set_profile(harness="claude")
-        self.assertNotIn("Co-authored-by: Copilot", self.build_prompt())
-        self.assertIn("co-author trailer the harness adds", self.build_prompt())
-        self.set_profile(harness="copilot")
-        self.assertIn("Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
-                      self.build_prompt())
+    def test_the_role_prompt_has_the_plain_trailer_line(self):
+        prompt = self.build_prompt()
+        self.assertIn("Keep any co-author trailer the harness adds.", prompt)
+        self.assertNotIn("Co-authored-by: Copilot", prompt)
 
     def test_client_style_file_and_style_md_are_used(self):
         own = self.root / "house.md"
@@ -6270,73 +6285,34 @@ class LaunchRegenerationTest(Base):
         self.write_settings(first)
         self.assertEqual(self.launched(), first)
 
-    def test_copilot_launch_rewrites_its_global_hook_file(self):
-        cfg = json.loads((self.client / "agentdeck.settings.json").read_text())
-        cfg["harness"] = "copilot"
-        (self.client / "agentdeck.settings.json").write_text(json.dumps(cfg))
-        os.environ["COPILOT_HOME"] = str(self.root / "copilot-global")
-        dest = self.root / "copilot-global" / "hooks" / "agentdeck.json"
-        dest.parent.mkdir(parents=True)
-        dest.write_text('{"hooks": {"PreToolUse": [{"command": "python3 /old/agentdeck.py hook-auto"}]}}')
-        (self.root / "prompt.md").write_text("head")
-        try:
-            with patch("agentdeck.os.chdir"), patch("agentdeck.os.execvp"):
-                agentdeck.launch_head("acme", str(self.root / "prompt.md"))
-        finally:
-            os.environ.pop("COPILOT_HOME", None)
-        self.assertNotIn("/old/", dest.read_text())
-        self.assertIn("python3 %s hook-auto" % agentdeck.agentdeck_script(), dest.read_text())
-
 
 class HarnessAgnosticSkillsTest(Base):
-    """Subagent plugins resolve by name under Claude or Copilot."""
+    """Subagent plugins resolve by name under Claude's plugin folder only."""
 
-    def fake_homes(self):
-        home = self.root / "home"
-        claude = home / ".claude" / "plugins" / "cache" / "claude-plugins-official" / "superpowers" / "7.0.2"
-        copilot = home / ".copilot" / "installed-plugins" / "superpowers-marketplace" / "superpowers"
-        for root in (claude, copilot):
-            (root / "skills" / "test-driven-development").mkdir(parents=True)
-            (root / "skills" / "test-driven-development" / "SKILL.md").write_text("x")
-        return home, claude, copilot
+    def plugin(self, base, *parts):
+        root = base.joinpath(*parts)
+        (root / "skills" / "brainstorming").mkdir(parents=True)
+        (root / "skills" / "brainstorming" / "SKILL.md").write_text("x")
+        return root
 
-    def set_harness(self, name):
-        data = json.loads((self.client / "agentdeck.settings.json").read_text())
-        data["harness"] = name
-        (self.client / "agentdeck.settings.json").write_text(json.dumps(data))
+    def render(self, home, copilot):
+        with patch.dict(os.environ, {"HOME": str(home), "COPILOT_HOME": str(copilot)}):
+            return agentdeck.render_skill_refs("acme", "{skill:superpowers:brainstorming}")
 
-    def test_each_harness_finds_its_own_copy_first(self):
-        home, claude, copilot = self.fake_homes()
-        with patch.dict(os.environ, {"HOME": str(home)}):
-            os.environ.pop("COPILOT_HOME", None)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "claude"), claude)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "copilot"), copilot)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers@superpowers-marketplace"), copilot)
-            self.assertIsNone(agentdeck.plugin_install_path("nope"))
+    def test_a_skill_reference_points_at_claudes_copy(self):
+        home, copilot = self.root / "home", self.root / "copilot"
+        claude = self.plugin(home, ".claude", "plugins", "cache", "official", "superpowers", "7.0.2")
+        self.plugin(copilot, "installed-plugins", "m", "superpowers")
+        text = self.render(home, copilot)
+        self.assertIn(str(claude / "skills" / "brainstorming" / "SKILL.md"), text)
+        self.assertNotIn(str(copilot), text)
 
-    def test_copilot_plugins_come_from_the_users_copilot_home(self):
-        home, _, copilot = self.fake_homes()
-        with patch.dict(os.environ, {"HOME": str(home)}):
-            os.environ.pop("COPILOT_HOME", None)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "copilot"), copilot)
-
-    def test_copilot_groups_read_copilots_copy_and_may_read_it(self):
-        home, _, copilot = self.fake_homes()
-        self.set_harness("copilot")
-        (self.root / "prompt.md").write_text("head")
-        with patch.dict(os.environ, {"HOME": str(home)}):
-            os.environ.pop("COPILOT_HOME", None)
-            prompt = json.loads(agentdeck.agents_json("acme"))["build"]["prompt"]
-            command = agentdeck.harness_command("acme", self.root / "prompt.md", fresh=True)
-        self.assertIn("read `%s`" % (copilot / "skills" / "test-driven-development" / "SKILL.md"), prompt)
-        self.assertEqual(command[-2:], ["--add-dir", str(copilot / "skills")])
-
-    def test_harness_command_comes_from_any_settings_layer(self):
-        ws = Path(agentdeck.workspace("acme"))
-        (ws / "agentdeck.settings.json").write_text(json.dumps(
-            {"harness": "other", "harness_command": ["other-cli", "{client}"]}))
-        (self.root / "p.md").write_text("prompt")
-        self.assertEqual(agentdeck.harness_command("acme", self.root / "p.md"), ["other-cli", "acme"])
+    def test_a_copilot_only_plugin_is_not_found(self):
+        home, copilot = self.root / "home", self.root / "copilot"
+        self.plugin(copilot, "installed-plugins", "m", "superpowers")
+        self.assertNotIn(str(copilot), self.render(home, copilot))
+        with patch.dict(os.environ, {"HOME": str(home), "COPILOT_HOME": str(copilot)}):
+            self.assertIsNone(agentdeck.plugin_install_path("superpowers"))
 
 
 DOC_PAGES = ("README.md",) + tuple(
@@ -6416,8 +6392,24 @@ class DocsParityTest(unittest.TestCase):
             entry = " ".join(lines[at[0]:at[0] + 2])   # flag and help, then key, scope, default
             self.assertIn("[key %s;" % e["key"], entry)
             self.assertIn("default: %s]" % agentdeck.doc_default(e), entry)
-        self.assertIn("--claude", out.stdout)
-        self.assertIn("--copilot", out.stdout)
+        self.assertNotIn("--claude", out.stdout)
+        self.assertNotIn("--copilot", out.stdout)
+
+    def test_docs_describe_claude_only(self):
+        """No README or docs line mentions Copilot unless it is a retirement or cleanup note."""
+        root = HERE.parent
+        stray = []
+        for path in [root / "README.md"] + sorted((root / "docs").glob("*.md")):
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                low = line.lower()
+                if "copilot" in low and not any(w in low for w in ("retired", "ended", ".copilot")):
+                    stray.append("%s:%d: %s" % (path.name, n, line.strip()))
+        self.assertEqual(stray, [])
+
+    def test_help_first_line_says_claude_code(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        self.assertEqual(out.stdout.splitlines()[0],
+                         "AgentDeck: coordinate Claude Code and focused sub-agent groups.")
 
     def test_help_says_where_flags_go(self):
         out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)

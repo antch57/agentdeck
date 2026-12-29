@@ -1,14 +1,13 @@
 # AgentDeck
 
-AgentDeck is a macOS workspace for coordinating AI harnesses. You talk to one
+AgentDeck is a macOS workspace for coordinating Claude Code sub-agent groups. You talk to one
 head agent; it hands work to focused sub-agent groups (design, build, review,
 research, QA, security and more), combines their reports, and gives you a
 concise readout. A tmux dashboard shows who is working on what.
 
 ## Quick start
 
-**1. Install.** You need macOS and a harness, [Claude Code](https://claude.com/claude-code)
-by default.
+**1. Install.** You need macOS and [Claude Code](https://claude.com/claude-code).
 
 ```sh
 brew install antch57/tap/agentdeck
@@ -75,10 +74,17 @@ A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([gu
 - [The dashboard](docs/board.md): board, open threads, usage
 - [How work flows](docs/workflow.md): groups, OpenSpec, go mode, Lessons & Feedback
 - [The guard](docs/guard.md): blocking work or other accounts, and what the guard cannot do
-- [Harnesses and plugins](docs/harnesses.md): Claude Code, Copilot, custom harnesses, plugin install
 - [How releases ship](docs/release.md): release PR, tag, Homebrew tap
 - [Development](docs/development.md): tests and repository layout
 - [Troubleshooting](docs/troubleshooting.md)
+
+**Upgrading from a Copilot version.** Copilot support ended: AgentDeck runs
+on Claude Code only. `--harness` accepts only `claude`, so remove the
+`"harness": "copilot"` setting (it has ended) from your settings files.
+`--harness-command`, `--claude` and `--copilot` are retired: they warn and do
+nothing. Homebrew upgrades do not run `install.sh`, so the launcher removes
+AgentDeck's old `~/.copilot/hooks/agentdeck.json` (only that file, only when it
+is AgentDeck's) the next time you run `agentdeck`.
 
 `DESIGN.md` explains the architecture and `NEXT.md` lists what is planned.
 AgentDeck is currently macOS-only.
