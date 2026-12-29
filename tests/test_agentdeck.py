@@ -5084,6 +5084,29 @@ class LauncherNoSessionTest(Base):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertNotIn("Copilot", p.stdout + p.stderr)
 
+    def test_a_leftover_copilot_harness_stops_the_launch_with_an_error(self):
+        (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
+        p = self.run_launcher("fresh")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("invalid harness copilot", p.stderr)
+        self.assertIn("expected claude", p.stderr)
+        self.assertEqual(self.new_session_lines(), [])
+
+    def test_a_retired_flag_warns_exactly_once(self):
+        p = self.run_launcher("fresh", "--copilot")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stderr.count("--copilot is retired"), 1, p.stderr)
+
+    def test_an_inherited_retired_flags_variable_does_not_hide_the_warning(self):
+        self.env["AGENTDECK_RETIRED_FLAGS_WARNED"] = "1"
+        p = self.run_launcher("fresh", "--copilot")
+        self.assertEqual(p.stderr.count("--copilot is retired"), 1, p.stderr)
+
+    def test_a_plain_flag_does_not_set_the_retired_flags_variable(self):
+        p = self.run_launcher("fresh", "--personality", "focused")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("AGENTDECK_RETIRED_FLAGS_WARNED", self.tmux_log.read_text())
+
     def test_any_settings_flag_reaches_every_pane(self):
         p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
                               "--notifier-app=My App")
@@ -5261,6 +5284,15 @@ class RetiredSettingsTest(Base):
             agentdeck.settings_layers("acme")
             agentdeck.settings_layers("acme")
         self.assertEqual(len(err.getvalue().splitlines()), 1, err.getvalue())
+
+    def test_main_is_silent_about_retired_flags_when_the_launcher_warned(self):
+        self.addCleanup(agentdeck.CLI.__setitem__, "retired", [])
+        for warned, expected in (("1", 0), (None, 1)):
+            env = {k: v for k, v in os.environ.items() if k != agentdeck.RETIRED_FLAGS_WARNED}
+            if warned:
+                env[agentdeck.RETIRED_FLAGS_WARNED] = warned
+            out = subprocess.run(ad("--copilot", "flags"), capture_output=True, text=True, env=env)
+            self.assertEqual(out.stderr.count("--copilot is retired"), expected, out.stderr)
 
     def test_hooks_stay_quiet_about_retired_keys(self):
         data = json.loads((self.client / "agentdeck.settings.json").read_text())

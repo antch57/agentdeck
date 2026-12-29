@@ -35,6 +35,7 @@ fi
 # Retired AGENTDECK_* variables: warn once here, then drop them so the later
 # calls and the window's panes do not repeat it.
 for v in $(python3 "$HOME_DIR/agentdeck.py" retired-env); do unset "$v"; done
+unset AGENTDECK_RETIRED_FLAGS_WARNED   # only this launcher sets it, after it warns
 # Direct calls go through ad, so flag values with spaces stay whole; tmux pane
 # commands use $AGENTDECK, which carries the same flags quoted as shell text.
 flags=()
@@ -72,8 +73,13 @@ done
 set -- ${args[@]+"${args[@]}"}
 pane_flags=""
 if [ ${#flags[@]} -gt 0 ]; then
-  ad flags >/dev/null   # check the values once, so a bad one stops here and not in every pane
-  export AGENTDECK_RETIRED_FLAGS_WARNED=1   # a retired flag warned once above, not on every call
+  # Check the values once, so a bad one stops here and not in every pane; a retired flag
+  # warns here, once, and then the later calls are told not to repeat it.
+  msgs="$(ad flags 2>&1 >/dev/null)" || { printf '%s\n' "$msgs" >&2; exit 1; }
+  if [ -n "$msgs" ]; then
+    printf '%s\n' "$msgs" >&2
+    case "$msgs" in *" is retired"*) export AGENTDECK_RETIRED_FLAGS_WARNED=1 ;; esac
+  fi
   pane_flags="$(printf '%q ' "${flags[@]}")"; pane_flags="${pane_flags% }"
   # Every pane, the head and the status line run through $AGENTDECK, so they all get them.
   AGENTDECK="$AGENTDECK $pane_flags"
@@ -111,7 +117,8 @@ if ! "${TM[@]}" has-session -t "=$client" 2>/dev/null; then
   ad mark-lost "$client"   # anyone still marked out from last time was cut off
   ws="$(ad workspace "$client")"
   prompt="$(ad prompt "$client")"
-  # The adapter starts the configured AI harness; Claude Code is the default.
+  ad harness "$client" >/dev/null   # a leftover unsupported harness stops here, with its error, before any window exists
+  # The head runs Claude Code.
   start="$AGENTDECK launch-head $client '$prompt'${fresh:+ --fresh}"
   "${TM[@]}" new-session -d -s "$client" -x "$(tput cols)" -y "$(tput lines)" -c "$ws" "$start"
   "${TM[@]}" select-pane -t "$client:1.1" -T ": $client"
