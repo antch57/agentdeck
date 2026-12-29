@@ -315,13 +315,10 @@ def repo_defaults():
 
 # The source of truth for every user setting: config key, CLI flag, type,
 # default, help and where a file may set it. Types: str, num, bool, list
-# (comma separated), command (a command line, or a list of words in a file),
-# map:<kind> (repeatable NAME=VALUE flag, merged by entry).
+# (comma separated), map:<kind> (repeatable NAME=VALUE flag, merged by entry).
 SETTINGS_SCHEMA = [
     {"key": "harness", "flag": "--harness", "type": "str", "default": "claude",
-     "help": "AI harness: claude or copilot", "scope": "any"},
-    {"key": "harness_command", "flag": "--harness-command", "type": "command", "default": None,
-     "help": "command that starts a custom harness", "scope": "any"},
+     "choices": ["claude"], "help": "AI harness (supported: claude)", "scope": "any"},
     {"key": "personality", "flag": "--personality", "type": "str", "default": "default",
      "help": "personality name", "scope": "any"},
     {"key": "style", "flag": "--style", "type": "str", "default": "conventional",
@@ -374,7 +371,7 @@ DOC_DEFAULTS = {"models": "see Default models", "skills": "all on",
                 "workspace": "<workspaces>/<client>"}
 SCOPE_TEXT = {"any": "any file", "flag": "flag only", "flag+global": "flag, global file",
               "flag+profile": "flag, profile file", "file": "file only"}
-METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "command": "CMD", "map:str": "ROLE=NAME",
+METAVARS = {"str": "TEXT", "num": "N", "list": "A,B", "map:str": "ROLE=NAME",
             "map:bool": "NAME=on|off", "map:skill": "NAME=STATE"}
 PATH_KEYS = ("config", "home", "workspaces", "workspace")
 
@@ -427,7 +424,6 @@ def settings_help():
         lines.append("  %-30s %s" % (usage, e["help"]))
         lines.append("  %-30s [key %s; %s; default: %s]"
                      % ("", e["key"], scope_text(e), doc_default(e)))
-    lines.append("  %-30s same as --harness claude / --harness copilot" % "--claude, --copilot")
     return "\n".join(lines)
 
 
@@ -453,13 +449,41 @@ def retired_env_set():
     """The retired variables still set in the environment, in table order."""
     return [name for name in RETIRED_ENV if name in os.environ]
 
-# Active command-line overrides: {key: value} and {key: flag text}.
-CLI = {"values": {}, "sources": {}}
+# Settings and flags AgentDeck no longer has. A retired flag is read and ignored (with its
+# value, when it takes one) and warned about once; a retired key in a settings file is
+# dropped and warned about once per file. The None entry holds flags that never had a key.
+RETIRED_SETTINGS = {
+    "harness_command": {"flags": {"--harness-command": True},
+                        "note": "AgentDeck runs on Claude Code only"},
+    None: {"flags": {"--claude": False, "--copilot": False},
+           "note": "use --harness claude"},
+}
+
+
+def retired_flags():
+    """{retired flag: (does it take a value, the note that follows its warning)}."""
+    return {flag: (takes_value, entry["note"])
+            for entry in RETIRED_SETTINGS.values() for flag, takes_value in entry["flags"].items()}
+
+
+# Set by bin/agentdeck after its first check of the flags, so its many calls warn once.
+RETIRED_FLAGS_WARNED = "AGENTDECK_RETIRED_FLAGS_WARNED"
+
+
+def retired_flag_line(flag):
+    """The warning for a retired flag that was given."""
+    return "warning: %s is retired and ignored; %s" % (flag, retired_flags()[flag][1])
+
+
+# Active command-line overrides: {key: value} and {key: flag text}. "retired" holds the
+# retired flags given this run, and "hook" is set for hook commands, which keep stderr clean.
+CLI = {"values": {}, "sources": {}, "retired": [], "hook": False}
 
 
 def settings_flag_names():
-    """Every flag the parser knows, with whether it takes a value."""
-    names = {"--claude": False, "--copilot": False}
+    """Every settings flag the parser reads as a setting, with whether it takes a value.
+    Retired flags are not here, so the guard never skips one (it fails closed)."""
+    names = {}
     for e in SETTINGS_SCHEMA:
         if not e["flag"]:
             continue
@@ -480,15 +504,22 @@ def parse_cli_flags(args):
     a subcommand is never read as a flag."""
     values, sources = {}, {}
     by_flag = {e["flag"]: e for e in SETTINGS_SCHEMA if e["flag"]}
+    retired = retired_flags()
     i = 0
     while i < len(args) and args[i].startswith("--") and args[i] not in ("--help", "--version"):
         arg = args[i]
         i += 1
         name, eq, inline = arg.partition("=")
-        if name in ("--claude", "--copilot"):
-            if eq:
-                raise RuntimeError("%s takes no value; use --harness %s" % (name, name[2:]))
-            values["harness"], sources["harness"] = name[2:], name
+        if name in retired:
+            if retired[name][0]:
+                if not eq:
+                    if i >= len(args):
+                        raise RuntimeError("%s needs a value" % name)
+                    i += 1
+            elif eq:
+                raise RuntimeError("%s takes no value" % name)
+            if name not in CLI["retired"]:
+                CLI["retired"].append(name)
             continue
         entry = by_flag.get(name)
         if entry is None and name.startswith("--no-"):
@@ -534,12 +565,10 @@ def validate_setting(key, value, source):
         raise RuntimeError("invalid %s %s from %s: expected %s" % (name, shown, source, what))
 
     if kind == "str":
-        return value if isinstance(value, str) else bad("text")
-    if kind == "command":
-        if isinstance(value, str) or (isinstance(value, list) and value
-                                      and all(isinstance(v, str) for v in value)):
+        choices = SCHEMA_BY_KEY[key].get("choices")
+        if isinstance(value, str) and (not choices or value in choices):
             return value
-        bad("a command line or a list of words")
+        bad(" or ".join(choices) if choices and isinstance(value, str) else "text")
     if kind == "num":
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return value
@@ -601,8 +630,6 @@ def cli_flags():
                 out += [e["flag"], "%s=%s" % (name, entry)]
         elif kind == "list":
             out += [e["flag"], ",".join(value)]
-        elif kind == "command" and isinstance(value, list):
-            out += [e["flag"], shlex.join(value)]
         else:
             out += [e["flag"], str(value)]
     return out
@@ -670,6 +697,12 @@ def scoped(kind, path, data):
     per file and key on stderr."""
     out = {}
     for key, value in data.items():
+        if key in RETIRED_SETTINGS:
+            if (str(path), key) not in WARNED and not CLI["hook"]:
+                print('warning: %s sets "%s", which is retired and ignored; %s' % (
+                    path, key, RETIRED_SETTINGS[key]["note"]), file=sys.stderr)
+            WARNED.add((str(path), key))
+            continue
         entry = SCHEMA_BY_KEY.get(key)
         if entry is None or kind in SCOPE_FILES[entry["scope"]]:
             out[key] = value
@@ -4463,7 +4496,7 @@ def script_operand(inv):
 
 
 def skip_settings_flags(words):
-    """The index of the first word past the leading settings flags (`agentdeck.py --harness copilot
+    """The index of the first word past the leading settings flags (`agentdeck.py --personality focused
     feedback …`). An unknown flag stops the skip, so it reads as the subcommand and is refused."""
     names = settings_flag_names()
     i = 0
@@ -6629,6 +6662,7 @@ def loop(render, client, once, clickable=False):
 
 
 def main(argv):
+    CLI["retired"], CLI["hook"] = [], False
     if len(argv) > 1 and argv[1].startswith("--") and argv[1] not in ("--help", "-h", "--version", "-V"):
         try:
             CLI["values"], CLI["sources"], rest = parse_cli_flags(argv[1:])
@@ -6646,15 +6680,21 @@ def main(argv):
         print_help()
         return 1
     cmd = argv[1]
-    if cmd not in ("hook", "hook-auto"):   # hooks answer a harness: keep their stderr clean
+    CLI["hook"] = cmd in ("hook", "hook-auto")
+    if not CLI["hook"]:   # hooks answer a harness: keep their stderr clean
         for name in retired_env_set():
             print(retired_env_line(name), file=sys.stderr)
+        if not os.environ.get(RETIRED_FLAGS_WARNED):   # the launcher warns once, then sets it
+            for flag in CLI["retired"]:
+                print(retired_flag_line(flag), file=sys.stderr)
     if cmd == "retired-env":
         for name in retired_env_set():
             print(name)
         return 0
     if cmd == "flags":
         for name, takes_value in settings_flag_names().items():
+            print("%s %s" % (name, "value" if takes_value else "none"))
+        for name, (takes_value, _) in retired_flags().items():
             print("%s %s" % (name, "value" if takes_value else "none"))
         return 0
     if cmd == "clients":

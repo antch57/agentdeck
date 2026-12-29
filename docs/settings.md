@@ -57,8 +57,7 @@ normally. `agentdeck --help` prints the same list.
 <!-- settings-table:start -->
 | Key | Flag | Set in | Purpose | Built-in default |
 | --- | --- | --- | --- | --- |
-| `harness` | `--harness` | any file | Harness adapter used to launch the head agent (`claude` or `copilot`) | `claude` |
-| `harness_command` | `--harness-command` | any file | Command template for a custom harness | unset |
+| `harness` | `--harness` | any file | Harness that launches the head (supported: `claude`) | `claude` |
 | `personality` | `--personality` | any file | Voice and tone ([personality](#choose-a-personality)) | `default` |
 | `style` | `--style` | any file | Technical style ([technical style](#technical-style)) | `conventional` |
 | `quiet_minutes` | `--quiet-minutes` | any file | Minutes before an inactive subagent gets a waiting card | `10` |
@@ -134,13 +133,22 @@ flag or the settings key:
 <!-- upgrading-table:start -->
 | Old variable | Use instead |
 | --- | --- |
-| `AGENTDECK_HARNESS` | `--harness` (or `--claude`, `--copilot`), or the `harness` key |
+| `AGENTDECK_HARNESS` | `--harness`, or the `harness` key |
 | `AGENTDECK_PERSONALITY` | `--personality`, or the `personality` key |
 | `AGENTDECK_HOME` | `--home`, or the `home` key in the global file |
 | `AGENTDECK_WORKSPACES` | `--workspaces`, or the `workspaces` key in the global file |
 | `AGENTDECK_CONFIG` | `--config FILE` |
 | `AGENTDECK_NOTIFIER_APP` | `--notifier-app`, or the `notifier_app` key |
 <!-- upgrading-table:end -->
+
+### Retired settings
+
+The `harness_command` key and the `--harness-command`, `--claude` and
+`--copilot` flags are retired: AgentDeck runs on Claude Code only. A retired
+flag prints one warning and is ignored (with its value, if it takes one). A
+retired key in a settings file prints one warning per file and is ignored. Hook
+commands stay silent. `--harness` and the `harness` key stay, and accept only
+`claude`.
 
 Settings files are now checked strictly: a true/false setting must be a JSON
 boolean, not a string. `"autopilot": "false"` stops the run with

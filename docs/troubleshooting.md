@@ -8,10 +8,10 @@ Add `~/bin` to `PATH`, then start a new shell:
 export PATH="$HOME/bin:$PATH"
 ```
 
-**A configured harness cannot be started**
+**`invalid harness ...: expected claude`**
 
-Check the command in `harness_command` (or install the selected harness), then
-rerun:
+`harness` accepts only `claude`. Remove the `harness` key from the settings
+file the message names (or drop `--harness`), then rerun:
 
 ```sh
 ./install.sh --check
