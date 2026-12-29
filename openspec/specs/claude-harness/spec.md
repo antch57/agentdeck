@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change remove-copilot. Update Purpose after archive.
+AgentDeck runs on Claude Code only. This capability covers how the head launches, how the `harness` setting is validated, which settings and flags are retired, and how the old Copilot hook file is cleaned up.
 
 ## Requirements
 
