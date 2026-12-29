@@ -85,9 +85,9 @@ outright ([Block work or other accounts](#block-work-or-other-accounts)). If
 the guard itself fails (a bug, malformed settings), it falls back to the
 raw-text rules and the owner scan, never to allowing. All git lookups in one
 hook call share a cache and a 5 second budget, and each runs in its own
-process group that is killed on timeout. The Copilot `hook-auto` path fails
-closed the same way on an error. When no client matches the session (a normal
-Copilot session, since the hook is installed globally), only the raw-text
+process group that is killed on timeout. `hook-auto`, the Claude plugin's
+entry, fails closed the same way on an error. When no client matches the
+session (a Claude session outside AgentDeck, since the plugin is global), only the raw-text
 rules and the blocked-owner scan (names from the global file) decide: a
 blocked owner is denied, a raw-text match denies a sub-agent and asks the
 head, a command past the size cap or the time budget denies a sub-agent and

@@ -251,7 +251,7 @@ class GuardTest(unittest.TestCase):
         self.assertIsNotNone(self.check("Edit", {"file_path": "/other/projects/p/worktrees/x/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"file_path": "/r/sms/openspec/changes/c/tasks.md"}))
 
-    def test_copilot_edit_path_is_checked_like_file_path(self):
+    def test_edit_path_is_checked_like_file_path(self):
         self.assertIsNone(self.check("Edit", {"path": "/ws/projects/p/worktrees/sms/feat-x/src/a.py"}))
         self.assertIsNotNone(self.check("Edit", {"path": "/ws/projects/p/repos/sms/src/a.py"}))
 
@@ -321,122 +321,83 @@ class HookFlowTest(Base):
         self.assertEqual(d["permissionDecision"], "deny")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
-    def test_copilot_nested_ids_update_head_and_helper(self):
-        r = self.root
-        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"}})
-        run_hook(r, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "head", "prompt": "repo: api / change: c / task 1: head"},
-                     "tool_response": {"result": {"agent": {"id": "agent-c1"}}}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent": {"id": "agent-c1"}, "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "PreToolUse", "agent": {"id": "c1"}, "tool_name": "Agent",
-                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"}})
-        run_hook(r, {"hook_event_name": "PostToolUse", "agentId": "c1", "tool_name": "Agent",
-                     "tool_input": {"description": "helper", "prompt": "repo: api / change: c / task 2: helper"},
-                     "tool_response": {"response": {"subagentId": "agent-c2"}}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "subagent": {"subagent_id": "agent-c2"}})
-        run_hook(r, {"hook_event_name": "PreToolUse", "agentId": "c2", "tool_name": "Bash",
-                     "tool_input": {"command": "pytest"}})
-        run_hook(r, {"hook_event_name": "SubagentStop", "subagent": {"id": "c2"},
-                     "last_assistant_message": "RESULT: done - helper complete"})
-        rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
-        self.assertEqual(rows["c1"]["repo"], "api")
-        self.assertEqual(rows["c2"]["parent"], "c1")
-        self.assertIn("pytest", " ".join(f["now"] for f in rows["c2"]["feed"]))
-        self.assertEqual(rows["c2"]["status"], "done")
-        self.assertEqual(agentdeck.waiting_items("acme"), [])
+    def test_copilot_envelope_is_not_translated(self):
+        out = run_hook(self.root, {"hookEventName": "preToolUse", "toolName": "bash",
+                                   "toolArgs": json.dumps({"command": "pytest"}), "sessionId": "s1"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), [])
 
-    def test_identifierless_copilot_starts_match_launches_fifo(self):
-        r = self.root
-        for description, task in (("first", "one"), ("second", "two")):
-            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                         "tool_input": {"description": description,
-                                        "prompt": "repo: api / change: c / task: %s" % task}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual([c["task"] for c in rows], ["one", "two"])
-        self.assertEqual(len({c["id"] for c in rows}), 2)
-        run_hook(r, {"hook_event_name": "SubagentStop", "last_assistant_message": "RESULT: done - first"})
-        by_id = {c["id"]: c for c in agentdeck.subagent_state("acme")}
-        self.assertEqual(by_id["copilot-1"]["status"], "running")
-        self.assertEqual(by_id["copilot-2"]["status"], "running")
-        self.assertEqual(len(by_id), 2)
+    def test_hook_auto_ignores_a_trailing_copilot_word(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "session_id": "S",
+                   "cwd": str(self.root / "ws"), "tool_input": {
+                       "description": "d", "subagent_type": "build",
+                       "prompt": "subagent: delta / repo: api / change: c / task 1: a"}}
 
-    def test_identifierless_stop_matches_the_only_active_agent(self):
-        r = self.root
-        run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                     "tool_input": {"description": "only", "prompt": "repo: api / change: c / task: only"}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStop",
-                     "last_assistant_message": "RESULT: done - only"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["id"], rows[0]["status"]), ("copilot-1", "done"))
+        def run(root, *words):
+            (Path(root) / "clients").mkdir(exist_ok=True)
+            if not (Path(root) / "clients" / "acme").exists():
+                shutil.copytree(self.client, Path(root) / "clients" / "acme")
+            env = dict(os.environ, AGENTDECK_ROOT=str(root), AGENTDECK_CLIENT="acme",
+                       AGENTDECK_NOTIFY_LOG=str(Path(root) / "notify.log"),
+                       AGENTDECK_DESKTOP_LOG=str(Path(root) / "desktop.log"))
+            p = subprocess.run(ad(*words), input=json.dumps(payload), capture_output=True,
+                               text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout, [e for e in agentdeck.read_events("acme")]
 
-    def test_identifierless_stop_with_concurrent_agents_is_ignored(self):
-        r = self.root
-        for description, task in (("first", "one"), ("second", "two")):
-            run_hook(r, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
-                         "tool_input": {"description": description,
-                                        "prompt": "repo: api / change: c / task: %s" % task}})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStart", "agent_type": "build"})
-        run_hook(r, {"hook_event_name": "SubagentStop",
-                     "last_assistant_message": "RESULT: done - ambiguous"})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual([(c["id"], c["status"]) for c in rows],
-                         [("copilot-1", "running"), ("copilot-2", "running")])
-        self.assertEqual(agentdeck.waiting_items("acme"), [])
+        with tempfile.TemporaryDirectory() as other:
+            plain_out, _ = run(other, "hook-auto")
+        flagged_out, _ = run(self.root, "hook-auto", "--copilot")
+        self.assertEqual(flagged_out, plain_out)
+        events = agentdeck.read_events("acme")
+        self.assertEqual([e["type"] for e in events].count("launch"), 1)
+        self.assertEqual([e for e in events if str(e.get("agent", "")).startswith("copilot-")
+                          or str(e.get("parent", "")).startswith("copilot-")], [])
 
-    def test_copilot_envelope_populates_custom_pane(self):
-        r = self.root
-        run_hook(r, {"sessionId": "s1", "toolCalls": [{
-            "toolName": "task",
-            "toolArgs": {"description": "copilot task",
-                         "prompt": "repo: api / change: c / Task 1: build pane"},
-        }]})
-        run_hook(r, {"sessionId": "s1", "agentType": "build"})
-        run_hook(r, {"sessionId": "s1", "toolCalls": [{
-            "toolName": "Bash", "toolArgs": {"command": "pytest"},
-        }]})
-        rows = agentdeck.subagent_state("acme")
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["repo"], rows[0]["task"], rows[0]["status"]),
-                         ("api", "Task 1: build pane", "running"))
-        self.assertIn("pytest", rows[0]["now"])
-        run_hook(r, {"sessionId": "copilot-1", "toolCalls": [{
-            "toolName": "Bash", "toolArgs": {"command": "python -V"},
-        }]})
-        self.assertIn("python -V", agentdeck.subagent_state("acme")[0]["now"])
-        run_hook(r, {"sessionId": "s1", "agentType": "build",
-                     "lastAssistantMessage": "RESULT: done - pane is live"})
-        self.assertEqual(agentdeck.subagent_state("acme")[0]["status"], "done")
+    def test_agentdeck_group_name_is_not_a_role(self):
+        out = json.loads(run_hook(self.root, {
+            "hook_event_name": "PreToolUse", "tool_name": "Agent", "agent_type": "agentdeck-build",
+            "tool_input": {"description": "d",
+                           "prompt": "subagent: delta / repo: api / change: c / task 1: a"}},
+            as_sent=True))
+        d = out["hookSpecificOutput"]
+        self.assertEqual(d["permissionDecision"], "deny")
+        self.assertIn("subagent_type", d["permissionDecisionReason"])
+        self.assertNotIn("agentdeck-build", d["permissionDecisionReason"])
 
-    def copilot_task(self, agent_type):
-        return json.loads(run_hook(self.root, {"toolCalls": [{
-            "toolName": "task",
-            "toolArgs": {"description": "d", "agent_type": agent_type,
-                         "prompt": "repo: api / change: c / task 1: x"}}]}) or "{}")
-
-    def test_copilot_role_agents_pass_the_role_guard(self):
-        self.assertNotIn("deny", json.dumps(self.copilot_task("agentdeck-research")))
-
-    def test_role_agent_name_counts_even_when_the_payload_is_not_recognised_as_copilot(self):
-        self.assertTrue(agentdeck.is_role_launch({}, {"agent_type": "agentdeck-build"}))
-        self.assertFalse(agentdeck.is_role_launch({}, {"agent_type": "research"}))
+    def test_role_launch_is_the_subagent_type_only(self):
         self.assertTrue(agentdeck.is_role_launch({}, {"subagent_type": "build"}))
+        self.assertFalse(agentdeck.is_role_launch({}, {"agent_type": "agentdeck-build"}))
+        self.assertFalse(agentdeck.is_role_launch({}, {"subagent_type": "Explore"}))
 
-    def test_copilot_built_in_agents_are_sent_back_as_a_role(self):
-        reason = self.copilot_task("research")["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("agent_type set to one of agentdeck-design", reason)
-        self.assertNotIn("subagent_type", reason)
+    def test_identifierless_start_is_ignored(self):
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t",
+                                            "prompt": "subagent: delta / repo: api / change: c / task 1: a"}})
+        before = agentdeck.read_events("acme")
+        out = run_hook(self.root, {"hook_event_name": "SubagentStart", "session_id": "S",
+                                   "agent_type": "build"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), before)
 
-    def test_copilot_agent_names_map_back_to_groups(self):
-        d = agentdeck.normalize_hook_payload("acme", {"sessionId": "s1", "agentType": "agentdeck-build"})
-        self.assertEqual(d["agent_type"], "build")
-        self.assertEqual(agentdeck.copilot_role("agentdeck-nope"), "agentdeck-nope")
-        self.assertEqual(agentdeck.copilot_role("explore"), "explore")
+    def test_identifierless_stop_is_ignored(self):
+        run_hook(self.root, {"hook_event_name": "SubagentStart", "agent_id": "x1", "agent_type": "build"})
+        before = agentdeck.read_events("acme")
+        out = run_hook(self.root, {"hook_event_name": "SubagentStop", "session_id": "S",
+                                   "last_assistant_message": "RESULT: done - x"})
+        self.assertEqual(out, "")
+        self.assertEqual(agentdeck.read_events("acme"), before)
+        self.assertEqual([c["status"] for c in agentdeck.subagent_state("acme")], ["running"])
+
+    def test_nested_agent_id_in_the_agent_tool_response_still_binds(self):
+        header = "subagent: delta / repo: api / change: c / task 1: a"
+        run_hook(self.root, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t", "prompt": header}})
+        run_hook(self.root, {"hook_event_name": "PostToolUse", "tool_name": "Agent",
+                             "tool_input": {"description": "t", "prompt": header},
+                             "tool_response": {"agentId": "x1"}})
+        binds = [e for e in agentdeck.read_events("acme") if e["type"] == "bind"]
+        self.assertEqual([(e["agent"], e.get("parent", "")) for e in binds], [("x1", "")])
 
     def test_unrelated_response_id_does_not_bind_launch(self):
         r = self.root
@@ -512,26 +473,6 @@ class HookFlowTest(Base):
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(len(agentdeck.waiting_items("acme")), 1)
 
-    def test_numbered_approval_consumes_through_normalized_copilot_hook(self):
-        for i in range(15):
-            agentdeck.add_wait("acme", "unrelated %d" % i)
-        push = "git" + " push"
-        action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
-                  "tool_input": {"command": push + " origin main"}}
-        first = json.loads(run_hook(self.root, action))
-        self.assertEqual(first["hookSpecificOutput"]["permissionDecision"], "ask")
-        card = next(item for item in agentdeck.waiting_items("acme") if item["kind"] == "head_approval")
-        self.assertEqual(card["num"], 16)
-        run_hook(self.root, {"hook_event_name": "UserPromptSubmit",
-                             "prompt": "%d yes" % card["num"]})
-        copilot_action = {"hook_event_name": "PreToolUse",
-                          "toolCalls": [{"toolName": "bash",
-                                         "toolArgs": {"command": push + " origin main"}}]}
-        self.assertEqual(run_hook(self.root, copilot_action), "")
-        self.assertEqual(len(agentdeck.waiting_items("acme")), 15)
-        denied = json.loads(run_hook(self.root, copilot_action))
-        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "ask")
-
     def test_malformed_or_unrelated_head_approval_stays_pending(self):
         push = "git" + " push"
         action = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
@@ -573,9 +514,7 @@ class ClaudeSessionTest(Base):
     def test_head_call_before_any_subagent_gets_no_synthetic_id(self):
         self.claude({"hook_event_name": "PreToolUse", "tool_name": "Bash",
                      "tool_input": {"command": "ls"}})
-        synthetic = [e for e in self.events()
-                     if str(e.get("agent", "")).startswith("copilot-")]
-        self.assertEqual(synthetic, [])
+        self.assertEqual([e for e in self.events() if e.get("agent")], [])
 
     def test_head_outside_action_asks_instead_of_being_blocked(self):
         self.start("x1")
@@ -606,24 +545,11 @@ class ClaudeSessionTest(Base):
         rows = {c["id"]: c for c in agentdeck.subagent_state("acme")}
         self.assertIn("pytest", rows["x2"]["now"])
 
-    def test_shape_detection_survives_double_normalization(self):
-        copilot = {"sessionId": "s1", "agentType": "build"}
-        claude = {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                  "transcript_path": "/tmp/claude/S.jsonl", "tool_name": "Bash",
-                  "tool_input": {"command": "ls"}}
-        for payload, expected in ((copilot, True), (claude, False)):
-            once = agentdeck.normalize_hook_payload("acme", payload)
-            twice = agentdeck.normalize_hook_payload("acme", once)
-            self.assertEqual(agentdeck.is_copilot_payload(once), expected)
-            self.assertEqual(agentdeck.is_copilot_payload(twice), expected)
-        self.assertFalse(agentdeck.lifecycle_id(agentdeck.normalize_hook_payload(
-            "acme", agentdeck.normalize_hook_payload("acme", claude))))
-
 
     def run_entry(self, command, payload):
         """Run a plugin hook command line as its harness would, with the plugin root filled in."""
         repo = str(AGENTDECK.parent)
-        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo).replace("$COPILOT_HOOK_DIR", repo)
+        command = command.replace("${CLAUDE_PLUGIN_ROOT}", repo)
         env = dict(os.environ, AGENTDECK_ROOT=str(self.root), AGENTDECK_CLIENT="acme",
                    AGENTDECK_NOTIFY_LOG=str(self.root / "notify.log"),
                    AGENTDECK_DESKTOP_LOG=str(self.root / "desktop.log"),
@@ -642,32 +568,20 @@ class ClaudeSessionTest(Base):
                 dict(base, hook_event_name="SubagentStart", agent_id="a1", agent_type="build"),
                 dict(base, hook_event_name="PreToolUse", tool_name="Bash", tool_input={"command": "ls"})]
 
-    def copilot_tagged(self):
-        return [e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")
-                or str(e.get("parent", "")).startswith("copilot-")]
-
     def test_claude_plugin_entry_keeps_the_head_on_the_head(self):
         hooks = json.loads((AGENTDECK.parent / "hooks" / "hooks.json").read_text())["hooks"]
         command = hooks["PreToolUse"][0]["hooks"][0]["command"]
         for payload in self.head_payloads():
             self.run_entry(command, payload)
-        self.assertEqual(self.copilot_tagged(), [])
         types = [e["type"] for e in self.events()]
         self.assertIn("launch", types)  # the head's own launch, not a helper's sublaunch
         self.assertNotIn("sublaunch", types)
-
-    def test_copilot_plugin_entry_marks_a_snake_case_payload_copilot(self):
-        hooks = json.loads((AGENTDECK.parent / "hooks.json").read_text())["hooks"]
-        command = hooks["PreToolUse"][0]["command"]
-        self.run_entry(command, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
-                                 "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertTrue(self.copilot_tagged())
 
 
     def test_hook_client_keeps_the_same_snake_case_payload_claude(self):
         run_hook(self.root, {"hook_event_name": "PreToolUse", "session_id": self.SESSION,
                              "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertEqual([e for e in self.events() if str(e.get("agent", "")).startswith("copilot-")], [])
+        self.assertEqual([e for e in self.events() if e.get("agent")], [])
 
 
 class RowKeepsResultAndNameTest(Base):
@@ -3622,7 +3536,7 @@ class GuardClassTest(Base):
                 payload["agent_id"] = agent
             out = agentdeck.run_auto_hook(json.dumps(payload))
             return out and out["hookSpecificOutput"]["permissionDecision"]
-        # A normal Copilot session outside AgentDeck keeps working.
+        # A Claude session outside AgentDeck keeps working.
         for agent in (None, "a1"):
             self.assertIsNone(run("ls", agent))
             self.assertIsNone(run("git status", agent))
@@ -4585,10 +4499,10 @@ class UsageCollectTest(Base):
         self.assertEqual(agentdeck.read_transcript_usage(t), {"claude-sonnet-4-5": 20})
 
     def test_missing_transcript_means_unknown_usage(self):
-        agentdeck.append("acme", {"type": "start", "agent": "copilot-1", "agent_type": "qa"})
+        agentdeck.append("acme", {"type": "start", "agent": "u1", "agent_type": "qa"})
         agentdeck.append("acme", {"type": "start", "agent": "a4", "agent_type": "qa", "session_id": "s1"})
         agentdeck.append("acme", {"type": "stop", "agent": "a5", "agent_transcript_path": str(self.root / "gone")})
-        self.assertEqual(agentdeck.collect_usage("acme"), {"copilot-1": None, "a4": None, "a5": None})
+        self.assertEqual(agentdeck.collect_usage("acme"), {"u1": None, "a4": None, "a5": None})
 
     def test_unchanged_transcript_is_not_reread(self):
         t = self.transcript("t.jsonl", [usage_line("m1", out=10)])
@@ -4705,7 +4619,7 @@ class UsageAggregateTest(UsageBase):
 
     def test_unknown_tokens_excluded_from_both_sides(self):
         self.stop("b1", self.run_agent("b1", "build", tokens=400))
-        self.run_agent("copilot-1", "qa")
+        self.run_agent("u1", "qa")
         self.run_agent("q2", "qa")
         g = self.agg()["groups"]
         self.assertEqual(self.agg()["total"], 400)
@@ -4780,7 +4694,7 @@ class UsageDashboardTest(UsageBase):
         self.assertEqual([r.split(" \u00b7 ")[0] for r in rows], list(agentdeck.TEAMS) + ["other"])
 
     def test_unknown_tokens(self):
-        self.run_agent("copilot-1", "qa")
+        self.run_agent("u1", "qa")
         self.run_agent("q2", "qa")
         row = self.row(self.render(), "qa")
         self.assertTrue(row.startswith("qa \u00b7 "))

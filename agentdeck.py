@@ -993,19 +993,6 @@ def head_command(client, prompt_file, fresh=False):
     return args
 
 
-# Copilot ships built-in agents (for example `research`) that win over a custom
-# agent of the same name, so AgentDeck's groups are agentdeck-<group> there.
-COPILOT_ROLE_PREFIX = "agentdeck-"
-
-
-def copilot_role(name):
-    """Map a Copilot agent name (agentdeck-build) back to its group (build)."""
-    name = str(name or "")
-    if name.startswith(COPILOT_ROLE_PREFIX) and name[len(COPILOT_ROLE_PREFIX):] in TEAMS:
-        return name[len(COPILOT_ROLE_PREFIX):]
-    return name
-
-
 def launch_head(client, prompt_file, fresh=False):
     command = head_command(client, prompt_file, fresh=fresh)
     os.chdir(workspace(client))
@@ -1048,9 +1035,8 @@ def client_for_path(path):
     return max(matches)[1] if matches else None
 
 
-def handle_auto_hook(raw, copilot=False):
-    """Handle a plugin hook. copilot is set only by Copilot's own hook files (`hook-auto
-    --copilot`); the Claude plugin calls bare `hook-auto`, and payload shape decides."""
+def handle_auto_hook(raw):
+    """Handle a plugin hook: the Claude plugin calls bare `hook-auto`."""
     data = json.loads(raw)
     if isinstance(data, str):
         try:
@@ -1066,8 +1052,6 @@ def handle_auto_hook(raw, copilot=False):
                 return no_client_output(data)
         except GuardTimeout:
             return no_client_limit(data, TIMED_OUT)
-    if copilot:
-        data["_copilot"] = True
     return handle_hook(client, normalize_hook_payload(client, data))
 
 
@@ -1120,8 +1104,8 @@ def no_client_limit(data, why):
 
 
 def no_client_output(data):
-    """hook-auto with no AgentDeck client for the payload (C7). The hook is installed globally for
-    Copilot, so a session outside AgentDeck must keep working: only the text rules and the
+    """hook-auto with no AgentDeck client for the payload (C7). The plugin hook is global, so
+    a session outside AgentDeck must keep working: only the text rules and the
     blocked-owner scan (names from the global settings file) decide. A blocked owner is denied
     for everyone; a text-rule match denies a sub-agent and asks the head; else no decision."""
     if not is_pre_tool_use(data):
@@ -1146,10 +1130,10 @@ def no_client_output(data):
     return None
 
 
-def run_auto_hook(raw, copilot=False):
-    """main()'s hook-auto (the plugin and Copilot path): any error fails closed like `hook` (C7)."""
+def run_auto_hook(raw):
+    """main()'s hook-auto (the plugin path): any error fails closed like `hook` (C7)."""
     try:
-        return handle_auto_hook(raw, copilot=copilot)
+        return handle_auto_hook(raw)
     except Exception as exc:
         client = os.environ.get("AGENTDECK_CLIENT")
         try:
@@ -1258,7 +1242,7 @@ SESSION_ID_KEYS = {"session_id", "sessionId"}
 
 
 def lifecycle_id(value):
-    """Extract only known agent identifiers from Claude/Copilot hook payloads."""
+    """Extract only known agent identifiers from Claude hook payloads."""
     if isinstance(value, dict):
         for key in AGENT_ID_KEYS:
             if key in value and isinstance(value[key], (str, int)):
@@ -1295,174 +1279,14 @@ def _session_id(value):
     return ""
 
 
-def _agent_for_session(client, session_id):
-    if not session_id:
-        return ""
-    for event in reversed(read_events(client)):
-        if ((event.get("session_id") == session_id or event.get("agent") == session_id)
-                and event.get("agent")):
-            return event["agent"]
-    return ""
-
-
-COPILOT_KEYS = ("toolCalls", "toolName", "toolArgs", "sessionId", "hookEventName",
-                "agentType", "lastAssistantMessage", "_copilot")
-
-
-def is_copilot_payload(d):
-    """True for a Copilot hook envelope; Claude's snake_case payloads never match.
-
-    Normalization keeps the original keys, so the answer is the same after a
-    second pass (main() and handle_hook() both normalize).
-    """
-    return isinstance(d, dict) and any(key in d for key in COPILOT_KEYS)
-
-
 def normalize_hook_payload(client, payload):
-    """Translate Copilot hook envelopes into the Claude-shaped hook contract."""
+    """Claude sends exact event names and snake_case fields; only the tool name needs cleaning."""
     if not isinstance(payload, dict):
         return payload
     d = dict(payload)
-    event = d.get("hook_event_name") or d.get("hookEventName") or d.get("eventName") or d.get("event")
-    if event:
-        d["hook_event_name"] = {
-            "pretooluse": "PreToolUse", "posttooluse": "PostToolUse",
-            "subagentstart": "SubagentStart", "subagentstop": "SubagentStop",
-            "sessionstart": "SessionStart", "userpromptsubmit": "UserPromptSubmit",
-        }.get(str(event).replace("_", "").lower(), event)
-
-    calls = d.get("toolCalls")
-    call = calls[-1] if isinstance(calls, list) and calls and isinstance(calls[-1], dict) else None
-    if call is None and isinstance(d.get("toolName"), str):
-        call = d
-    if call is not None:
-        d["_copilot"] = True
-        tool = canonical_tool_name(call.get("tool_name") or call.get("toolName") or "")
-        d["tool_name"] = tool
-        args = call.get("tool_input")
-        if args is None:
-            args = call.get("toolArgs")
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except (TypeError, ValueError):
-                args = None
-        if isinstance(args, dict):
-            d["tool_input"] = args
-        elif args is not None:
-            # A malformed tool argument must not make the fail-closed hook
-            # crash before it can return a useful decision.
-            d["tool_input"] = {}
-        if "tool_response" in call:
-            d["tool_response"] = call["tool_response"]
-        elif "toolResult" in call:
-            d["tool_response"] = call["toolResult"]
-        if not d.get("hook_event_name"):
-            d["hook_event_name"] = "PostToolUse" if ("toolResult" in call or "tool_response" in call) else "PreToolUse"
-
     if "tool_name" in d:
         d["tool_name"] = canonical_tool_name(d["tool_name"])
-    if not d.get("agent_id"):
-        for key in ("agentId", "agentID", "subagentId", "subagentID"):
-            if key in d:
-                d["agent_id"] = d[key]
-                break
-    if not d.get("agent_type") and d.get("agentType"):
-        d["agent_type"] = d["agentType"]
-    if d.get("agent_type"):
-        d["agent_type"] = copilot_role(d["agent_type"])
-    if not d.get("last_assistant_message"):
-        for key in ("lastAssistantMessage", "lastAssistantMessageText"):
-            if d.get(key):
-                d["last_assistant_message"] = d[key]
-                break
-    if not d.get("hook_event_name"):
-        if d.get("last_assistant_message") or (d.get("result") and not call):
-            d["hook_event_name"] = "SubagentStop"
-        elif d.get("agentType") or d.get("agent_type"):
-            d["hook_event_name"] = "SubagentStart"
-    # Claude shares one session_id between the head and its sub-agents, so the
-    # session fallback would pin head calls on a sub-agent: Copilot only.
-    session_id = _session_id(d) if is_copilot_payload(d) else ""
-    if session_id and not lifecycle_id(d):
-        known = _agent_for_session(client, session_id)
-        if known:
-            d["agent_id"] = known
-        else:
-            sessions = []
-            for event in read_events(client):
-                sid = event.get("session_id")
-                if sid and sid not in sessions:
-                    sessions.append(sid)
-            if session_id not in sessions:
-                sessions.append(session_id)
-            d["agent_id"] = "copilot-%d" % (sessions.index(session_id) + 1)
-    if not lifecycle_id(d) and d.get("hook_event_name") in ("SubagentStart", "SubagentStop"):
-        events = read_events(client)
-        starts = [e.get("agent") for e in events if e.get("type") == "start" and e.get("agent")]
-        if d["hook_event_name"] == "SubagentStart":
-            d["agent_id"] = "copilot-%d" % (len(starts) + 1)
-        else:
-            stopped = {e.get("agent") for e in events if e.get("type") == "stop"}
-            active = [a for a in starts if a not in stopped]
-            if len(active) == 1:
-                d["agent_id"] = active[0]
     return d
-
-
-def _queued_lifecycle_candidates(events):
-    launches, early, started = [], {}, set()
-    for e in events:
-        t = e.get("type")
-        if t in ("launch", "sublaunch"):
-            launches.append(e)
-        elif t == "bind":
-            launches = [x for x in launches if not (
-                x.get("parent") == e.get("parent") and x.get("description") == e.get("description")
-            )]
-            early[e.get("agent", "")] = e
-        elif t == "start":
-            started.add(e.get("agent"))
-            if e.get("agent") in early:
-                early.pop(e["agent"], None)
-            elif launches:
-                launches.pop(0)
-    return launches, [e for e in early.values() if e.get("agent") not in started]
-
-
-def correlate_lifecycle_id(client, payload, event):
-    """Return a stable ID for payloads whose harness omitted one."""
-    found = lifecycle_id(payload)
-    if found:
-        return found
-    session_id = _session_id(payload) if is_copilot_payload(payload) else ""
-    if session_id:
-        found = _agent_for_session(client, session_id)
-        if found:
-            return found
-    events = read_events(client)
-    active = []
-    for e in events:
-        if e.get("type") == "start":
-            active.append(e.get("agent"))
-        elif e.get("type") == "stop":
-            active = [a for a in active if a != e.get("agent")]
-    if event == "stop" and len(active) == 1:
-        # A lone active agent is safe to infer. Once concurrent agents are
-        # active, an identifier-less stop cannot be correlated reliably.
-        return active[0]
-    if event == "start":
-        queued, early = _queued_lifecycle_candidates(events)
-        candidates = sorted(queued + early, key=lambda e: e.get("ts", 0))
-        if candidates:
-            bound = candidates[0].get("agent")
-            if bound:
-                return norm_id(bound)
-        for n in range(1, len(events) + 2):
-            candidate = "copilot-%d" % n
-            if candidate not in active and not any(e.get("agent") == candidate for e in events):
-                return candidate
-    return ""
 
 
 # ---------- labels ----------
@@ -3595,7 +3419,7 @@ TEMP_DIRS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 
 
 def edit_path(inp):
-    """The file an edit tool call targets: Claude sends file_path, Copilot's edit sends path."""
+    """The file an edit tool call targets: file_path, notebook_path, or a bare path."""
     return inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
 
 
@@ -4869,16 +4693,7 @@ def hook_crash_output(client, raw, exc):
 
 
 def is_role_launch(d, inp):
-    """Does this Agent/Task call go out as one of AgentDeck's groups?
-
-    Copilot's task tool names the agent in agent_type, and there only the
-    agentdeck-<group> names are ours: a bare `research` is Copilot's built-in agent.
-    """
-    name = str(inp.get("agent_type") or "")
-    if name.startswith(COPILOT_ROLE_PREFIX) and copilot_role(name) != name:
-        return True  # Copilot payloads are not always recognised as such, so trust the name itself
-    if d.get("_copilot") and name:
-        return False
+    """Does this Agent/Task call go out as one of AgentDeck's groups?"""
     return inp.get("subagent_type", "general-purpose") in TEAMS
 
 
@@ -4939,15 +4754,10 @@ def pre_tool_use(client, d, tool, inp, aid, session_id, cwd):
     if not aid and tool in ("Agent", "Task") and HEADER.search((inp.get("prompt") or "").strip().split("\n")[0]) \
             and not is_role_launch(d, inp):
         role = team_of(parse_label(inp.get("description"), inp.get("prompt")).get("subagent") or "") or "build"
-        if d.get("_copilot"):
-            field, names = "agent_type", [COPILOT_ROLE_PREFIX + t for t in TEAMS]
-            role = COPILOT_ROLE_PREFIX + role
-        else:
-            field, names = "subagent_type", list(TEAMS)
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                 "permissionDecisionReason": "AgentDeck rule: subagent go out as a role. Send this again with "
-                "%s set to one of %s (for this subagent member: %s), and drop the pasted subagent rules "
-                "from the brief; the role carries them." % (field, ", ".join(names), role)}}
+                "subagent_type set to one of %s (for this subagent member: %s), and drop the pasted subagent "
+                "rules from the brief; the role carries them." % (", ".join(TEAMS), role)}}
     if aid and tool in ("Agent", "Task"):
         used = sum(1 for e in read_events(client) if e["type"] == "sublaunch" and e.get("parent") == aid)
         if used >= MAX_HELPERS:
@@ -5005,12 +4815,9 @@ def handle_hook(client, d):
     tool = d.get("tool_name", "")
     inp = d.get("tool_input") or {}
     aid = norm_id(d.get("agent_id"))
-    if (not aid and ev in ("PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop")
-            and (ev == "SubagentStop" or lifecycle_id(d)
-                 or (is_copilot_payload(d) and _session_id(d)))):
-        aid = correlate_lifecycle_id(client, d, "start" if ev == "SubagentStart" else
-                                     "stop" if ev == "SubagentStop" else "")
-    if ev == "SubagentStop" and not aid:
+    if not aid:
+        aid = lifecycle_id(d)
+    if ev in ("SubagentStart", "SubagentStop") and not aid:
         return None
     session_id = _session_id(d)
     if ev == "SessionStart":
@@ -5108,15 +4915,6 @@ def fold(client):
         live = {c["name"] for c in subagent.values() if c["status"] == "running"}
         return live | {it["id"] for it in items if it["key"] not in cleared}
 
-    def pop_queued(parent=None):
-        choices = [(e, q) for q in (launches, sublaunches) for e in q
-                   if parent is None or e.get("parent") == parent]
-        if not choices:
-            return {}
-        chosen, queue = min(choices, key=lambda pair: pair[0].get("ts", 0))
-        queue.remove(chosen)
-        return chosen
-
     def top_of(x):
         while x.get("parent") in subagent:
             x = subagent[x["parent"]]
@@ -5185,21 +4983,17 @@ def fold(client):
         elif t == "start":
             lab = early.pop(e["agent"], None)
             if lab is None:
-                if str(e.get("agent", "")).startswith("copilot-"):
-                    # Identifier-less Copilot callbacks use a global FIFO queue.
-                    lab = pop_queued()
-                else:
-                    # Prefer a helper launch whose parent is still running. Stale
-                    # helper launches are ignored; otherwise they hide a new worker
-                    # row beneath a finished parent in the pane.
-                    lab = {}
-                    for index, queued in enumerate(sublaunches):
-                        parent = subagent.get(queued.get("parent") or "")
-                        if parent and parent.get("status") == "running":
-                            lab = sublaunches.pop(index)
-                            break
-                    if not lab and launches:
-                        lab = launches.pop(0)
+                # Prefer a helper launch whose parent is still running. Stale
+                # helper launches are ignored; otherwise they hide a new worker
+                # row beneath a finished parent in the pane.
+                lab = {}
+                for index, queued in enumerate(sublaunches):
+                    parent = subagent.get(queued.get("parent") or "")
+                    if parent and parent.get("status") == "running":
+                        lab = sublaunches.pop(index)
+                        break
+                if not lab and launches:
+                    lab = launches.pop(0)
             boss = subagent.get(lab.get("parent") or "")
             if boss:
                 name = helper_name(subagent, boss)
@@ -5447,7 +5241,6 @@ def team_of(name):
 
 
 def free_names(client, role=None):
-    role = copilot_role(role) if role else role
     subagent, items = fold(client)
     used = {c["name"] for c in subagent if c["status"] == "running"} | {it["id"] for it in items}
     order = TEAMS[role][1] + EXTRAS if role in TEAMS else SUBAGENT_NAMES
@@ -5467,7 +5260,7 @@ def claude_config_dir():
 def locate_transcript(agent_id, session_id=None):
     """Find a subagent's transcript under the Claude config dir; None when there is none."""
     aid = norm_id(agent_id)
-    if not aid or aid.startswith("copilot-") or any(ch in aid for ch in "/*?["):
+    if not aid or any(ch in aid for ch in "/*?["):
         return None
     sid = str(session_id or "*")
     if "/" in sid:
@@ -6921,7 +6714,7 @@ def main(argv):
         desktop(argv[2], " ".join(argv[3:]))
         return 0
     if cmd == "hook-auto":
-        out = run_auto_hook(sys.stdin.read(), copilot="--copilot" in argv[2:])
+        out = run_auto_hook(sys.stdin.read())
         if out:
             print(json.dumps(out))
         return 0
