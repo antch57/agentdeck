@@ -10,7 +10,7 @@ AgentDeck has three supported installation modes:
 | --- | --- | --- |
 | Homebrew | `brew install antch57/tap/agentdeck` | The same `agentdeck` launcher and dashboard, installed from the latest release |
 | Full package | Clone the repository and run `./install.sh` | `agentdeck` launcher, tmux dashboard, board, waiting cards, Lessons & Feedback, notifications, hooks, and harness integration |
-| Harness plugin | Install through Copilot or Claude's plugin system | Head agent, groups, skills, personality, and harness hooks without the tmux dashboard |
+| Claude plugin | Install through Claude's plugin system (see [Claude plugin](#claude-plugin)) | Head agent, groups, skills, personality, and hooks without the tmux dashboard |
 
 ### Homebrew installation
 
@@ -93,3 +93,14 @@ AgentDeck window is open, rebuilds the notifier if `terminal-notifier` has a
 newer release, runs the test suite, and reloads the panes of open windows. The
 launcher also starts the updater's quiet weekly check automatically. From a
 checkout it can also be run directly as `bin/update`.
+
+## Claude plugin
+
+The repository carries Claude plugin metadata under `.claude-plugin/`
+(`plugin.json` and `marketplace.json`), plus the shared skills and the
+Claude-compatible hooks in `hooks/hooks.json`. Install it through Claude's
+plugin and marketplace flow, using this repository as the plugin source.
+
+The standalone `install.sh` remains the recommended full-package
+installation, because it provides the `agentdeck` launcher and the visual
+dashboard.

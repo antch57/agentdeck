@@ -61,9 +61,8 @@ from pathlib import Path
 
 
 def package_version():
-    """Return the version from the canonical package manifest."""
-    manifest = Path(__file__).with_name("plugin.json")
-    return json.loads(manifest.read_text())["version"]
+    """Return the version from the root VERSION file (the Homebrew copy keeps it)."""
+    return Path(__file__).with_name("VERSION").read_text().strip()
 
 
 def print_help():

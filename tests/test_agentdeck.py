@@ -107,10 +107,10 @@ class CliTest(unittest.TestCase):
         )
 
     def test_python_version_comes_from_package_metadata(self):
-        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        version = (HERE.parent / "VERSION").read_text().strip()
         result = self.run_cli("--version")
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(result.stdout.strip(), "AgentDeck %s" % version)
         self.assertEqual(result.stderr, "")
 
     def test_python_help_is_available_without_a_client(self):
@@ -122,11 +122,11 @@ class CliTest(unittest.TestCase):
 
     def test_shell_entry_point_handles_version_and_help(self):
         launcher = HERE.parent / "bin" / "agentdeck"
-        manifest = json.loads((HERE.parent / "plugin.json").read_text())
+        package = (HERE.parent / "VERSION").read_text().strip()
         version = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, check=False)
         help_result = subprocess.run([str(launcher), "--help"], capture_output=True, text=True, check=False)
         self.assertEqual(version.returncode, 0)
-        self.assertEqual(version.stdout.strip(), "AgentDeck %s" % manifest["version"])
+        self.assertEqual(version.stdout.strip(), "AgentDeck %s" % package)
         self.assertEqual(help_result.returncode, 0)
         self.assertIn("Usage:", help_result.stdout)
 
@@ -6082,11 +6082,10 @@ class DesignRoleTest(Base):
             self.assertIn(step, prompt)
 
     def test_head_docs_describe_the_design_role_the_same_way(self):
-        for name in ("AGENTDECK.md", "agents/agentdeck.agent.md"):
-            text = self.doc(name)
-            self.assertNotIn("openspec-propose", text, name)
-            for step in self.OPENSPEC_STEPS:
-                self.assertIn(step, text, name)
+        text = self.doc("AGENTDECK.md")
+        self.assertNotIn("openspec-propose", text)
+        for step in self.OPENSPEC_STEPS:
+            self.assertIn(step, text)
 
     def test_agentdeck_md_says_brief_md_is_written_by_hand(self):
         self.assertIn("`brief.md` by hand", self.doc("AGENTDECK.md"))

@@ -75,7 +75,6 @@ A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([gu
 - [The dashboard](docs/board.md): board, open threads, usage
 - [How work flows](docs/workflow.md): groups, OpenSpec, go mode, Lessons & Feedback
 - [The guard](docs/guard.md): blocking work or other accounts, and what the guard cannot do
-- [Harnesses and plugins](docs/harnesses.md): Claude Code, Copilot, custom harnesses, plugin install
 - [How releases ship](docs/release.md): release PR, tag, Homebrew tap
 - [Development](docs/development.md): tests and repository layout
 - [Troubleshooting](docs/troubleshooting.md)

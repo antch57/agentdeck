@@ -39,15 +39,79 @@ class PackageTest(unittest.TestCase):
         self.assertIn("metadata is consistent", result.stdout)
 
     def test_package_version_matches_plugin_manifest(self):
-        manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertRegex(manifest["version"], r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$")
+        text = (ROOT / "VERSION").read_text()
+        self.assertRegex(text, r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\n\Z")
+        version = text.strip()
+        manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(manifest["version"], version)
+        market_version = market["metadata"]["version"] if "metadata" in market else market["plugins"][0]["version"]
+        self.assertEqual(market_version, version)
+
+    def test_copilot_plugin_files_are_gone(self):
+        tracked = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z"], check=True, capture_output=True
+        ).stdout.decode().split("\0")
+        for name in ("plugin.json", "hooks.json", ".github/plugin/marketplace.json",
+                     "agents/agentdeck.agent.md", "docs/harnesses.md"):
+            self.assertNotIn(name, tracked)
+        for name in (".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "hooks/hooks.json"):
+            self.assertIn(name, tracked)
+
+    def test_version_prints_from_version_file(self):
+        result = subprocess.run([sys.executable, str(ROOT / "agentdeck.py"), "--version"],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "AgentDeck " + (ROOT / "VERSION").read_text().strip())
+
+    def test_release_tooling_names_the_three_version_files(self):
+        wanted = ["VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"]
+        for module in (package, release_version):
+            self.assertEqual([p.relative_to(ROOT).as_posix() for p in module.VERSION_FILES], wanted)
+        branch = (ROOT / "scripts" / "release_branch.sh").read_text()
+        self.assertIn("git add " + " ".join(wanted) + "\n", branch)
+        self.assertNotIn(".github/plugin", branch)
+
+    def _fixture(self, version, claude_version=None):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / ".claude-plugin").mkdir()
+        (tmp / "VERSION").write_text(version + "\n")
+        claude_version = claude_version or version
+        (tmp / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": claude_version}) + "\n")
+        (tmp / ".claude-plugin" / "marketplace.json").write_text(
+            json.dumps({"metadata": {"version": claude_version}, "plugins": [{"version": claude_version}]}) + "\n")
+        return tmp, tuple(tmp / n for n in ("VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json"))
+
+    def test_release_bump_rewrites_version_file(self):
+        tmp, files = self._fixture("0.1.0")
+        original = release_version.VERSION_FILES
+        release_version.VERSION_FILES = files
+        try:
+            release_version.update_metadata("0.1.1")
+            self.assertEqual(release_version.package_version(), "0.1.1")
+        finally:
+            release_version.VERSION_FILES = original
+        self.assertEqual((tmp / "VERSION").read_text(), "0.1.1\n")
+        market = json.loads((tmp / ".claude-plugin" / "marketplace.json").read_text())
+        self.assertEqual(market["metadata"]["version"], "0.1.1")
+        self.assertEqual(json.loads((tmp / ".claude-plugin" / "plugin.json").read_text())["version"], "0.1.1")
+
+    def test_disagreeing_version_files_are_caught(self):
+        tmp, files = self._fixture("9.9.9", "0.8.2")
+        saved = (package.VERSION_FILES, package.ROOT)
+        package.VERSION_FILES, package.ROOT = files, tmp
+        try:
+            with self.assertRaisesRegex(ValueError, r"version mismatch.*VERSION=9\.9\.9"):
+                package.version()
+        finally:
+            package.VERSION_FILES, package.ROOT = saved
 
     def test_package_rejects_semver_leading_zeroes(self):
         self.assertIsNone(package.SEMVER.fullmatch("01.2.3"))
 
     def test_release_tag_matches_package_version(self):
-        manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertEqual(package.validate_tag(f"v{manifest['version']}"), manifest["version"])
+        version = (ROOT / "VERSION").read_text().strip()
+        self.assertEqual(package.validate_tag(f"v{version}"), version)
         with self.assertRaisesRegex(ValueError, "does not match package version"):
             package.validate_tag("v9.9.9")
         with self.assertRaisesRegex(ValueError, "vMAJOR.MINOR.PATCH"):
@@ -64,7 +128,7 @@ class PackageTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            version = json.loads((ROOT / "plugin.json").read_text())["version"]
+            version = (ROOT / "VERSION").read_text().strip()
             root = f"agentdeck-{version}/"
             with tarfile.open(output / f"agentdeck-{version}.tar.gz") as archive:
                 names = archive.getnames()
@@ -73,7 +137,7 @@ class PackageTest(unittest.TestCase):
             for nameset in (names, zip_names):
                 self.assertIn(root + "install.sh", nameset)
                 self.assertIn(root + "agentdeck.py", nameset)
-                self.assertIn(root + "plugin.json", nameset)
+                self.assertIn(root + "VERSION", nameset)
                 self.assertNotIn(root + "agentdeck.rb", nameset)
         finally:
             shutil.rmtree(output, ignore_errors=True)
@@ -265,11 +329,13 @@ from pathlib import Path
 version = os.environ["VERSION"]
 written = os.environ.get("APPLY_VERSION", version)
 names = () if os.environ.get("APPLY_NOOP") else (
-    "plugin.json", ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json", ".github/plugin/marketplace.json")
+    "VERSION", ".claude-plugin/plugin.json", ".claude-plugin/marketplace.json")
 for name in names:
     path = Path(name)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if name == "VERSION":
+        path.write_text(written + "\\n")
+        continue
     if name.endswith("marketplace.json"):
         data = {"metadata": {"version": written}, "plugins": [{"version": written}]}
     else:

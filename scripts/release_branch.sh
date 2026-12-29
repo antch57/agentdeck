@@ -56,7 +56,7 @@ if ! python3 scripts/package.py --check --tag "v$VERSION"; then
 fi
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git add plugin.json .claude-plugin/plugin.json .claude-plugin/marketplace.json .github/plugin/marketplace.json
+git add VERSION .claude-plugin/plugin.json .claude-plugin/marketplace.json
 git commit -m "chore(release): v$VERSION"
 
 if [ -n "$remote_sha" ]; then
