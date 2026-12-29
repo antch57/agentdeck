@@ -63,11 +63,11 @@ normally. `agentdeck --help` prints the same list.
 | `quiet_minutes` | `--quiet-minutes` | any file | Minutes before an inactive subagent gets a waiting card | `10` |
 | `desktop_notifications` | `--[no-]desktop-notifications` | any file | Desktop notifications for waiting cards | `true` |
 | `notifier_app` | `--notifier-app` | any file | App that posts desktop notifications (unset: `~/Applications/AgentDeck.app`, then `terminal-notifier` on `PATH`) | unset |
-| `autopilot` | `--[no-]autopilot` | any file | Keep working without stopping to ask: Copilot `--autopilot`, Claude `--permission-mode auto` | `true` |
+| `autopilot` | `--[no-]autopilot` | any file | Keep working without stopping to ask: `--permission-mode auto` | `true` |
 | `subagent_plugins` | `--subagent-plugins` | any file | Plugins (by name, comma separated on the flag) whose skills the groups read from disk instead of the session loading them | `["superpowers"]` |
 | `models` | `--model` | any file | Model per role, `ROLE=NAME` on the flag (repeatable): `orchestrator`, `subagents` (built-in agent types such as general-purpose), or a group name | see Default models |
-| `plugins` | `--plugin` | any file | Plugins on or off for the head session (Claude or Copilot), `NAME=on` or `NAME=off` on the flag (repeatable); `"*"` covers every installed plugin not named | `{"*": false}` |
-| `skills` | `--skill` | any file | Skills, `NAME=STATE` on the flag (repeatable): `on`, `name-only`, `user-invocable-only` or `off` (Claude only: Copilot has no per-session skill switch) | all on |
+| `plugins` | `--plugin` | any file | Plugins on or off for the head session, `NAME=on` or `NAME=off` on the flag (repeatable); `"*"` covers every installed plugin not named | `{"*": false}` |
+| `skills` | `--skill` | any file | Skills, `NAME=STATE` on the flag (repeatable): `on`, `name-only`, `user-invocable-only` or `off` | all on |
 | `config` | `--config` | flag only | The global settings file to read instead of `~/.agentdeck/agentdeck.settings.json` | unset |
 | `home` | `--home` | flag, global file | Directory containing client profiles and state | `<checkout>/clients` |
 | `workspaces` | `--workspaces` | flag, global file | Directory containing client workspaces | `~/da_lab/clients` |
@@ -120,9 +120,7 @@ python3 agentdeck.py --quiet-minutes 5 config acme
 
 A bad value stops the run with one line, for example
 `invalid quiet_minutes soon from --quiet-minutes: expected a number`; a bad
-value in a file names the file instead. Copilot's global hook (`hook-auto`)
-is shared by every client and carries no flags, so a one-off flag does not
-reach it: put a lasting choice in a settings file.
+value in a file names the file instead.
 
 ### Upgrading from environment variables
 
@@ -244,30 +242,9 @@ empty `models`, `plugins` and `skills`:
 At launch AgentDeck writes `state/claude-settings.json`: the client's
 `.claude/settings.json` with `plugins`, `skills` and the `subagents` model
 layered on top, and passes it with `--settings`. It applies to that session
-only. Copilot clients ignore `models`, `plugins` and `skills` for now.
+only.
 
-The generated client directory contains the generic `AGENT.md` profile.
-For Copilot, the workspace receives `.mcp.json`, and AgentDeck's lifecycle
-hooks are installed globally under `~/.copilot/hooks/`. Install or refresh
-that hook with:
-
-```sh
-python3 agentdeck.py install-hooks
-```
-
-The installer runs this registration automatically when Copilot is installed.
-The hook is global to Copilot, then routes events to the matching AgentDeck
-client by workspace path. This keeps hook behavior out of individual
-repositories while still allowing each client to have separate state and
-rules.
-
-When AgentDeck launches Copilot, it writes the head agent (`agentdeck`) and
-one agent per group (`agentdeck-<group>`, so Copilot's built-in `research`
-agent never shadows AgentDeck's) to the client's ignored
-`state/copilot/.github/agents/` folder, and passes that folder with
-`--add-dir`. Nothing is written into your repositories, and Copilot keeps your
-own `~/.copilot` home: your global instructions and login stay in effect,
-exactly as they do for Claude. Plugins follow the same `plugins` setting as
-Claude: AgentDeck sets `COPILOT_PLUGIN_DIR_ONLY=true` and passes each plugin
-the settings turn on with `--plugin-dir`, so superpowers stays out of the
-head session there too.
+The generated client directory contains the generic `AGENT.md` profile and a
+`.mcp.json` for the client's MCP servers. AgentDeck's lifecycle hooks go in the
+client's `.claude/settings.json`, so hook behavior stays out of your
+repositories while each client keeps its own state and rules.

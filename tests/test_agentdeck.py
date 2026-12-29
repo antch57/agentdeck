@@ -6325,6 +6325,22 @@ class DocsParityTest(unittest.TestCase):
         self.assertNotIn("--claude", out.stdout)
         self.assertNotIn("--copilot", out.stdout)
 
+    def test_docs_describe_claude_only(self):
+        """No README or docs line mentions Copilot unless it is a retirement or cleanup note."""
+        root = HERE.parent
+        stray = []
+        for path in [root / "README.md"] + sorted((root / "docs").glob("*.md")):
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                low = line.lower()
+                if "copilot" in low and not any(w in low for w in ("retired", "ended", ".copilot")):
+                    stray.append("%s:%d: %s" % (path.name, n, line.strip()))
+        self.assertEqual(stray, [])
+
+    def test_help_first_line_says_claude_code(self):
+        out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
+        self.assertEqual(out.stdout.splitlines()[0],
+                         "AgentDeck: coordinate Claude Code and focused sub-agent groups.")
+
     def test_help_says_where_flags_go(self):
         out = subprocess.run([sys.executable, str(AGENTDECK), "--help"], capture_output=True, text=True)
         text = " ".join(out.stdout.split())

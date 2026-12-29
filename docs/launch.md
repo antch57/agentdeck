@@ -27,8 +27,7 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
 ## Quick Start
 
 1. **Install the prerequisites.** AgentDeck runs on macOS and needs Python 3,
-   Git, tmux, and `gh`, plus the harness you plan to use (Claude Code or
-   Copilot CLI). From a checkout, run:
+   Git, tmux, and `gh`, plus Claude Code. From a checkout, run:
 
    ```sh
    ./install.sh
@@ -48,17 +47,14 @@ live under `~/.agentdeck/profiles/<client>/` and workspaces under
    per group) beneath that.
 
 
-3. **Resume or start over.** For Copilot, the normal launch and `restart`
-   resume the latest conversation in persistent autopilot mode. Use `fresh`
+3. **Resume or start over.** The normal launch and `restart` resume the
+   latest conversation. Use `fresh`
    when you want a new conversation:
 
    ```sh
    agentdeck acme restart   # close and reopen, resuming the last chat
    agentdeck acme fresh     # close and start a brand-new chat
    ```
-
-   AgentDeck supplies Copilot's `--autopilot --add-dir`; do not replace this
-   with Copilot's one-shot `--prompt` launch.
 
 5. **Handle decisions.** **Waiting on You** cards appear in **Board** under
    **Needs Your Attention**. Read the requested action and reply in the head

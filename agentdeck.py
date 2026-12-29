@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AgentDeck: coordinate AI harnesses and focused sub-agent groups.
+"""AgentDeck: coordinate Claude Code and focused sub-agent groups.
 
 Usage:
   agentdeck [--help|--version]

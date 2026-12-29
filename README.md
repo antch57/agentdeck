@@ -1,14 +1,13 @@
 # AgentDeck
 
-AgentDeck is a macOS workspace for coordinating AI harnesses. You talk to one
+AgentDeck is a macOS workspace for coordinating Claude Code sub-agent groups. You talk to one
 head agent; it hands work to focused sub-agent groups (design, build, review,
 research, QA, security and more), combines their reports, and gives you a
 concise readout. A tmux dashboard shows who is working on what.
 
 ## Quick start
 
-**1. Install.** You need macOS and a harness, [Claude Code](https://claude.com/claude-code)
-by default.
+**1. Install.** You need macOS and [Claude Code](https://claude.com/claude-code).
 
 ```sh
 brew install antch57/tap/agentdeck
@@ -78,6 +77,12 @@ A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([gu
 - [How releases ship](docs/release.md): release PR, tag, Homebrew tap
 - [Development](docs/development.md): tests and repository layout
 - [Troubleshooting](docs/troubleshooting.md)
+
+**Upgrading from a Copilot version.** Copilot support ended: AgentDeck runs
+on Claude Code only. `--harness` accepts only `claude`, so remove the
+`"harness": "copilot"` setting (it has ended) from your settings files.
+`--harness-command`, `--claude` and `--copilot` are retired: they warn and do
+nothing.
 
 `DESIGN.md` explains the architecture and `NEXT.md` lists what is planned.
 AgentDeck is currently macOS-only.
