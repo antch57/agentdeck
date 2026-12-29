@@ -82,7 +82,9 @@ A guard in AgentDeck's hook can keep agents out of GitHub accounts you list ([gu
 on Claude Code only. `--harness` accepts only `claude`, so remove the
 `"harness": "copilot"` setting (it has ended) from your settings files.
 `--harness-command`, `--claude` and `--copilot` are retired: they warn and do
-nothing.
+nothing. Homebrew upgrades do not run `install.sh`, so the launcher removes
+AgentDeck's old `~/.copilot/hooks/agentdeck.json` (only that file, only when it
+is AgentDeck's) the next time you run `agentdeck`.
 
 `DESIGN.md` explains the architecture and `NEXT.md` lists what is planned.
 AgentDeck is currently macOS-only.

@@ -23,6 +23,15 @@ TM=(tmux -L agentdeck -f "$HOME_DIR/tmux/agentdeck.tmux.conf")
 if [ "$#" -eq 1 ] && { [ "$1" = "--help" ] || [ "$1" = "-h" ] || [ "$1" = "--version" ] || [ "$1" = "-V" ]; }; then
   exec python3 "$HOME_DIR/agentdeck.py" "$1"
 fi
+# Old AgentDeck versions wrote a Copilot hook file, and a Homebrew upgrade never runs
+# install.sh. Remove it only when it is a regular file that is AgentDeck's (the same
+# guard as install.sh and uninstall.sh); silent when absent.
+old_hook="${COPILOT_HOME:-$HOME/.copilot}/hooks/agentdeck.json"
+if [ -f "$old_hook" ] && [ ! -L "$old_hook" ] \
+  && grep -q 'agentdeck\.py' "$old_hook" && grep -q 'hook-auto' "$old_hook"; then
+  rm "$old_hook"
+  echo "Removed old Copilot hook: $old_hook"
+fi
 # Retired AGENTDECK_* variables: warn once here, then drop them so the later
 # calls and the window's panes do not repeat it.
 for v in $(python3 "$HOME_DIR/agentdeck.py" retired-env); do unset "$v"; done

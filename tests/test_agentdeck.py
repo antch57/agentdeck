@@ -5046,6 +5046,44 @@ class LauncherNoSessionTest(Base):
         self.assertIn("agentdeck.py --copilot", start)
         self.assertIn(" launch-head acme", start)
 
+    def old_hook_home(self):
+        home = self.root / "copilot-home"
+        (home / "hooks").mkdir(parents=True)
+        self.env["COPILOT_HOME"] = str(home)
+        return home / "hooks" / "agentdeck.json"
+
+    def test_the_launcher_removes_an_old_agentdeck_copilot_hook(self):
+        hook = self.old_hook_home()
+        hook.write_text('{"command": "python3 /x/agentdeck.py hook-auto"}')
+        other = hook.parent / "other.json"
+        other.write_text("{}")
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(hook.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(p.stdout.count("Removed old Copilot hook: %s" % hook), 1, p.stdout)
+
+    def test_the_launcher_keeps_a_foreign_or_linked_copilot_hook(self):
+        hook = self.old_hook_home()
+        hook.write_text('{"command": "my-own-tool"}')
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(hook.exists())
+        self.assertNotIn("Removed old Copilot hook", p.stdout)
+        hook.unlink()
+        real = self.root / "real.json"
+        real.write_text('{"command": "python3 /x/agentdeck.py hook-auto"}')
+        hook.symlink_to(real)
+        p = self.run_launcher("fresh")
+        self.assertTrue(hook.is_symlink() and real.exists())
+        self.assertNotIn("Removed old Copilot hook", p.stdout)
+
+    def test_the_launcher_is_silent_when_there_is_no_old_copilot_hook(self):
+        self.env["COPILOT_HOME"] = str(self.root / "no-such-home")
+        p = self.run_launcher("fresh")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("Copilot", p.stdout + p.stderr)
+
     def test_any_settings_flag_reaches_every_pane(self):
         p = self.run_launcher("fresh", "--model", "design=opus", "--no-autopilot",
                               "--notifier-app=My App")
