@@ -88,24 +88,17 @@ check. These defaults aim to cut token spend:
 spec and design carry the reasoning, so a well-specified build task does not
 need opus. For a very large repo, put build back on opus with
 `--model build=opus`. A model is an alias (`opus`, `sonnet`, `haiku`) or
-a full model id; `"default"` leaves the choice to the harness. On Copilot the
-aliases become Copilot's ids (`sonnet` → `claude-sonnet-5.5`); the
-orchestrator goes in with `--model` and each group's model in its agent
-file's `model:` line. Checked with Copilot CLI 1.0.128: Copilot reads the
-group's model, but on the tested account a delegated group still ran on the
-head's model, so per-group models are only certain under Claude.
+a full model id; `"default"` leaves the choice to the harness.
 
 **Superpowers runs only in the groups.** The head agent's session starts with
 superpowers off (no startup hook, no skill listing). Each group's prompt
 instead names the exact `SKILL.md` to read and follow (test-driven
 development and verification for build, brainstorming for design,
 requesting-code-review for review), and the session may read those files
-without a permission prompt. This works under either harness: AgentDeck finds
-the plugin in the client harness's own plugin folder first
-(`~/.claude/plugins` or `~/.copilot/installed-plugins`), and allows the reads
-with `Read(...)` rules for Claude or `--add-dir` for Copilot. OpenSpec is a
+without a permission prompt. AgentDeck finds the plugin in
+`~/.claude/plugins` and allows the reads with `Read(...)` rules. OpenSpec is a
 CLI, installed separately: the design group runs it directly. Run
-`openspec init --tools claude` or `--tools github-copilot` in each repo; it
+`openspec init --tools claude` in each repo; it
 creates the repo's `openspec/` folder and that tool's OpenSpec skills. Put a
 plugin in `plugins` with `true` to load it in the head agent's session after
 all.
@@ -204,9 +197,7 @@ pull-request titles and summaries. It is set per client:
   such as ticket keys in branch names or the lint command, and wins over the
   base.
 
-Harness trailers are filled in for you: a Copilot client is told to keep the
-`Co-authored-by: Copilot` trailer, other harnesses to keep whatever trailer
-they add.
+Every group is told to keep whatever co-author trailer the harness adds.
 
 ## Per-client config
 

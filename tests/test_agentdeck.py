@@ -36,14 +36,10 @@ def ad(*args):
 def make_client(root):
     c = Path(root) / "clients" / "acme"
     (c / "state").mkdir(parents=True)
-    (c / ".github" / "copilot").mkdir(parents=True)
     (c / "agentdeck.settings.json").write_text(json.dumps({
         "workspace": str(Path(root) / "ws"),
         "connectors": ["atlassian", "claude.ai Slack"],
         "allowed_mcp_prefixes": ["mcp__atlassian__"],
-    }))
-    (c / ".github" / "copilot" / "settings.json").write_text(json.dumps({
-        "enabledPlugins": {"superpowers@x": True, "datadog@x": False}
     }))
     return c
 
@@ -945,19 +941,9 @@ class StackingTest(Base):
 class NewClientTest(Base):
     def setUp(self):
         super().setUp()
-        self.global_config.write_text(json.dumps({"harness": "copilot"}))
         self.ws_home = self.root / "da_lab_clients"
         (self.ws_home / "foobar" / "projects" / "p" / "repos").mkdir(parents=True)
         self.set_flags("--workspaces", str(self.ws_home))
-
-    def test_new_copilot_client_writes_no_harness_files_into_the_workspace(self):
-        agentdeck.init_client("acme2")
-        ws = self.root / "da_lab_clients" / "acme2"
-        self.assertEqual(sorted(f.name for f in ws.iterdir()), ["agentdeck.settings.json"])
-        self.assertFalse((ws / ".mcp.json").exists())
-        self.assertFalse((ws / "AGENTS.md").exists())
-        self.assertEqual(json.loads((self.root / "clients" / "acme2" / ".mcp.json").read_text()),
-                         {"mcpServers": {}})
 
     def test_workspace_follows_client_name(self):
         self.assertEqual(agentdeck.workspace("foobar"), str(self.ws_home / "foobar"))
@@ -996,6 +982,20 @@ class NewClientTest(Base):
         self.assertEqual(json.loads((c / ".mcp.json").read_text()), {"mcpServers": {}})
         self.assertEqual(agentdeck.config("foobar")["connectors"], [])
         self.assertEqual(agentdeck.find_specs("foobar"), [])
+        self.assertTrue((c / ".claude" / "settings.json").is_file())
+        self.assertNotIn("harness", json.loads((c / "agentdeck.settings.json").read_text()))
+
+    def test_no_copilot_files_are_written(self):
+        home = self.root / "copilot-empty"
+        home.mkdir()
+        with patch.dict(os.environ, {"COPILOT_HOME": str(home)}):
+            agentdeck.init_client("foobar")
+            prompt = self.root / "prompt.md"
+            prompt.write_text("head")
+            agentdeck.head_command("foobar", prompt)
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertFalse((self.root / "clients" / "foobar" / "state" / "copilot").exists())
+        self.assertFalse((self.ws_home / "foobar" / ".github" / "copilot").exists())
 
 
 
@@ -1005,14 +1005,6 @@ class NewClientTest(Base):
 
 
 
-
-
-    def test_autopilot_can_be_turned_off(self):
-        agentdeck.init_client("foobar")
-        (Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json").write_text('{"autopilot": false}')
-        (self.root / "prompt.md").write_text("head")
-        with patch("agentdeck.copilot_installed_plugins", return_value={}):
-            self.assertNotIn("--autopilot", agentdeck.head_command("foobar", self.root / "prompt.md"))
 
 
     def test_prompt_inlines_the_shared_role(self):
@@ -1024,6 +1016,8 @@ class NewClientTest(Base):
         self.assertIn("feedback_items foobar", text)
         self.assertIn("Relaxed, sharp, and lightly playful", text)
         self.assertIn("## Technical style", text)
+        self.assertIn("## Sub-agent feedback instructions", text)
+        self.assertNotIn("Copilot sub-agent", text)
         self.assertNotIn("@/", text)
 
     def test_personality_can_be_selected_from_a_custom_file(self):
@@ -1077,21 +1071,18 @@ class NewClientTest(Base):
         self.assertNotIn("have copilot", text)
 
     def test_autopilot_can_be_turned_off(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
         agentdeck.init_client("foobar")
         (Path(agentdeck.workspace("foobar")) / "agentdeck.settings.json").write_text('{"autopilot": false}')
         (self.root / "prompt.md").write_text("head")
         self.assertNotIn("--permission-mode", agentdeck.head_command("foobar", self.root / "prompt.md"))
 
     def test_new_claude_profile_stores_no_agentdeck_paths(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
         agentdeck.init_client("foobar")
         text = (self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text()
         self.assertNotIn("agentdeck.py", text)
         self.assertNotIn("hooks", json.loads(text))
 
     def test_new_claude_profile_omits_write_rules(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
         agentdeck.init_client("foobar")
         data = json.loads((self.root / "clients" / "foobar" / ".claude" / "settings.json").read_text())
         allow = data["permissions"]["allow"]
@@ -4490,13 +4481,16 @@ class RenderTest(Base):
         self.assertIn("bg=#1E293B,fg=#FFFFFF,bold", launcher)
 
     def test_status_bar(self):
+        (self.client / ".claude").mkdir()
+        (self.client / ".claude" / "settings.json").write_text(json.dumps({
+            "enabledPlugins": {"superpowers@x": True, "datadog@x": False}}))
         (self.client / "state" / "mcp.json").write_text(json.dumps(
             {"ts": 9e12, "servers": {"atlassian": "ok", "claude.ai Slack": "down"}}))
         agentdeck.add_wait("acme", "x")
         s = agentdeck.strip_tmux(agentdeck.render_status("acme"))
         self.assertIn("atlassian ok", s)
         self.assertIn("slack down", s)
-        self.assertNotIn("superpowers", s)
+        self.assertIn("superpowers", s)  # enabled in <profile>/.claude/settings.json
         self.assertNotIn("datadog", s)
         self.assertIn("1 waiting", s)
         self.assertEqual(agentdeck.short_name("plugin:slack:slack"), "slack")
@@ -5163,14 +5157,6 @@ class HarnessFlagTest(Base):
         (self.client / "agentdeck.settings.json").write_text(json.dumps({"harness": "copilot"}))
         self.assertEqual(agentdeck.harness_name("acme"), "copilot")
 
-    def test_new_client_takes_the_flags_harness(self):
-        self.global_config.write_text(json.dumps({"harness": "claude"}))
-        with agentdeck.cli_override(["--copilot"]):
-            agentdeck.init_client("fresh")
-        self.assertFalse((self.root / "clients" / "fresh" / ".claude").exists())
-        profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
-        self.assertEqual(profile["harness"], "copilot")
-
 
 class StablePathTest(Base):
     """Generated script paths survive a Homebrew upgrade (Cellar -> opt)."""
@@ -5763,7 +5749,7 @@ class SettingsFlagsTest(Base):
             self.assertEqual(agentdeck.personality_name("acme"), "default")
             agentdeck.init_client("fresh")
             profile = json.loads((self.root / "clients" / "fresh" / "agentdeck.settings.json").read_text())
-            self.assertEqual(profile["harness"], "claude")
+            self.assertNotIn("harness", profile)
             out = subprocess.run(ad("config", "acme"),
                                  capture_output=True, text=True, env=dict(os.environ))
         finally:
@@ -6076,13 +6062,10 @@ class StyleSplitTest(Base):
             self.assertNotIn("Allowed types", text, f)
             self.assertNotIn("Co-authored-by", text, f)
 
-    def test_copilot_trailer_only_for_copilot(self):
-        self.set_profile(harness="claude")
-        self.assertNotIn("Co-authored-by: Copilot", self.build_prompt())
-        self.assertIn("co-author trailer the harness adds", self.build_prompt())
-        self.set_profile(harness="copilot")
-        self.assertIn("Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>",
-                      self.build_prompt())
+    def test_the_role_prompt_has_the_plain_trailer_line(self):
+        prompt = self.build_prompt()
+        self.assertIn("Keep any co-author trailer the harness adds.", prompt)
+        self.assertNotIn("Co-authored-by: Copilot", prompt)
 
     def test_client_style_file_and_style_md_are_used(self):
         own = self.root / "house.md"
@@ -6158,37 +6141,32 @@ class LaunchRegenerationTest(Base):
 
 
 class HarnessAgnosticSkillsTest(Base):
-    """Subagent plugins resolve by name under Claude or Copilot."""
+    """Subagent plugins resolve by name under Claude's plugin folder only."""
 
-    def fake_homes(self):
-        home = self.root / "home"
-        claude = home / ".claude" / "plugins" / "cache" / "claude-plugins-official" / "superpowers" / "7.0.2"
-        copilot = home / ".copilot" / "installed-plugins" / "superpowers-marketplace" / "superpowers"
-        for root in (claude, copilot):
-            (root / "skills" / "test-driven-development").mkdir(parents=True)
-            (root / "skills" / "test-driven-development" / "SKILL.md").write_text("x")
-        return home, claude, copilot
+    def plugin(self, base, *parts):
+        root = base.joinpath(*parts)
+        (root / "skills" / "brainstorming").mkdir(parents=True)
+        (root / "skills" / "brainstorming" / "SKILL.md").write_text("x")
+        return root
 
-    def set_harness(self, name):
-        data = json.loads((self.client / "agentdeck.settings.json").read_text())
-        data["harness"] = name
-        (self.client / "agentdeck.settings.json").write_text(json.dumps(data))
+    def render(self, home, copilot):
+        with patch.dict(os.environ, {"HOME": str(home), "COPILOT_HOME": str(copilot)}):
+            return agentdeck.render_skill_refs("acme", "{skill:superpowers:brainstorming}")
 
-    def test_each_harness_finds_its_own_copy_first(self):
-        home, claude, copilot = self.fake_homes()
-        with patch.dict(os.environ, {"HOME": str(home)}):
-            os.environ.pop("COPILOT_HOME", None)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "claude"), claude)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "copilot"), copilot)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers@superpowers-marketplace"), copilot)
-            self.assertIsNone(agentdeck.plugin_install_path("nope"))
+    def test_a_skill_reference_points_at_claudes_copy(self):
+        home, copilot = self.root / "home", self.root / "copilot"
+        claude = self.plugin(home, ".claude", "plugins", "cache", "official", "superpowers", "7.0.2")
+        self.plugin(copilot, "installed-plugins", "m", "superpowers")
+        text = self.render(home, copilot)
+        self.assertIn(str(claude / "skills" / "brainstorming" / "SKILL.md"), text)
+        self.assertNotIn(str(copilot), text)
 
-    def test_copilot_plugins_come_from_the_users_copilot_home(self):
-        home, _, copilot = self.fake_homes()
-        with patch.dict(os.environ, {"HOME": str(home)}):
-            os.environ.pop("COPILOT_HOME", None)
-            self.assertEqual(agentdeck.plugin_install_path("superpowers", "copilot"), copilot)
-
+    def test_a_copilot_only_plugin_is_not_found(self):
+        home, copilot = self.root / "home", self.root / "copilot"
+        self.plugin(copilot, "installed-plugins", "m", "superpowers")
+        self.assertNotIn(str(copilot), self.render(home, copilot))
+        with patch.dict(os.environ, {"HOME": str(home), "COPILOT_HOME": str(copilot)}):
+            self.assertIsNone(agentdeck.plugin_install_path("superpowers"))
 
 
 DOC_PAGES = ("README.md",) + tuple(

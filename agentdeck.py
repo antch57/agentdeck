@@ -164,8 +164,6 @@ def personality_text(client=None):
 
 BUILTIN_STYLES = Path(__file__).resolve().parent / "styles"
 USER_STYLES = Path.home() / ".agentdeck" / "styles"
-# The co-author trailer a harness requires on every commit, if any.
-HARNESS_TRAILERS = {"copilot": "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"}
 STYLE_PLACEHOLDER = "<!-- AgentDeck: add this client's conventions below. -->"
 
 
@@ -186,9 +184,7 @@ def style_path(name):
 def style_text(client):
     """The client's technical style: its chosen style file plus its own STYLE.md."""
     text = style_path(setting(client, "style")).read_text().strip()
-    trailer = HARNESS_TRAILERS.get(harness_name(client))
-    text = text.replace("{coauthor}", "- Keep the `%s` trailer on every commit." % trailer if trailer
-                        else "- Keep any co-author trailer the harness adds.")
+    text = text.replace("{coauthor}", "- Keep any co-author trailer the harness adds.")
     own = client_dir(client) / "STYLE.md"
     extra = own.read_text().split(STYLE_PLACEHOLDER, 1)[-1].strip() if own.exists() else ""
     if extra:
@@ -285,8 +281,8 @@ BUILTIN_DEFAULTS = {
     "style": "conventional",
     "quiet_minutes": 10,
     "desktop_notifications": True,
-    # Keep working without stopping to ask: Copilot's --autopilot, Claude's
-    # auto permission mode (a classifier approves safe actions).
+    # Keep working without stopping to ask: Claude's auto permission mode
+    # (a classifier approves safe actions).
     "autopilot": True,
     # The guard decides Bash commands from the programs they run, not their text.
     # false brings back the raw-text matching (the rollback).
@@ -307,7 +303,7 @@ BUILTIN_DEFAULTS = {
     # skills from disk (see render_skill_refs), so the orchestrator never
     # carries them.
     "plugins": {"*": False},
-    # By plugin name, so it resolves under Claude or Copilot alike.
+    # By plugin name, resolved under ~/.claude/plugins.
     "subagent_plugins": ["superpowers"],
     "skills": {},
 }
@@ -813,7 +809,7 @@ def role_prompt(client):
             out.append(line)
     rules = (Path(__file__).resolve().parent / "sub_agents" / "RULES.md").read_text()
     start = rules.index("## Lessons & Feedback")
-    feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Copilot sub-agent feedback instructions", 1)
+    feedback = rules[start:].strip().replace("## Lessons & Feedback", "## Sub-agent feedback instructions", 1)
     feedback = feedback.replace("{client}", client).replace(
         "{agentdeck}", agentdeck_command())
     out.append("\n\n" + feedback)
@@ -1186,10 +1182,9 @@ def init_client(client):
     c.mkdir(parents=True, exist_ok=True)
     agentdeck = str(agentdeck_script())
     ws = workspace(client)
-    harness = CLI["values"].get("harness") or settings().get("harness") or "claude"
     # The profile only; settings go in agentdeck.settings.json files, so improved
     # defaults still reach this client. `agentdeck.py config <client>` shows all.
-    profile = {"harness": harness, "connectors": [], "allowed_mcp_prefixes": []}
+    profile = {"connectors": [], "allowed_mcp_prefixes": []}
     files = {
         SETTINGS_FILE: profile,
         ".mcp.json": {"mcpServers": {}},
@@ -1198,25 +1193,24 @@ def init_client(client):
         f = c / name
         if not f.exists():
             f.write_text(json.dumps(data, indent=2) + "\n")
-    if harness == "claude":
-        claude_settings = c / ".claude" / "settings.json"
-        claude_settings.parent.mkdir(parents=True, exist_ok=True)
-        if not claude_settings.exists():
-            claude_settings.write_text(json.dumps({
-                "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
-                "enableAllProjectMcpServers": True,
-                "permissions": {
-                    "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
-                              "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
-                              "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
-                              "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)"],
-                    "additionalDirectories": [ws]},
-            }, indent=2) + "\n")
+    claude_settings = c / ".claude" / "settings.json"
+    claude_settings.parent.mkdir(parents=True, exist_ok=True)
+    if not claude_settings.exists():
+        claude_settings.write_text(json.dumps({
+            "env": {"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"},
+            "enableAllProjectMcpServers": True,
+            "permissions": {
+                "allow": ["Edit(%s/projects/*/worktrees/**)" % ws,
+                          "Edit(%s/projects/*/repos/*/openspec/**)" % ws,
+                          "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git add *)",
+                          "Bash(git commit *)", "Bash(git -C *)", "Bash(openspec *)"],
+                "additionalDirectories": [ws]},
+        }, indent=2) + "\n")
     ws_settings = Path(ws) / SETTINGS_FILE
     Path(ws).mkdir(parents=True, exist_ok=True)  # the harness starts in it
     if not ws_settings.exists():
-        # AgentDeck's own file, for either harness: empty slots for this client's
-        # overrides; built-in defaults fill the rest.
+        # AgentDeck's own file: empty slots for this client's overrides;
+        # built-in defaults fill the rest.
         ws_settings.write_text(json.dumps({"models": {}, "plugins": {}, "skills": {}}, indent=2) + "\n")
     style = c / "STYLE.md"
     if not style.exists():
@@ -5661,41 +5655,26 @@ def group_models(models=None):
             for role in TEAMS}
 
 
-def plugin_install_path(plugin, harness="claude"):
-    """Where an installed plugin lives, or None. `plugin` is a name ("superpowers")
-    or name@marketplace. The client's harness home is searched first, then the
-    other one, so a Copilot client finds Copilot's copy."""
+def plugin_install_path(plugin):
+    """Where an installed plugin lives under ~/.claude/plugins, or None. `plugin`
+    is a name ("superpowers") or name@marketplace."""
     name, _, market = plugin.partition("@")
     claude = Path(os.path.expanduser("~/.claude/plugins"))
-    copilot_homes = [Path(os.path.expanduser(os.environ.get("COPILOT_HOME") or "~/.copilot"))]
-
-    def in_claude():
-        try:
-            entries = json.loads((claude / "installed_plugins.json").read_text()).get("plugins", {})
-        except (OSError, ValueError, AttributeError):
-            entries = {}
-        for key, versions in sorted(entries.items()):
-            if key.partition("@")[0] == name and (not market or key.partition("@")[2] == market):
-                for entry in versions or []:
-                    if entry.get("installPath") and Path(entry["installPath"]).is_dir():
-                        return Path(entry["installPath"])
-        found = sorted(claude.glob("cache/%s/%s/*/" % (market or "*", name)))
-        return found[-1] if found else None
-
-    def in_copilot():
-        found = sorted(d for home in copilot_homes
-                       for d in (home / "installed-plugins").glob("%s/%s" % (market or "*", name)) if d.is_dir())
-        return found[0] if found else None
-
-    for look in ((in_copilot, in_claude) if harness == "copilot" else (in_claude, in_copilot)):
-        root = look()
-        if root:
-            return root
-    return None
+    try:
+        entries = json.loads((claude / "installed_plugins.json").read_text()).get("plugins", {})
+    except (OSError, ValueError, AttributeError):
+        entries = {}
+    for key, versions in sorted(entries.items()):
+        if key.partition("@")[0] == name and (not market or key.partition("@")[2] == market):
+            for entry in versions or []:
+                if entry.get("installPath") and Path(entry["installPath"]).is_dir():
+                    return Path(entry["installPath"])
+    found = sorted(claude.glob("cache/%s/%s/*/" % (market or "*", name)))
+    return found[-1] if found else None
 
 
 def subagent_plugin_roots(client):
-    roots = (plugin_install_path(p, harness_name(client)) for p in subagent_plugins(client))
+    roots = (plugin_install_path(p) for p in subagent_plugins(client))
     return [r for r in roots if r and (r / "skills").is_dir()]
 
 
@@ -5710,7 +5689,7 @@ def render_skill_refs(client, text):
 
     def one(match):
         plugin, skill = match.groups()
-        root = plugin_install_path(keys[plugin], harness_name(client)) if plugin in keys else None
+        root = plugin_install_path(keys[plugin]) if plugin in keys else None
         path = root / "skills" / skill / "SKILL.md" if root else None
         if path and path.is_file():
             return ("the %s `%s` skill: read `%s` and follow it "
@@ -6730,9 +6709,7 @@ def render_status(client):
         word = {"ok": "ok", "auth": "login", "pending": "approve", "off": "off"}.get(st, "down" if st != "?" else "...")
         parts.append("%s #[fg=%s]%s#[fg=default]" % (short_name(name), color, word))
     settings = {}
-    settings_file = (client_dir(client) / ".claude" / "settings.json"
-                     if harness_name(client) == "claude"
-                     else Path(workspace(client)) / ".github" / "copilot" / "settings.json")
+    settings_file = client_dir(client) / ".claude" / "settings.json"
     try:
         settings = json.loads(settings_file.read_text())
     except (OSError, ValueError):
